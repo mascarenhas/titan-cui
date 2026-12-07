@@ -1,0 +1,9 @@
+/build/
+/dist/
+*.rock
+.titan-ls/
+__pycache__/
+site/node_modules/
+site/.astro/
+site/.generated/
+site/dist/

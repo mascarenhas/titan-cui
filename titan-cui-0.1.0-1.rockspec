@@ -1,0 +1,53 @@
+rockspec_format = "3.0"
+package = "titan-cui"
+version = "0.1.0-1"
+source = {
+   url = "git+https://github.com/mascarenhas/titan-cui.git",
+   tag = "v0.1.0",
+}
+description = {
+   summary = "Titan bindings to CUI, an immediate-mode C99 GUI library",
+   detailed = [[
+Header-free cui.* modules for native desktop windows (X11, Wayland, Cocoa,
+Win32) and a headless backend, built from vendored CUI with titanc alone:
+no CMake and no WebAssembly toolchain. The browser companion is the separate
+titan-cui-browser rock.
+]],
+   homepage = "https://cui.titan-lang.dev",
+   license = "MIT",
+}
+dependencies = {
+   "lua ~> 5.5",
+   "titan >= 0.6.4, < 0.7",
+}
+
+-- The provider's logical modules are listed in scripts/cui_sources.lua; the
+-- build script reads them from there. CUI_PLATFORM (x11, wayland, headless),
+-- CUI_X11_CFLAGS/CUI_X11_LIBS, PKG_CONFIG_PATH, TITAN_BUILD_PROFILE and
+-- TITAN_JOBS pass through the environment of `luarocks make`/`install`.
+build = {
+   type = "command",
+   build_command = '"$(LUA)" scripts/build_cui.lua build --titanc "$(SCRIPTS_DIR)/titanc" --output build/rock',
+   install_command = 'mkdir -p "$(PREFIX)/dist/modules" && cp -p build/rock/cui.so build/rock/cui.a "$(PREFIX)/dist/modules/"',
+   platforms = {
+      windows = {
+         build_command = '"$(LUA)" scripts\\build_cui.lua build --titanc "$(SCRIPTS_DIR)\\titanc.exe" --output build\\rock',
+         install_command = '(if not exist "$(PREFIX)\\dist\\modules" mkdir "$(PREFIX)\\dist\\modules") && copy /Y build\\rock\\cui.dll "$(PREFIX)\\dist\\modules\\cui.dll"',
+      },
+   },
+   -- Installed into the rock directory so the manual and the agent skill ship
+   -- with the provider.
+   copy_directories = {
+      "doc",
+      "skills",
+   },
+}
+
+hooks = {
+   post_install = '"$(SCRIPTS_DIR)/titan-install" --path "$(PREFIX)"',
+   platforms = {
+      windows = {
+         post_install = '"$(SCRIPTS_DIR)\\titan-install.bat" --path "$(PREFIX)"',
+      },
+   },
+}

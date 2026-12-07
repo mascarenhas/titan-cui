@@ -1,0 +1,213 @@
+-- Re-vendors CUI into vendor/cui: exports the pinned upstream commit, applies
+-- patches/series, drops what neither the build, the upstream tests, the
+-- patches nor the API exporter need, and writes vendor/cui/VENDOR.md.
+--
+--   lua scripts/vendor_cui.lua [--upstream DIR|URL] [--commit SHA]
+--                              [--verify] [--keep-json]
+--
+-- Without --verify it replaces vendor/cui and regenerates gen/cui-api.json
+-- with the vendored exporter (unless --keep-json). With --verify it rebuilds
+-- the tree in a temporary directory and fails if vendor/cui or
+-- gen/cui-api.json differ from what the pinned commit and patches produce.
+--
+-- Maintainer and CI tool (POSIX shell, git, tar, diff, python3); users who
+-- build or install titan-cui never run it.
+
+local function script_root()
+   local dir = (arg and arg[0] or ""):match("^(.*)[/\\]scripts[/\\][^/\\]*$")
+   return dir ~= nil and dir ~= "" and dir or "."
+end
+
+local ROOT = script_root()
+local sources = dofile(ROOT .. "/scripts/cui_sources.lua")
+
+local function q(s)
+   return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function run(cmd)
+   local ok, how, code = os.execute(cmd)
+   if not ok then
+      error(("command failed (%s %s): %s"):format(tostring(how), tostring(code), cmd), 0)
+   end
+end
+
+local function capture(cmd)
+   local p = assert(io.popen(cmd, "r"))
+   local out = p:read("a")
+   local ok, how, code = p:close()
+   if not ok then
+      error(("command failed (%s %s): %s"):format(tostring(how), tostring(code), cmd), 0)
+   end
+   return out
+end
+
+local function read_file(path)
+   local f = assert(io.open(path, "rb"))
+   local s = f:read("a")
+   f:close()
+   return s
+end
+
+local function write_file(path, s)
+   local f = assert(io.open(path, "wb"))
+   f:write(s)
+   f:close()
+end
+
+local function sha256(path)
+   local cmd = "sha256sum " .. q(path) .. " 2>/dev/null || shasum -a 256 " .. q(path)
+   return (capture(cmd):match("^(%x+)"))
+end
+
+local function parse_args(argv)
+   local opts = { upstream = os.getenv("CUI_UPSTREAM") or sources.upstream.url, commit = sources.upstream.commit }
+   local i = 1
+   while i <= #argv do
+      local a = argv[i]
+      if a == "--upstream" then
+         i = i + 1
+         opts.upstream = argv[i]
+      elseif a == "--commit" then
+         i = i + 1
+         opts.commit = argv[i]
+      elseif a == "--verify" then
+         opts.verify = true
+      elseif a == "--keep-json" then
+         opts.keep_json = true
+      elseif a == "-h" or a == "--help" then
+         io.write("usage: lua scripts/vendor_cui.lua [--upstream DIR|URL] [--commit SHA] [--verify] [--keep-json]\n")
+         os.exit(0)
+      else
+         error("unknown option " .. a, 0)
+      end
+      i = i + 1
+   end
+   if not opts.upstream or not opts.commit then error("--upstream and --commit are required", 0) end
+   return opts
+end
+
+local function series()
+   local list = {}
+   for line in read_file(ROOT .. "/patches/series"):gmatch("[^\n]+") do
+      local name = line:match("^%s*([^#%s][^%s]*)")
+      if name then list[#list + 1] = name end
+   end
+   return list
+end
+
+-- Exports upstream `commit` into `dir` (a fresh directory).
+local function export_upstream(opts, tmp, dir)
+   local repo, rev = opts.upstream, opts.commit
+   if repo:match("^%a[%w+.-]*://") or repo:match("^git@") then
+      -- a remote: fetch only that commit (by its full hash) into an empty repository
+      local full = opts.commit == sources.upstream.commit and sources.upstream.commit_full or opts.commit
+      local clone = tmp .. "/upstream.git"
+      run("git init --quiet --bare " .. q(clone))
+      run("git -C " .. q(clone) .. " fetch --quiet --depth 1 " .. q(repo) .. " " .. q(full))
+      repo, rev = clone, "FETCH_HEAD"
+   end
+   run("mkdir -p " .. q(dir))
+   run("git -C " .. q(repo) .. " archive --format=tar " .. q(rev) .. " | tar -x -C " .. q(dir))
+end
+
+local function apply_patches(dir)
+   local patches = capture("cd " .. q(ROOT .. "/patches") .. " && pwd"):gsub("%s+$", "")
+   for _, name in ipairs(series()) do
+      local abs = patches .. "/" .. name
+      run("cd " .. q(dir) .. " && git apply --check " .. q(abs) .. " && git apply " .. q(abs))
+   end
+end
+
+local function prune(dir, tmp)
+   local keep = tmp .. "/keep"
+   run("mkdir -p " .. q(keep))
+   for _, rel in ipairs(sources.vendor_keep_inside_dropped) do
+      run("mkdir -p " .. q(keep .. "/" .. rel:match("^(.*)/[^/]*$")) .. " && cp -p " .. q(dir .. "/" .. rel) .. " " .. q(keep .. "/" .. rel))
+   end
+   for _, rel in ipairs(sources.vendor_drop) do
+      run("rm -rf " .. q(dir .. "/" .. rel))
+   end
+   for _, rel in ipairs(sources.vendor_keep_inside_dropped) do
+      run("mkdir -p " .. q(dir .. "/" .. rel:match("^(.*)/[^/]*$")) .. " && cp -p " .. q(keep .. "/" .. rel) .. " " .. q(dir .. "/" .. rel))
+   end
+end
+
+local function vendor_md(opts)
+   local lines = {
+      "# Vendored CUI",
+      "",
+      "This directory is generated by `scripts/vendor_cui.lua`; do not edit it by hand.",
+      "Change `patches/` (and `patches/series`) and re-run the script instead.",
+      "",
+      ("- Upstream: %s"):format(sources.upstream.url),
+      ("- Version: %s"):format(sources.upstream.version),
+      ("- Commit: `%s`"):format(opts.commit),
+      "- License: MIT (`LICENSE`); bundled third-party code and fonts: `THIRD_PARTY.md`",
+      "",
+      "## Applied patches (in order)",
+      "",
+   }
+   for _, name in ipairs(series()) do
+      lines[#lines + 1] = ("- `%s` (sha256 `%s`)"):format(name, sha256(ROOT .. "/patches/" .. name))
+   end
+   lines[#lines + 1] = ""
+   lines[#lines + 1] = "## Removed from the upstream tree"
+   lines[#lines + 1] = ""
+   for _, rel in ipairs(sources.vendor_drop) do
+      lines[#lines + 1] = ("- `%s`"):format(rel)
+   end
+   lines[#lines + 1] = ""
+   lines[#lines + 1] = "Kept inside removed directories (the API exporter's closure): "
+      .. table.concat((function()
+         local t = {}
+         for _, rel in ipairs(sources.vendor_keep_inside_dropped) do t[#t + 1] = "`" .. rel .. "`" end
+         return t
+      end)(), ", ") .. "."
+   lines[#lines + 1] = ""
+   return table.concat(lines, "\n")
+end
+
+local function export_api(dir, out)
+   run("python3 " .. q(dir .. "/tools/export_api.py") .. " -o " .. q(out))
+end
+
+local function main(argv)
+   local opts = parse_args(argv)
+   local tmp = capture("mktemp -d 2>/dev/null || mktemp -d -t vendor_cui"):gsub("%s+$", "")
+   local ok, err = pcall(function()
+      local tree = tmp .. "/cui"
+      export_upstream(opts, tmp, tree)
+      apply_patches(tree)
+      prune(tree, tmp)
+      write_file(tree .. "/VENDOR.md", vendor_md(opts))
+      local json = tmp .. "/cui-api.json"
+      export_api(tree, json)
+      if opts.verify then
+         local same = os.execute("diff -r " .. q(tree) .. " " .. q(ROOT .. "/vendor/cui") .. " >&2")
+         if not same then error("vendor/cui differs from the pinned commit plus patches/series", 0) end
+         local json_same = os.execute("cmp -s " .. q(json) .. " " .. q(ROOT .. "/gen/cui-api.json"))
+         if not json_same then
+            os.execute("diff -u " .. q(ROOT .. "/gen/cui-api.json") .. " " .. q(json) .. " | head -40 >&2")
+            error("gen/cui-api.json differs from the vendored exporter's output", 0)
+         end
+         io.write("vendor/cui and gen/cui-api.json match ", opts.commit, " + ", #series(), " patches\n")
+      else
+         run("rm -rf " .. q(ROOT .. "/vendor/cui"))
+         run("mkdir -p " .. q(ROOT .. "/vendor"))
+         run("cp -pR " .. q(tree) .. " " .. q(ROOT .. "/vendor/cui"))
+         if not opts.keep_json then
+            run("mkdir -p " .. q(ROOT .. "/gen"))
+            run("cp -p " .. q(json) .. " " .. q(ROOT .. "/gen/cui-api.json"))
+         end
+         io.write("vendored ", opts.commit, " + ", #series(), " patches into vendor/cui\n")
+      end
+   end)
+   os.execute("rm -rf " .. q(tmp))
+   if not ok then
+      io.stderr:write("vendor_cui: ", tostring(err), "\n")
+      os.exit(1)
+   end
+end
+
+main(arg)
