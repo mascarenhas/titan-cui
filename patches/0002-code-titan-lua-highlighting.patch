@@ -1,0 +1,577 @@
+From 0e51f1d7399a7e51e53eacb7811856d9de867089 Mon Sep 17 00:00:00 2001
+From: titan-cui <titan-cui@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 13:14:42 -0500
+Subject: [PATCH 2/2] Lua and Titan syntax colors
+
+.lang = "lua" or "titan" in the code block, the code editor and the diff
+viewer. Keywords (Lua 5.5's with global; Titan's 38 reserved words), Titan's
+type names and nil/true/false are colored; -- starts a comment.
+
+Long comments (--[[ ]]) and long strings ([[ ]]) run across lines and close
+only at a bracket with the same number of '='. The tokenizer's per-line state
+grows from a bool (inside a C block comment) to a uint8_t that also carries the
+long-bracket kind and level, through every caller: the code block, the editor
+(and its quick scan above the view), the diff viewer, the blame view and the
+stack-frame source view. Existing languages only use states 0 and 1, so their
+colors do not change. A bracket with more than 62 '=' that runs across lines
+closes at one with 62 (CUI__LONG_LEVEL_MAX).
+
+Enter in the code editor indents after then, do, else, repeat, catch, a
+function header and a record, union or interface.
+---
+ CHANGELOG.md            |  1 +
+ docs/components-more.md |  2 +-
+ include/cui/cui.h       |  6 +--
+ src/cui_code.c          | 82 +++++++++++++++++++++++++++++++++++------
+ src/cui_devpanels.c     |  2 +-
+ src/cui_devviews.c      | 10 ++---
+ src/cui_diff.c          |  6 +--
+ src/cui_editor.c        | 69 ++++++++++++++++++++++++----------
+ src/cui_internal.h      | 17 ++++++---
+ tests/test_main.c       | 50 +++++++++++++++++++++++++
+ 10 files changed, 197 insertions(+), 48 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 850499c..45c1dca 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,7 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
+ 
+ ### Added
+ 
++- **Lua and Titan syntax colors**: `.lang = "lua"` or `"titan"` in the code block, the code editor and the diff viewer. Keywords (Lua 5.5's, with `global`; Titan's 38 reserved words), Titan's type names, and `nil`, `true` and `false` are colored; `--` starts a comment, and `--[[ ]]` comments and `[[ ]]` strings run across lines, closing only at a bracket of the same level. Enter in the code editor indents after `then`, `do`, `else`, `repeat`, a function header and a record. See [Code block](docs/components-more.md#code-block).
+ - **Headless app layer**: `-DCUI_PLATFORM=headless` (Linux and the BSDs) builds `cui_app` with no window system: frames are drawn by the software renderer into memory, so `cui_app_screenshot`, `CUI_SCREENSHOT` and the app tests run on machines without a display. `cui_app_backend` returns `"headless"`. See [Platforms](docs/platform.md).
+ - **Click on press**: `cui_set_click_on_press(ui, true)` triggers left-click actions (buttons, toggles, tabs, menu items and modal scrims) on mouse press instead of waiting for release; `cui_click_on_press_scope` (`cui_push_click_on_press` / `cui_pop_click_on_press`) overrides the mode in either direction for a single component or subtree, and `cui_is_click_on_press` queries the active mode. The default stays click on release, an action that fired on press never fires again on release (also when a control toggles the mode itself), and drag-capable controls such as `cui_scrub`, sliders, swipe rows and kanban cards stay on release so dragging and clicking remain distinct. See [Clicking on press vs. release](docs/apps.md#clicking-on-press-vs-release) ([#186](https://github.com/yappologistic/CUI/pull/186)).
+ - `plain` leaves out a component's own background, border and rounded corners, so it sits on whatever the app draws behind it, as it already does for the controls in a control well. New for the node editor, the dependency graph, the table, the JSON viewer, the coverage tree, the week calendar and the gantt chart; their content, header bands, panning and zooming, keys and keyboard focus rings stay. See [Node editor](docs/components-more.md#node-editor) ([#62](https://github.com/yappologistic/CUI/issues/62)).
+diff --git a/docs/components-more.md b/docs/components-more.md
+index 38f2013..32f2967 100644
+--- a/docs/components-more.md
++++ b/docs/components-more.md
+@@ -838,7 +838,7 @@ cui_code_block(ui, "counter", source, .lang = "c", .title = "counter.c", .line_n
+ 
+ Highlighting for C, C++, JavaScript, TypeScript, Python, Rust, Go, JSON and shell, in colors that follow the theme. Long lines scroll sideways, `max_height` makes the block scroll vertically, and the copy button morphs into a check after copying.
+ 
+-Returns nothing. `source` is your string, read on every frame, so it can change while it is shown. `lang` takes "c", "cpp", "js", "ts", "python", "rust", "go", "json", "shell" or "sql", and "text" for no colors. SQL keywords, types and `NULL`, `TRUE` and `FALSE` match in any case, `--` starts a comment and `/* */` comments run across lines. The title bar shows `title`, or the language when there is no title, and holds the copy button: a block with neither, or with `no_header`, has no copy button. `highlight_from` and `highlight_to` are line numbers from 1, and `highlight_from` alone marks one line. To let people change the code, use the code editor.
++Returns nothing. `source` is your string, read on every frame, so it can change while it is shown. `lang` takes "c", "cpp", "js", "ts", "python", "rust", "go", "json", "shell", "sql", "lua" or "titan", and "text" for no colors. SQL keywords, types and `NULL`, `TRUE` and `FALSE` match in any case, `--` starts a comment and `/* */` comments run across lines. In Lua and Titan, `--` starts a comment, and `--[[ ]]` comments and `[[ ]]` strings run across lines, closing only at a bracket with the same number of `=` (`--[==[ … ]==]`); a bracket with more than 62 `=` that runs across lines closes at one with 62. The title bar shows `title`, or the language when there is no title, and holds the copy button: a block with neither, or with `no_header`, has no copy button. `highlight_from` and `highlight_to` are line numbers from 1, and `highlight_from` alone marks one line. To let people change the code, use the code editor.
+ 
+ Keyboard: the copy button takes Tab, and Enter or Space presses it. The code itself takes no focus.
+ 
+diff --git a/include/cui/cui.h b/include/cui/cui.h
+index cc5ea18..ed77fc3 100644
+--- a/include/cui/cui.h
++++ b/include/cui/cui.h
+@@ -1788,11 +1788,11 @@ CUI_API bool cui_file_picker_ex(cui_ctx *ui, const char *id, bool *open, char *o
+ /* ------------------------------------------------------------------------ */
+ 
+ /* Code block with syntax highlighting (lang: "c", "cpp", "js", "ts",
+- * "python", "rust", "go", "json", "shell", "sql", or "text" for none), line numbers, a title bar and a
++ * "python", "rust", "go", "json", "shell", "sql", "lua", "titan", or "text" for none), line numbers, a title bar and a
+  * copy button. Long lines scroll sideways. */
+ typedef struct cui_code_opts {
+     int _;
+-    const char *lang;          /* "c", "cpp", "js", "ts", "python", "rust", "go", "json", "shell", "sql" or "text" (no colors); shown in the title bar */
++    const char *lang;          /* "c", "cpp", "js", "ts", "python", "rust", "go", "json", "shell", "sql", "lua", "titan" or "text" (no colors); shown in the title bar */
+     const char *title;         /* e.g. a file name */
+     bool line_numbers;         /* a column of line numbers on the left */
+     int highlight_from, highlight_to;   /* 1 based line range to emphasize */
+@@ -1913,7 +1913,7 @@ CUI_API bool cui_markdown_apply_task(char *text, const cui_markdown_result *resu
+ typedef struct cui_text_mark { int start, end; int color; } cui_text_mark;
+ typedef struct cui_code_editor_opts {
+     int _;
+-    const char *lang;          /* as cui_code_block: "c", "cpp", "js", "ts", "python", "rust", "go", "json", "shell", "sql"; "text" for none */
++    const char *lang;          /* as cui_code_block: "c", "cpp", "js", "ts", "python", "rust", "go", "json", "shell", "sql", "lua", "titan"; "text" for none */
+     cui_size width;            /* default fill */
+     float height;              /* default 320; negative fills the space */
+     float size;                /* font size, default 13 */
+diff --git a/src/cui_code.c b/src/cui_code.c
+index 32c392a..90a5682 100644
+--- a/src/cui_code.c
++++ b/src/cui_code.c
+@@ -54,10 +54,19 @@ static const char *const ty_sql[] = { "integer", "int", "smallint", "bigint", "t
+                                       "time", "timestamp", "timestamptz", "interval", "uuid", "json", "jsonb", "blob", "bytea",
+                                       "serial", "bigserial", "money", "xml", "array", "map", "struct", NULL };
+ static const char *const const_sql[] = { "null", "true", "false", NULL };
++static const char *const kw_lua[] = { "and", "break", "do", "else", "elseif", "end", "for", "function", "global", "goto",
++                                      "if", "in", "local", "not", "or", "repeat", "return", "then", "until", "while", NULL };
++/* Titan's reserved words, without the constants */
++static const char *const kw_titan[] = { "and", "as", "break", "case", "catch", "const", "defer", "do", "else", "elseif",
++                                        "end", "finally", "for", "foreign", "function", "goto", "if", "import", "in",
++                                        "interface", "is", "local", "not", "or", "owned", "raise", "record", "repeat",
++                                        "return", "then", "type", "union", "until", "when", "while", NULL };
++static const char *const ty_titan[] = { "integer", "float", "string", "boolean", "value", NULL };
++static const char *const const_lua[] = { "nil", "true", "false", NULL };
+ static const char *const none[] = { NULL };
+ 
+ cui__lang cui__lang_for(const char *lang) {
+-    cui__lang l = { none, none, NULL, NULL, false, false, false, false };
++    cui__lang l = { none, none, NULL, NULL, false, false, false, false, false, false, NULL, false };
+     if (!lang) return l;
+     if (!strcmp(lang, "c") || !strcmp(lang, "cpp") || !strcmp(lang, "c++") || !strcmp(lang, "h")) {
+         l.kw = kw_c; l.types = ty_c; l.line_comment = "//"; l.block_comments = true; l.hash_preproc = true;
+@@ -74,6 +83,10 @@ cui__lang cui__lang_for(const char *lang) {
+     } else if (!strcmp(lang, "sql")) {
+         l.kw = kw_sql; l.types = ty_sql; l.consts = const_sql; l.line_comment = "--"; l.block_comments = true;
+         l.no_caps_types = true; l.fold_case = true;
++    } else if (!strcmp(lang, "lua")) {
++        l.kw = kw_lua; l.consts = const_lua; l.line_comment = "--"; l.lua_comments = true;
++    } else if (!strcmp(lang, "titan")) {
++        l.kw = kw_titan; l.types = ty_titan; l.consts = const_lua; l.line_comment = "--"; l.lua_comments = true;
+     } else if (!strcmp(lang, "text") || !strcmp(lang, "plain")) {
+         l.plain = true;
+     }
+@@ -98,23 +111,70 @@ static bool cui__in_list(const char *const *list, const char *s, int n, bool fol
+ static bool cui__ident_start(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (unsigned char)c >= 0x80; }
+ static bool cui__ident_char(char c) { return cui__ident_start(c) || (c >= '0' && c <= '9'); }
+ 
+-/* Tokenize one line. *in_block carries an open block comment between lines. */
+-int cui__tokenize(const cui__lang *L, bool json, const char *s, int n, bool *in_block, cui__tok *out, int cap) {
++/* Lua and Titan long brackets. The level ('=' count) of the opening bracket at s[i], or -1. */
++static int cui__long_open(const char *s, int i, int n) {
++    if (i >= n || s[i] != '[') return -1;
++    int k = i + 1;
++    while (k < n && s[k] == '=') k++;
++    return k < n && s[k] == '[' ? k - i - 1 : -1;
++}
++/* Just past the first closing bracket of exactly this level in s[i..n), or -1. */
++static int cui__long_close(const char *s, int i, int n, int level) {
++    for (; i < n; i++) {
++        if (s[i] != ']') continue;
++        int k = i + 1;
++        while (k < n && s[k] == '=') k++;
++        if (k - i - 1 == level && k < n && s[k] == ']') return k + 1;
++    }
++    return -1;
++}
++/* A long comment (kind 0) or string (kind 1) whose body starts at s[i]: its end on this line,
++ * or n with *state carrying it to the next line. */
++static int cui__long_body(const char *s, int i, int n, int level, int kind, uint8_t *state) {
++    int end = cui__long_close(s, i, n, level);
++    if (end >= 0) return end;
++    *state = (uint8_t)(2 + 2 * (level < CUI__LONG_LEVEL_MAX ? level : CUI__LONG_LEVEL_MAX) + kind);
++    return n;
++}
++
++/* Tokenize one line. *state carries an open block comment or long string between lines. */
++int cui__tokenize(const cui__lang *L, bool json, const char *s, int n, uint8_t *state, cui__tok *out, int cap) {
+     int count = 0, i = 0;
+ #define EMIT(st, ln, k) do { if (count < cap) { out[count].start = (st); out[count].len = (ln); out[count].kind = (uint8_t)(k); count++; } } while (0)
+     if (L->plain) { if (n > 0) EMIT(0, n, TK_TEXT); return count; }
+     while (i < n) {
+-        if (*in_block) {
++        if (*state == 1) {
+             int st = i;
+             while (i < n && !(s[i] == '*' && i + 1 < n && s[i + 1] == '/')) i++;
+-            if (i < n) { i += 2; *in_block = false; }
++            if (i < n) { i += 2; *state = 0; }
+             EMIT(st, i - st, TK_COMMENT);
+             continue;
+         }
++        if (*state >= 2) {   /* inside a long comment or string from an earlier line */
++            int st = i, kind = (*state & 1) ? TK_STRING : TK_COMMENT, end = cui__long_close(s, i, n, (*state - 2) / 2);
++            if (end >= 0) { i = end; *state = 0; } else i = n;
++            EMIT(st, i - st, kind);
++            continue;
++        }
+         char c = s[i];
+         if (c == ' ' || c == '\t') { int st = i; while (i < n && (s[i] == ' ' || s[i] == '\t')) i++; EMIT(st, i - st, TK_TEXT); continue; }
++        if (L->lua_comments && c == '-' && i + 1 < n && s[i + 1] == '-') {
++            int level = cui__long_open(s, i + 2, n), st = i;
++            if (level < 0) { EMIT(i, n - i, TK_COMMENT); break; }   /* -- to the end of the line */
++            i = cui__long_body(s, i + 4 + level, n, level, 0, state);
++            EMIT(st, i - st, TK_COMMENT);
++            continue;
++        }
++        if (L->lua_comments && c == '[') {
++            int level = cui__long_open(s, i, n), st = i;
++            if (level >= 0) {
++                i = cui__long_body(s, i + 2 + level, n, level, 1, state);
++                EMIT(st, i - st, TK_STRING);
++                continue;
++            }
++        }
+         if (L->line_comment && strncmp(s + i, L->line_comment, strlen(L->line_comment)) == 0) { EMIT(i, n - i, TK_COMMENT); break; }
+-        if (L->block_comments && c == '/' && i + 1 < n && s[i + 1] == '*') { *in_block = true; continue; }
++        if (L->block_comments && c == '/' && i + 1 < n && s[i + 1] == '*') { *state = 1; continue; }
+         if (L->hash_preproc && c == '#') {
+             int st = i;
+             i++;
+@@ -183,19 +243,19 @@ void cui__syntax_colors(cui_ctx *ui, cui_color *c) {
+ }
+ 
+ /* the highlighter by language name, for other components (the diff viewer) */
+-int cui__tokenize_lang(const char *lang, const char *s, int n, bool *in_block, cui__tok *out, int cap) {
++int cui__tokenize_lang(const char *lang, const char *s, int n, uint8_t *state, cui__tok *out, int cap) {
+     bool json = lang && !strcmp(lang, "json");
+     cui__lang L = cui__lang_for(json ? NULL : lang);
+-    return cui__tokenize(&L, json, s, n, in_block, out, cap < 256 ? cap : 256);
++    return cui__tokenize(&L, json, s, n, state, out, cap < 256 ? cap : 256);
+ }
+ 
+-float cui__draw_code_line(cui_ctx *ui, const char *lang, const char *s, int n, bool *in_block, float x, float y, float size, const cui_color *colors, float max_x) {
++float cui__draw_code_line(cui_ctx *ui, const char *lang, const char *s, int n, uint8_t *state, float x, float y, float size, const cui_color *colors, float max_x) {
+     if (!lang) {
+         cui__draw_text_line(ui, CUI_FONT_MONO, size, x, y, colors[TK_TEXT], s, n, true);
+         return x + cui__text_width(ui, CUI_FONT_MONO, size, s, n, true);
+     }
+     cui__tok tk[256];
+-    int nt = cui__tokenize_lang(lang, s, n, in_block, tk, 256), pos = 0;
++    int nt = cui__tokenize_lang(lang, s, n, state, tk, 256), pos = 0;
+     for (int t = 0; t < nt && x <= max_x; t++) {
+         if (tk[t].start > pos) x += cui__text_width(ui, CUI_FONT_MONO, size, s + pos, tk[t].start - pos, true);
+         cui__draw_text_line(ui, CUI_FONT_MONO, size, x, y, colors[tk[t].kind], s + tk[t].start, tk[t].len, true);
+@@ -225,7 +285,7 @@ static void cui__paint_code(cui_ctx *ui, cui_node *n, void *data) {
+     cui_rect r = n->rect;
+     float fh = cui__font_line_height(ui, CUI_FONT_MONO, p->size);
+     float x0 = r.x + p->pad + p->gutter, y = r.y + p->pad;
+-    bool block = false;
++    uint8_t block = 0;
+     int line = 1, i = 0;
+     cui__tok toks[256];
+     while (i <= p->len) {
+diff --git a/src/cui_devpanels.c b/src/cui_devpanels.c
+index 8a7964c..993a6b7 100644
+--- a/src/cui_devpanels.c
++++ b/src/cui_devpanels.c
+@@ -237,7 +237,7 @@ static void cui__paint_stk_source(cui_ctx *ui, cui_node *n, void *data) {
+     const char *ln = cui__frame_printf(ui, "%d", last);
+     float gw = cui__text_width(ui, CUI_FONT_MONO, p->size, ln, -1, true) + 20;
+     cui_push_clip(ui, r);
+-    bool block = false;
++    uint8_t block = 0;
+     for (int k = 0; k < fr->source_count; k++) {
+         int line = fr->source_first + k;
+         float y = r.y + 6 + k * p->lh;
+diff --git a/src/cui_devviews.c b/src/cui_devviews.c
+index b3b00ee..707b1ab 100644
+--- a/src/cui_devviews.c
++++ b/src/cui_devviews.c
+@@ -668,7 +668,7 @@ cui_coverage_result cui_coverage_ex(cui_ctx *ui, const char *id_str, const cui_c
+ typedef struct {
+     bool init;
+     const void *lines; int count; const char *lang;   /* what the comment flags are for */
+-    uint8_t *in_block; int cap;     /* per line: inside a block comment at its start */
++    uint8_t *in_block; int cap;     /* per line: the tokenizer state at its start (block comment, long string) */
+     int hovered;
+ } cui__blm_state;
+ 
+@@ -680,7 +680,7 @@ static void cui__blm_dtor(cui_ctx *ui, void *data) {
+ 
+ typedef struct {
+     const char *text; int len;
+-    const char *lang; bool in_block;
++    const char *lang; uint8_t in_block;
+     float size, gutter, num_w;
+     int number;
+     float heat;                     /* 0 oldest .. 1 newest */
+@@ -720,7 +720,7 @@ static void cui__paint_blm_row(cui_ctx *ui, cui_node *nd, void *data) {
+     cui__draw_text_line(ui, CUI_FONT_MONO, p->size, r.x + p->gutter + p->num_w - nw, ty, cui_alpha(CUI_C(ui, TEXT_MUTED), 0.8f), num, -1, true);
+     float cx = r.x + p->gutter + p->num_w + 14;
+     cui_push_clip(ui, (cui_rect){ cx, r.y, CUI_MAX(0.0f, r.x + r.w - cx), r.h });
+-    bool block = p->in_block;
++    uint8_t block = p->in_block;
+     cui__draw_code_line(ui, p->lang, p->text, p->len, &block, cx, ty, p->size, p->colors, r.x + r.w);
+     cui_pop_clip(ui);
+ }
+@@ -746,7 +746,7 @@ cui_blame_result cui_blame_ex(cui_ctx *ui, const char *id_str, const char *const
+             s->cap = s->in_block ? line_count : 0;
+         }
+         if (s->in_block) {
+-            bool block = false;
++            uint8_t block = 0;
+             cui__tok tk[256];
+             for (int i = 0; i < line_count; i++) {
+                 s->in_block[i] = block;
+@@ -798,7 +798,7 @@ cui_blame_result cui_blame_ex(cui_ctx *ui, const char *id_str, const char *const
+         const char *t = lines[i] ? lines[i] : "";
+         p->len = (int)CUI_MIN(strlen(t), (size_t)2000);
+         p->text = cui__frame_strdup(ui, t, p->len);
+-        p->lang = o->lang; p->in_block = o->lang && s->in_block && i < s->cap ? s->in_block[i] != 0 : false;
++        p->lang = o->lang; p->in_block = o->lang && s->in_block && i < s->cap ? s->in_block[i] : 0;
+         p->size = size; p->gutter = gutter; p->num_w = num_w; p->number = first_no + i;
+         p->run_start = run_start || i == first;
+         p->marked = c >= 0 && c == s->hovered;
+diff --git a/src/cui_diff.c b/src/cui_diff.c
+index 704a1d4..4a55ea1 100644
+--- a/src/cui_diff.c
++++ b/src/cui_diff.c
+@@ -1015,7 +1015,7 @@ static void cui__diff_side_fill(cui_ctx *ui, const cui__diff *D, int side, int l
+     if (l->mark & CUI__DL_EOL_TAG) out->tag = l->eol == 2 ? "CRLF" : l->eol == 1 ? "LF" : "No newline at end of file";
+     /* syntax */
+     if (lang && o > 0) {
+-        bool block = D->inblock[side] && D->inblock[side][line];
++        uint8_t block = D->inblock[side] ? D->inblock[side][line] : 0;
+         cui__tok tk[256];
+         int nt = cui__tokenize_lang(lang, dst, o, &block, tk, 256);
+         cui__tok *keep = cui__frame_alloc(ui, sizeof *keep * (size_t)(nt > 0 ? nt : 1));
+@@ -1025,7 +1025,7 @@ static void cui__diff_side_fill(cui_ctx *ui, const cui__diff *D, int side, int l
+     }
+ }
+ 
+-/* which lines start inside a block comment, for the language */
++/* the tokenizer state each line starts in (block comment, long string), for the language */
+ static void cui__diff_lang(cui_ctx *ui, cui__diff *D, const char *lang) {
+     uint32_t h = lang ? cui__df_hash(lang, (int)strlen(lang), 2166136261u) : 0;
+     if (D->lang_ready && D->lang_hash == h) return;
+@@ -1036,7 +1036,7 @@ static void cui__diff_lang(cui_ctx *ui, cui__diff *D, const char *lang) {
+     for (int s = 0; s < 2; s++) {
+         if (!D->inblock[s]) D->inblock[s] = cui__df_alloc(D->A, (size_t)D->n[s]);
+         if (!D->inblock[s]) return;
+-        bool block = false;
++        uint8_t block = 0;
+         for (int i = 0; i < D->n[s]; i++) {
+             D->inblock[s][i] = block;
+             const cui__dline *l = &D->lines[s][i];
+diff --git a/src/cui_editor.c b/src/cui_editor.c
+index 961e1ee..b1ef040 100644
+--- a/src/cui_editor.c
++++ b/src/cui_editor.c
+@@ -286,9 +286,32 @@ static void cui__ed_indent(cui__ed *E, bool out) {
+     e->anchor = map[1];
+ }
+ 
++/* Lua and Titan: whether the line s[a, k) opens a block, so the next line goes a level deeper:
++ * it ends in then, do, else, repeat or catch, is a function header (ends in ')' after the word
++ * function), or starts a record, union or interface. */
++static bool cui__ed_opens_block(const char *s, int a, int k) {
++    while (a < k && (s[a] == ' ' || s[a] == '\t')) a++;
++    if (a >= k) return false;
++    int w = k;
++    while (w > a && cui__edit_is_word((unsigned char)s[w - 1])) w--;
++    static const char *const last[] = { "then", "do", "else", "repeat", "catch" };
++    for (int i = 0; i < CUI_COUNTOF(last); i++)
++        if ((int)strlen(last[i]) == k - w && !strncmp(s + w, last[i], (size_t)(k - w))) return true;
++    if (s[k - 1] == ')') {
++        for (int i = a; i + 8 <= k; i++)
++            if (!strncmp(s + i, "function", 8) && (i == a || !cui__edit_is_word((unsigned char)s[i - 1]))) return true;
++    }
++    if (k - a > 6 && !strncmp(s + a, "local ", 6)) a += 6;
++    static const char *const first[] = { "record ", "union ", "interface " };
++    for (int i = 0; i < CUI_COUNTOF(first); i++)
++        if ((int)strlen(first[i]) <= k - a && !strncmp(s + a, first[i], strlen(first[i]))) return true;
++    return false;
++}
++
+ /* Enter: a new line at the indentation of this one, a level deeper after an
+- * opening brace (C-like languages) or a colon (Python); between a pair of
+- * braces the closing one moves down a line of its own. */
++ * opening brace (C-like languages), a colon (Python) or a line that opens a
++ * block (Lua, Titan); between a pair of braces the closing one moves down a
++ * line of its own. */
+ static void cui__ed_newline(cui__ed *E, int lang_kind) {
+     cui_edit_state *e = &E->st->ed;
+     int s0 = CUI_MIN(e->cursor, e->anchor), s1 = CUI_MAX(e->cursor, e->anchor);
+@@ -297,7 +320,8 @@ static void cui__ed_newline(cui__ed *E, int lang_kind) {
+     int k = s0;
+     while (k > ls && (E->buf[k - 1] == ' ' || E->buf[k - 1] == '\t')) k--;
+     char before = k > ls ? E->buf[k - 1] : 0;
+-    bool deeper = (lang_kind == 1 && (before == '{' || before == '[' || before == '(')) || (lang_kind == 2 && before == ':');
++    bool deeper = (lang_kind == 1 && (before == '{' || before == '[' || before == '(')) || (lang_kind == 2 && before == ':') ||
++                  (lang_kind == 3 && cui__ed_opens_block(E->buf, ls, k));
+     int j = s1;
+     while (j < E->len && (E->buf[j] == ' ' || E->buf[j] == '\t')) j++;
+     char after = j < E->len ? E->buf[j] : 0;
+@@ -335,21 +359,26 @@ static void cui__ed_type(cui__ed *E, const char *text, int n, int lang_kind) {
+     cui__ed_replace(E, s0, s1, text, n, s1 > s0 ? 3 : 1);
+ }
+ 
+-/* Whether a block comment is open after s[i, e) when one was open before
+- * (in): a quick scan that follows the tokenizer (strings end at the line
+- * end; a line without a '/' cannot open one). */
+-static bool cui__ed_scan_line(const cui__lang *L, const char *s, int i, int e, bool in) {
+-    if (!in && !memchr(s + i, '/', (size_t)(e - i))) return false;
++/* The block comment or long string open after s[i, e), given the one open
++ * before (in): a quick scan that follows the tokenizer (strings end at the
++ * line end; a line without a '/' cannot open a C comment). */
++static uint8_t cui__ed_scan_line(const cui__lang *L, const char *s, int i, int e, uint8_t in) {
++    if (L->lua_comments) {   /* long brackets: the tokenizer follows them; a line without '[' cannot open one */
++        if (!in && !memchr(s + i, '[', (size_t)(e - i))) return 0;
++        cui__tokenize(L, false, s + i, e - i, &in, NULL, 0);
++        return in;
++    }
++    if (!in && !memchr(s + i, '/', (size_t)(e - i))) return 0;
+     size_t lc = L->line_comment ? strlen(L->line_comment) : 0;
+     while (i < e) {
+         if (in) {
+             while (i < e && !(s[i] == '*' && i + 1 < e && s[i + 1] == '/')) i++;
+-            if (i < e) { i += 2; in = false; }
++            if (i < e) { i += 2; in = 0; }
+             continue;
+         }
+         char c = s[i];
+         if (lc && (size_t)(e - i) >= lc && strncmp(s + i, L->line_comment, lc) == 0) break;
+-        if (c == '/' && i + 1 < e && s[i + 1] == '*') { in = true; continue; }
++        if (c == '/' && i + 1 < e && s[i + 1] == '*') { in = 1; continue; }
+         if (c == '"' || c == '\'' || (c == '`' && L->backtick)) {
+             i++;
+             while (i < e && s[i] != c) { if (s[i] == '\\' && i + 1 < e) i++; i++; }
+@@ -361,10 +390,10 @@ static bool cui__ed_scan_line(const cui__lang *L, const char *s, int i, int e, b
+     return in;
+ }
+ 
+-/* Block comment open at the start of line `upto`. */
+-static bool cui__ed_block_state(const cui__ed *E, const cui__lang *L, int upto) {
+-    if (!L->block_comments) return false;
+-    bool in = false;
++/* Block comment or long string open at the start of line `upto`. */
++static uint8_t cui__ed_block_state(const cui__ed *E, const cui__lang *L, int upto) {
++    if (!L->block_comments && !L->lua_comments) return 0;
++    uint8_t in = 0;
+     for (int line = 0; line < upto; line++) in = cui__ed_scan_line(L, E->buf, E->ls[line], cui__ed_end(E, line), in);
+     return in;
+ }
+@@ -376,7 +405,8 @@ typedef struct {
+     const char *text;           /* a copy of the lines in view; text[0] is byte `base` */
+     int base, first, count, nl;
+     const int *ls;              /* starts of the lines in view and the one after */
+-    bool in_block, json, empty, focused, show_line, ro;
++    uint8_t in_block;
++    bool json, empty, focused, show_line, ro;
+     cui__lang lang;
+     int tab, cursor, anchor, caret_line, caret_col;
+     int br_line[2], br_col[2];
+@@ -462,7 +492,7 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
+     cui_push_clip(ui, code);
+     cui__tok *toks = NULL;
+     int tok_cap = 0;
+-    bool block = p->in_block;
++    uint8_t block = p->in_block;
+     for (int k = 0; k < p->count; k++) {
+         int line = p->first + k;
+         int ls = p->ls[k] - p->base, le = p->ls[k + 1] - 1 - p->base;   /* in text */
+@@ -504,7 +534,7 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
+         if (stop < le) stop = cui__utf8_next(s, le, stop);
+         int nn = stop - ls;
+         if (nn + 1 > tok_cap) { tok_cap = nn + 1; toks = cui__frame_alloc(ui, sizeof *toks * (size_t)tok_cap); }
+-        bool was_block = block;
++        uint8_t was_block = block;
+         int nt = cui__tokenize(&p->lang, p->json, s + ls, nn, &block, toks, tok_cap);
+         int pos = ls, col = 0;
+         for (int t = 0; t < nt; t++) {
+@@ -518,7 +548,7 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
+             cui__ed_run(ui, p, s, a, b, ca, x0, y + ty, p->colors[toks[t].kind]);
+         }
+         /* a block comment opened past the columns in view still carries on */
+-        if (stop < le && p->lang.block_comments) block = cui__ed_scan_line(&p->lang, s, ls, le, was_block);
++        if (stop < le && (p->lang.block_comments || p->lang.lua_comments)) block = cui__ed_scan_line(&p->lang, s, ls, le, was_block);
+     }
+     /* placeholder */
+     if (p->empty && p->placeholder)
+@@ -581,11 +611,12 @@ void cui_code_editor_find(cui_ctx *ui, const char *id, const char *query) {
+ }
+ 
+ /* how Enter indents: 1 braces (C, C++, JavaScript, TypeScript, Rust, Go,
+- * JSON), 2 colons (Python), 0 neither */
++ * JSON), 2 colons (Python), 3 block words (Lua, Titan), 0 neither */
+ static int cui__ed_lang_kind(const char *lang) {
+     static const char *const braces[] = { "c", "cpp", "c++", "h", "js", "ts", "javascript", "typescript", "rust", "rs", "go", "json" };
+     if (!lang) return 0;
+     for (int i = 0; i < CUI_COUNTOF(braces); i++) if (!strcmp(lang, braces[i])) return 1;
++    if (!strcmp(lang, "lua") || !strcmp(lang, "titan")) return 3;
+     return !strcmp(lang, "python") || !strcmp(lang, "py") ? 2 : 0;
+ }
+ 
+diff --git a/src/cui_internal.h b/src/cui_internal.h
+index e0ff8ba..8de9253 100644
+--- a/src/cui_internal.h
++++ b/src/cui_internal.h
+@@ -916,17 +916,24 @@ typedef struct {
+     bool block_comments, hash_preproc, backtick, no_caps_types, plain;
+     bool fold_case;                    /* keywords, types and constants match in any case (SQL) */
+     const char *const *consts;         /* more words colored as constants, or NULL */
++    bool lua_comments;                 /* Lua and Titan: -- comments, --[[ ]] comments and [[ ]] strings, any level */
+ } cui__lang;
+ typedef struct { int start, len; uint8_t kind; } cui__tok;
+ #define CUI__TK_COUNT 10   /* token kinds; colors from cui__syntax_colors */
++/* What a line ends inside, carried to the next line by the tokenizer: 0 nothing, 1 a C block
++ * comment, 2 + 2*level a Lua/Titan long comment, 3 + 2*level a long string. The level (the
++ * number of '=' in the brackets) is kept up to CUI__LONG_LEVEL_MAX: a longer bracket that runs
++ * across lines is closed by one with that many '='. */
++#define CUI__LONG_LEVEL_MAX 62
+ cui__lang cui__lang_for(const char *lang);
+-/* Tokenize one line. *in_block carries an open block comment between lines. */
+-int cui__tokenize(const cui__lang *L, bool json, const char *s, int n, bool *in_block, cui__tok *out, int cap);
++/* Tokenize one line. *state carries an open block comment or long string between lines;
++ * out may be NULL with cap 0 to only follow the state. */
++int cui__tokenize(const cui__lang *L, bool json, const char *s, int n, uint8_t *state, cui__tok *out, int cap);
+ /* The same, by language name as the code block takes it ("c", "py", "json"...). */
+-int cui__tokenize_lang(const char *lang, const char *s, int n, bool *in_block, cui__tok *out, int cap);
++int cui__tokenize_lang(const char *lang, const char *s, int n, uint8_t *state, cui__tok *out, int cap);
+ void cui__syntax_colors(cui_ctx *ui, cui_color *c);   /* CUI__TK_COUNT colors, by token kind */
+ /* One line of code in the mono font at (x, y), highlighted when lang is set, stopping past
+- * max_x; *in_block carries a block comment to the next line. Returns the x after it. */
+-float cui__draw_code_line(cui_ctx *ui, const char *lang, const char *s, int n, bool *in_block, float x, float y, float size, const cui_color *colors, float max_x);
++ * max_x; *state carries a block comment or long string to the next line. Returns the x after it. */
++float cui__draw_code_line(cui_ctx *ui, const char *lang, const char *s, int n, uint8_t *state, float x, float y, float size, const cui_color *colors, float max_x);
+ 
+ #endif /* CUI_INTERNAL_H */
+diff --git a/tests/test_main.c b/tests/test_main.c
+index 7586a6b..8d77c03 100644
+--- a/tests/test_main.c
++++ b/tests/test_main.c
+@@ -11950,6 +11950,55 @@ static void test_sql_colors(void) {
+     CHECK(!code_has("c", "IF x", kw));                          /* C keeps its case */
+ }
+ 
++/* ---- syntax colors: Lua and Titan ---- */
++typedef struct { const char *src, *lang; char buf[256]; } luac_ctx;
++static void build_lua_editor(cui_ctx *ui, void *u) {
++    luac_ctx *c = u;
++    cui_column(ui, .pad = 10) { cui_code_editor(ui, "ed", c->buf, sizeof c->buf, .lang = c->lang, .height = 200); }
++}
++static void build_lua_diff(cui_ctx *ui, void *u) {
++    luac_ctx *c = u;
++    cui_column(ui, .pad = 10) { cui_diff_view(ui, "dv", "", c->src, .language = c->lang, .no_fold = true); }
++}
++/** Does this source draw anything in the color, in the code editor (diff = false) or the diff viewer? */
++static bool editor_has(bool diff, const char *lang, const char *src, cui_color want) {
++    cui_ctx *ui = new_ctx();
++    luac_ctx c = { src, lang, { 0 } };
++    snprintf(c.buf, sizeof c.buf, "%s", src);
++    run(ui, diff ? build_lua_diff : build_lua_editor, &c, 2);
++    bool r = has_color(ui, want);
++    cui_destroy(ui);
++    return r;
++}
++/** Lua and Titan keywords and types, -- comments, and long comments and strings that run across lines
++ * and close only at a bracket of the same level, in the code block, the editor and the diff viewer. */
++static void test_lua_titan_colors(void) {
++    printf("syntax colors: Lua and Titan\n");
++    cui_color kw = cui_oklch(0.52f, 0.20f, 305, 1), ty = cui_oklch(0.52f, 0.11f, 200, 1), cn = cui_oklch(0.58f, 0.16f, 50, 1);
++    CHECK(code_has("titan", "local x", kw));
++    CHECK(code_has("titan", "record Point", kw));
++    CHECK(code_has("titan", "x = y finally", kw));               /* all of Titan's reserved words */
++    CHECK(!code_has("lua", "record x", kw));                     /* not a Lua keyword */
++    CHECK(code_has("lua", "local function f()", kw));
++    CHECK(code_has("lua", "global x", kw));                      /* Lua 5.5 */
++    CHECK(code_has("titan", "x: integer", ty));
++    CHECK(code_has("lua", "x = nil", cn));
++    CHECK(!code_has("titan", "-- local x", kw));                 /* a line comment */
++    CHECK(!code_has("titan", "--[[ a\nlocal ]] x", kw));        /* a long comment across lines */
++    CHECK(code_has("titan", "--[[ a ]] local", kw));
++    CHECK(!code_has("lua", "s = [[local]]", kw));                /* a long string */
++    CHECK(!code_has("titan", "--[==[ a\nlocal ]] b\n]==] x", kw));   /* ]] does not close a level 2 comment */
++    CHECK(code_has("titan", "--[==[ a\nlocal ]] b\n]==] local", kw)); /* ]==] does, and code follows */
++    CHECK(!code_has("lua", "s = [=[\nlocal ]]\n]=] x", kw));
++    CHECK(code_has("lua", "s = [=[\nx\n]=] if", kw));
++    CHECK(!code_has("text", "local x", kw));
++    for (int diff = 0; diff < 2; diff++) {                        /* the editor and the diff viewer carry the state too */
++        CHECK(!editor_has(diff, "titan", "--[==[ a\nlocal ]] b\n]==] x", kw));
++        CHECK(editor_has(diff, "titan", "--[==[ a\nlocal ]] b\n]==] local", kw));
++        CHECK(!editor_has(diff, "lua", "s = [=[\nlocal ]]\n]=] x", kw));
++    }
++}
++
+ /* ---- calendar: months and years ---- */
+ /* the draw without texture coordinates, which depend on the order glyphs entered the atlas */
+ static uint64_t shape_hash(cui_ctx *ui) {
+@@ -13522,6 +13571,7 @@ int main(void) {
+     test_date_math();
+     test_strings();
+     test_sql_colors();
++    test_lua_titan_colors();
+     test_calendar_years();
+     test_date_picker_reopens_on_days();
+     test_pickers();
+-- 
+2.56.1
+

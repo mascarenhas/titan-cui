@@ -1,0 +1,5 @@
+# Applied in order to yappologistic/CUI 094e16c2 by scripts/vendor_cui.lua.
+# Each patch is a self-contained `git format-patch` file meant for upstream.
+0001-platform-headless-backend.patch
+0002-code-titan-lua-highlighting.patch
+# Phase 2 (N2) will add: 0003-app-wake-split-pump.patch
