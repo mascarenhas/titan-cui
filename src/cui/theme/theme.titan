@@ -1,0 +1,264 @@
+--- Theme mode and accent, color helpers, fonts, and the editable theme.
+-- Every function here works between frames as well as inside one.
+-- @module cui.theme
+local cui = import "cui.titan"
+
+--- Switch between `cui.THEME_LIGHT` and `cui.THEME_DARK` (animated).
+-- @cui_origin include/cui/cui.h::cui_set_theme
+function set_mode(ui: cui.Context, mode: cui.ThemeMode)
+  ffi.cui_set_theme(cui.raw_live(ui), mode)
+end
+
+--- Current theme mode.
+-- @cui_origin include/cui/cui.h::cui_get_theme_mode
+function mode(ui: cui.Context): cui.ThemeMode
+  return ffi.cui_get_theme_mode(cui.raw_live(ui))
+end
+
+--- Switch the accent (`cui.ACCENT_*`, animated).
+-- @cui_origin include/cui/cui.h::cui_set_accent
+function set_accent(ui: cui.Context, accent: cui.Accent)
+  ffi.cui_set_accent(cui.raw_live(ui), accent)
+end
+
+--- Current accent.
+-- @cui_origin include/cui/cui.h::cui_get_accent
+function accent(ui: cui.Context): cui.Accent
+  return ffi.cui_get_accent(cui.raw_live(ui))
+end
+
+--- Name of an accent ("neutral", "violet", ...).
+-- @cui_origin include/cui/cui.h::cui_accent_name
+function accent_name(accent: cui.Accent): string
+  const p = ffi.cui_accent_name(accent)
+  if p == nil then return "" end
+  return p as string
+end
+
+--- Reduce motion (no travel in animations).
+-- @cui_origin include/cui/cui.h::cui_set_reduced_motion
+function set_reduced_motion(ui: cui.Context, reduced: boolean)
+  ffi.cui_set_reduced_motion(cui.raw_live(ui), cui.cbool(reduced))
+end
+
+--- Resolve a semantic token to its current RGBA (literal colors pass through).
+-- @cui_origin include/cui/cui.h::cui_color_of
+function resolve(ui: cui.Context, color: cui.Color): cui.Color
+  return cui.color_of_c(ffi.cui_color_of(cui.raw_live(ui), cui.c_color(color)))
+end
+
+--- Current RGBA of a `cui.TOKEN_*`.
+-- @cui_origin include/cui/cui.h::cui_token_color
+function token_color(ui: cui.Context, token: cui.Token): cui.Color
+  return cui.color_of_c(ffi.cui_token_color(cui.raw_live(ui), token))
+end
+
+--- Color from OKLCH (lightness 0..1, chroma, hue in degrees).
+-- @param alpha Opacity 0..1 (default 1).
+-- @cui_origin include/cui/cui.h::cui_oklch
+function oklch(l: float, c: float, h_degrees: float, alpha: float?): cui.Color
+  return cui.color_of_c(ffi.cui_oklch(l, c, h_degrees, alpha or 1.0))
+end
+
+--- Mix two colors in OKLab (`t` = 0 gives `a`, 1 gives `b`).
+-- @cui_origin include/cui/cui.h::cui_mix
+function mix(a: cui.Color, b: cui.Color, t: float): cui.Color
+  return cui.color_of_c(ffi.cui_mix(cui.c_color(a), cui.c_color(b), t))
+end
+
+--- Multiply a color's opacity.
+-- @cui_origin include/cui/cui.h::cui_alpha
+function alpha(color: cui.Color, multiplier: float): cui.Color
+  return cui.color_of_c(ffi.cui_alpha(cui.c_color(color), multiplier))
+end
+
+--- Measured text.
+record TextMetrics
+  const width: float
+  const height: float
+  const ascent: float
+  const descent: float
+  const line_height: float
+end
+
+--- Measure text.
+-- @param text Text to measure.
+-- @param size Size in points (default the theme body size).
+-- @param font Font role (default `cui.FONT_BODY`).
+-- @cui_origin include/cui/cui.h::cui_measure_text
+function measure_text(ui: cui.Context, text: string, size: float?, font: integer?): TextMetrics
+  const raw = cui.raw_live(ui)
+  local pts: float
+  if size ~= nil then
+    pts = size
+  else
+    const t = ffi.cui_theme_get(raw)
+    pts = t.text_body
+  end
+  const m = ffi.cui_measure_text(raw, font or cui.FONT_BODY, pts, text, #text)
+  return TextMetrics(m.width, m.height, m.ascent, m.descent, m.line_height)
+end
+
+--- Load a TrueType/OpenType font from bytes (CUI copies them).
+-- @return Font id, or nil on failure.
+-- @cui_origin include/cui/cui.h::cui_font_load_memory
+function load_font(ui: cui.Context, data: string): integer?
+  const id: integer = ffi.cui_font_load_memory(cui.raw_live(ui), data, #data, cui.cbool(true))
+  if id < 0 then return nil end
+  return id
+end
+
+--- Use `font` for a built-in role (`cui.FONT_BODY`, ...).
+-- @cui_origin include/cui/cui.h::cui_font_set_role
+function set_font_role(ui: cui.Context, role: integer, font: integer)
+  ffi.cui_font_set_role(cui.raw_live(ui), role, font)
+end
+
+--- Look up glyphs missing from `font` in `fallback`.
+-- @cui_origin include/cui/cui.h::cui_font_add_fallback
+function add_font_fallback(ui: cui.Context, font: integer, fallback: integer)
+  ffi.cui_font_add_fallback(cui.raw_live(ui), font, fallback)
+end
+
+--- Borrowed view of the active theme; edits apply on the next frame.
+record Theme
+  local const ui: cui.Context
+end
+
+--- The active theme of a context.
+-- @cui_origin include/cui/cui.h::cui_theme_get
+function get(ui: cui.Context): Theme
+  cui.raw_live(ui)
+  return { ui = ui }
+end
+
+local function check_token(token: cui.Token)
+  if token < 0 or token >= cui.TOKEN_COUNT then cui.fail("theme.token", "token " .. token .. " out of range") end
+end
+
+local function check_level(level: integer)
+  if level < 1 or level > 4 then cui.fail("theme.level", "level " .. level .. " out of range 1..4") end
+end
+
+--- Color of a token in this theme.
+function Theme:color(token: cui.Token): cui.Color
+  check_token(token)
+  const t = ffi.cui_theme_get(cui.raw_live(self.ui))
+  const colors: foreign *cui_color = t.colors
+  return cui.color_of_c(colors[token])
+end
+
+--- Replace the color of a token.
+function Theme:set_color(token: cui.Token, color: cui.Color)
+  check_token(token)
+  const t = ffi.cui_theme_get(cui.raw_live(self.ui))
+  const colors: foreign *cui_color = t.colors
+  colors[token] = cui.c_color(color)
+end
+
+--- Corner radius of buttons and inputs (default 10).
+function Theme:radius_control(): float
+  return ffi.cui_theme_get(cui.raw_live(self.ui)).radius_control
+end
+
+--- Set the corner radius of buttons and inputs.
+function Theme:set_radius_control(v: float)
+  ffi.cui_theme_get(cui.raw_live(self.ui)).radius_control = v
+end
+
+--- Corner radius of menus and popovers (default 14).
+function Theme:radius_panel(): float
+  return ffi.cui_theme_get(cui.raw_live(self.ui)).radius_panel
+end
+
+--- Set the corner radius of menus and popovers.
+function Theme:set_radius_panel(v: float)
+  ffi.cui_theme_get(cui.raw_live(self.ui)).radius_panel = v
+end
+
+--- Corner radius of cards and dialogs (default 18).
+function Theme:radius_surface(): float
+  return ffi.cui_theme_get(cui.raw_live(self.ui)).radius_surface
+end
+
+--- Set the corner radius of cards and dialogs.
+function Theme:set_radius_surface(v: float)
+  ffi.cui_theme_get(cui.raw_live(self.ui)).radius_surface = v
+end
+
+--- Control height for `cui.SIZE_SM`, `cui.SIZE_MD`, or `cui.SIZE_LG` (30/36/44).
+function Theme:control_height(size: cui.ControlSize): float
+  const t = ffi.cui_theme_get(cui.raw_live(self.ui))
+  if size == cui.SIZE_SM then return t.control_sm end
+  if size == cui.SIZE_LG then return t.control_lg end
+  return t.control_md
+end
+
+--- Set a control height.
+function Theme:set_control_height(size: cui.ControlSize, v: float)
+  const t = ffi.cui_theme_get(cui.raw_live(self.ui))
+  if size == cui.SIZE_SM then
+    t.control_sm = v
+  elseif size == cui.SIZE_LG then
+    t.control_lg = v
+  else
+    t.control_md = v
+  end
+end
+
+--- Text size by level: 1 xs, 2 sm, 3 body, 4 lg (11/12/13/15).
+function Theme:text_size(level: integer): float
+  check_level(level)
+  const t = ffi.cui_theme_get(cui.raw_live(self.ui))
+  if level == 1 then return t.text_xs end
+  if level == 2 then return t.text_sm end
+  if level == 3 then return t.text_body end
+  return t.text_lg
+end
+
+--- Set a text size by level (1 xs, 2 sm, 3 body, 4 lg).
+function Theme:set_text_size(level: integer, v: float)
+  check_level(level)
+  const t = ffi.cui_theme_get(cui.raw_live(self.ui))
+  if level == 1 then
+    t.text_xs = v
+  elseif level == 2 then
+    t.text_sm = v
+  elseif level == 3 then
+    t.text_body = v
+  else
+    t.text_lg = v
+  end
+end
+
+--- Heading size by level 1..4 (36/28/22/17).
+function Theme:heading_size(level: integer): float
+  check_level(level)
+  return ffi.cui_theme_get(cui.raw_live(self.ui)).heading[level - 1]
+end
+
+--- Set a heading size by level 1..4.
+function Theme:set_heading_size(level: integer, v: float)
+  check_level(level)
+  ffi.cui_theme_get(cui.raw_live(self.ui)).heading[level - 1] = v
+end
+
+--- Motion factor: 1 normal, 0 reduced, above 1 slow motion.
+function Theme:motion(): float
+  return ffi.cui_theme_get(cui.raw_live(self.ui)).motion
+end
+
+--- Set the motion factor.
+function Theme:set_motion(v: float)
+  ffi.cui_theme_get(cui.raw_live(self.ui)).motion = v
+end
+
+--- User text scale multiplier (default 1).
+function Theme:font_scale(): float
+  return ffi.cui_theme_get(cui.raw_live(self.ui)).font_scale
+end
+
+--- Set the user text scale multiplier.
+function Theme:set_font_scale(v: float)
+  ffi.cui_theme_get(cui.raw_live(self.ui)).font_scale = v
+end

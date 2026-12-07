@@ -1,0 +1,500 @@
+--- Custom painting: `canvas` reserves a box you paint yourself through a `DrawList`,
+-- plus GPU images (`Image`) for `DrawList:image`.
+--
+-- On Titan 0.6.4 the paint function runs immediately (before layout) and records
+-- drawing operations into CUI's frame arena; a C-ABI replay function draws them at
+-- the canvas's final rectangle inside `cui_end_frame`. Paint therefore sees the
+-- predicted size (fixed `px` sizes exactly, otherwise last frame's size) and must
+-- be a pure function of `(d, w, h)` and captured values: calling any other
+-- `cui.*` function from inside paint raises `draw.reentry`.
+-- @module cui.draw
+local cui = import "cui.titan"
+foreign import "cui/draw/cui_titan_draw.h"
+
+local const INITIAL_OPS: integer = 32
+local const WHITE: cui.Color = 0xffffffff
+
+-- Replay (C ABI, runs inside cui_end_frame) ---------------------------------
+
+local foreign function op_rect(ops: *cui_titan_draw_op, i: int, ox: float, oy: float): cui_rect
+  local r = foreign cui_rect.new()
+  r.x = ops[i].f[0] + ox
+  r.y = ops[i].f[1] + oy
+  r.w = ops[i].f[2]
+  r.h = ops[i].f[3]
+  return r
+end
+
+local foreign function uniform_corners(radius: float): cui_corners
+  local c = foreign cui_corners.new()
+  c.tl = radius
+  c.tr = radius
+  c.br = radius
+  c.bl = radius
+  return c
+end
+
+local foreign function point(x: float, y: float): cui_vec2
+  local v = foreign cui_vec2.new()
+  v.x = x
+  v.y = y
+  return v
+end
+
+local foreign function translate_points(ops: *cui_titan_draw_op, i: int, ox: float, oy: float): *cui_vec2
+  local pts = ops[i].p as *cui_vec2
+  if ops[i].translated == 0 then
+    local k: int = 0
+    while k < ops[i].i0 do
+      pts[k].x = pts[k].x + ox
+      pts[k].y = pts[k].y + oy
+      k = k + 1
+    end
+    ops[i].translated = 1
+  end
+  return pts
+end
+
+local foreign function replay_op(ui: *cui_ctx, ops: *cui_titan_draw_op, i: int, ox: float, oy: float)
+  local kind = ops[i].kind
+  if kind == ffi.CUI_TITAN_OP_RECT then
+    local c = foreign cui_corners.new()
+    c.tl = ops[i].f[4]
+    c.tr = ops[i].f[5]
+    c.br = ops[i].f[6]
+    c.bl = ops[i].f[7]
+    ffi.cui_draw_rect(ui, op_rect(ops, i, ox, oy), c, ops[i].c0)
+  elseif kind == ffi.CUI_TITAN_OP_RECT_BORDER then
+    ffi.cui_draw_rect_border(ui, op_rect(ops, i, ox, oy), uniform_corners(ops[i].f[4]), ops[i].c0, ops[i].c1,
+      ops[i].f[5])
+  elseif kind == ffi.CUI_TITAN_OP_RECT_GRADIENT then
+    ffi.cui_draw_rect_gradient(ui, op_rect(ops, i, ox, oy), uniform_corners(ops[i].f[4]), ops[i].c0, ops[i].c1)
+  elseif kind == ffi.CUI_TITAN_OP_SHADOW then
+    ffi.cui_draw_shadow(ui, op_rect(ops, i, ox, oy), uniform_corners(ops[i].f[8]), ops[i].f[4], ops[i].f[5],
+      point(ops[i].f[6], ops[i].f[7]), ops[i].c0)
+  elseif kind == ffi.CUI_TITAN_OP_LINE then
+    ffi.cui_draw_line(ui, point(ops[i].f[0] + ox, ops[i].f[1] + oy), point(ops[i].f[2] + ox, ops[i].f[3] + oy),
+      ops[i].f[4], ops[i].c0)
+  elseif kind == ffi.CUI_TITAN_OP_POLYLINE then
+    local closed: bool = false
+    if ops[i].i1 ~= 0 then closed = true end
+    ffi.cui_draw_polyline(ui, translate_points(ops, i, ox, oy), ops[i].i0, ops[i].f[4], ops[i].c0, closed)
+  elseif kind == ffi.CUI_TITAN_OP_POLYGON then
+    ffi.cui_draw_polygon(ui, translate_points(ops, i, ox, oy), ops[i].i0, ops[i].c0)
+  elseif kind == ffi.CUI_TITAN_OP_CIRCLE then
+    ffi.cui_draw_circle(ui, point(ops[i].f[0] + ox, ops[i].f[1] + oy), ops[i].f[2], ops[i].c0)
+  elseif kind == ffi.CUI_TITAN_OP_ARC then
+    ffi.cui_draw_arc(ui, point(ops[i].f[0] + ox, ops[i].f[1] + oy), ops[i].f[2], ops[i].f[3], ops[i].f[4],
+      ops[i].f[5], ops[i].c0)
+  elseif kind == ffi.CUI_TITAN_OP_TEXT then
+    ffi.cui_draw_text(ui, ops[i].i0, ops[i].f[2], point(ops[i].f[0] + ox, ops[i].f[1] + oy), ops[i].c0,
+      ops[i].p as const *char, ops[i].i1)
+  elseif kind == ffi.CUI_TITAN_OP_ICON then
+    ffi.cui_draw_icon(ui, ops[i].p as const *char, op_rect(ops, i, ox, oy), ops[i].f[4], ops[i].c0)
+  elseif kind == ffi.CUI_TITAN_OP_EMOJI then
+    ffi.cui_draw_emoji(ui, ops[i].p as const *char, ops[i].i1, op_rect(ops, i, ox, oy))
+  elseif kind == ffi.CUI_TITAN_OP_IMAGE then
+    local uv = foreign cui_rect.new()
+    uv.x = ops[i].f[4]
+    uv.y = ops[i].f[5]
+    uv.w = ops[i].f[6] - ops[i].f[4]
+    uv.h = ops[i].f[7] - ops[i].f[5]
+    ffi.cui_draw_image(ui, ops[i].tex, op_rect(ops, i, ox, oy), uv, uniform_corners(ops[i].f[8]), ops[i].c0)
+  elseif kind == ffi.CUI_TITAN_OP_PUSH_CLIP then
+    ffi.cui_push_clip(ui, op_rect(ops, i, ox, oy))
+  elseif kind == ffi.CUI_TITAN_OP_POP_CLIP then
+    ffi.cui_pop_clip(ui)
+  end
+end
+
+local foreign function replay(ui: *cui_ctx, rect: cui_rect, user: *void)
+  if user == nil then return end
+  local list = (user as *cui_titan_canvas_user).list
+  if list == nil then return end
+  if rect.w ~= list.w then
+    ffi.cui_request_redraw(ui)
+  elseif rect.h ~= list.h then
+    ffi.cui_request_redraw(ui)
+  end
+  local i: int = 0
+  while i < list.count do
+    replay_op(ui, list.ops, i, rect.x, rect.y)
+    i = i + 1
+  end
+end
+
+-- Images ----------------------------------------------------------------------
+
+--- A texture owned by one Context's renderer.
+record Image
+  local const tex: integer
+  local const ui: cui.Context
+  local closed: boolean
+  --- Width in pixels.
+  const width: integer
+  --- Height in pixels.
+  const height: integer
+end
+
+-- Provider-private constructor (cui.files loads images through it).
+local function wrap_image(ui: cui.Context, tex: integer, width: integer, height: integer): Image
+  return { tex = tex, ui = ui, closed = false, width = width, height = height }
+end
+
+--- Create an image from straight RGBA pixels.
+-- @param width Width in pixels.
+-- @param height Height in pixels.
+-- @param rgba Exactly `width * height * 4` bytes, rows top to bottom.
+-- @return Image; release it with `close()`.
+-- @cui_origin include/cui/cui.h::cui_image_create
+function create_image(ui: cui.Context, width: integer, height: integer, rgba: string): Image
+  cui.check_pixels("image.size", width, height, rgba)
+  const tex: integer = ffi.cui_image_create(cui.raw_live(ui), width, height, rgba)
+  if tex == 0 then cui.fail("image.create", "cui_image_create failed") end
+  return wrap_image(ui, tex, width, height)
+end
+
+local function Image:live_raw(): foreign *cui_ctx
+  if self.closed or self.ui:is_closed() then cui.fail("image.closed", "Image used after close") end
+  return cui.raw_live(self.ui)
+end
+
+--- Replace a rectangle of pixels.
+-- @param x Left pixel.
+-- @param y Top pixel.
+-- @param width Width of the rectangle.
+-- @param height Height of the rectangle.
+-- @param rgba Exactly `width * height * 4` bytes.
+-- @cui_origin include/cui/cui.h::cui_image_update
+function Image:update(x: integer, y: integer, width: integer, height: integer, rgba: string)
+  const raw = self:live_raw()
+  if x < 0 or y < 0 or x + width > self.width or y + height > self.height then
+    cui.fail("image.bounds", "rectangle outside the " .. self.width .. "x" .. self.height .. " image")
+  end
+  cui.check_pixels("image.size", width, height, rgba)
+  ffi.cui_image_update(raw, self.tex, x, y, width, height, rgba, width * 4)
+end
+
+--- Whether the image was closed (or its context was).
+function Image:is_closed(): boolean
+  return self.closed or self.ui:is_closed()
+end
+
+--- Release the texture (idempotent). It is destroyed once no frame can draw it any more.
+function Image:close()
+  if self.closed then return end
+  self.closed = true
+  if not self.ui:is_closed() then cui.queue_texture(self.ui, self.tex) end
+end
+
+-- Canvas ----------------------------------------------------------------------
+
+--- Interaction with a canvas, measured on its previous-frame rectangle.
+record CanvasResult
+  --- Previous frame's rectangle in window points (zero on the first frame).
+  const x: float
+  const y: float
+  const w: float
+  const h: float
+  const hovered: boolean
+  const pressed: boolean
+  const clicked: boolean
+  --- Pointer relative to the rectangle's top-left.
+  const mouse_x: float
+  const mouse_y: float
+end
+
+--- Per-call drawing handle, valid only during the paint call that received it.
+-- Coordinates are canvas-local points (0, 0 = top-left).
+record DrawList
+  local const ui: cui.Context
+  local const list: foreign *cui_titan_draw_list
+  local const token: integer
+  local live: boolean
+end
+
+local function predicted(s: cui.Size, previous: float): float
+  case s
+  when px(points) then return points
+  else return previous
+  end
+end
+
+local function alloc(raw: foreign *cui_ctx, bytes: integer): foreign *void
+  const mem = ffi.cui_frame_alloc(raw, bytes)
+  if mem == nil then cui.fail("frame.arena", "CUI frame arena exhausted") end
+  return mem
+end
+
+--- A canvas you paint yourself; `paint(d, w, h)` records drawing in canvas-local points.
+-- @param id Identity (keeps hover/press state).
+-- @param width Canvas width.
+-- @param height Canvas height.
+-- @param paint Paint function, or nil for an empty interactive box.
+-- @param focusable Tab stop; Enter or Space clicks it.
+-- @param component_input With `focusable`: the host routes keys instead of button activation.
+-- @return Interaction info.
+-- @cui_origin include/cui/cui.h::cui_canvas_ex
+function canvas(ui: cui.Context, id: string, width: cui.Size, height: cui.Size,
+                paint: (function(DrawList, float, float))?, focusable: boolean,
+                component_input: boolean): CanvasResult
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_canvas_opts.new()
+  if focusable then o.focusable = 1 end
+  if component_input then o.component_input = 1 end
+  const key = cui.cstr(raw, id)
+  if paint == nil then
+    const r = ffi.cui_canvas_ex(raw, key, cui.c_size(width), cui.c_size(height), nil, nil, 0, o)
+    return CanvasResult(r.rect.x, r.rect.y, r.rect.w, r.rect.h, cui.truth(r.hovered), cui.truth(r.pressed),
+      cui.truth(r.clicked), r.mouse.x, r.mouse.y)
+  end
+  const list = alloc(raw, foreign cui_titan_draw_list.sizeof) as foreign *cui_titan_draw_list
+  list.ops = alloc(raw, INITIAL_OPS * foreign cui_titan_draw_op.sizeof) as foreign *cui_titan_draw_op
+  list.count = 0
+  list.cap = INITIAL_OPS
+  local user = foreign cui_titan_canvas_user.new()
+  user.list = list
+  const r = ffi.cui_canvas_ex(raw, key, cui.c_size(width), cui.c_size(height), replay, user,
+    foreign cui_titan_canvas_user.sizeof, o)
+  const result = CanvasResult(r.rect.x, r.rect.y, r.rect.w, r.rect.h, cui.truth(r.hovered), cui.truth(r.pressed),
+    cui.truth(r.clicked), r.mouse.x, r.mouse.y)
+  const w = predicted(width, result.w)
+  const h = predicted(height, result.h)
+  list.w = w
+  list.h = h
+  const d: DrawList = { ui = ui, list = list, token = cui.begin_recording(ui), live = true }
+  do
+    paint(d, w, h)
+  catch
+    d.live = false
+    list.count = 0
+    cui.end_recording(ui)
+    raise
+  end
+  d.live = false
+  cui.end_recording(ui)
+  return result
+end
+
+-- Recording -------------------------------------------------------------------
+
+local function DrawList:push(kind: integer): integer
+  if not self.live or not cui.recording_with(self.ui, self.token) then
+    cui.fail("draw.expired", "DrawList used outside the paint call that received it")
+  end
+  const list = self.list
+  const count: integer = list.count
+  const cap: integer = list.cap
+  if count == cap then
+    const op_size = foreign cui_titan_draw_op.sizeof
+    const fresh = alloc(self.ui.raw, 2 * cap * op_size) as foreign *cui_titan_draw_op
+    ffi.memcpy(fresh, list.ops, count * op_size)
+    list.ops = fresh
+    list.cap = 2 * cap
+  end
+  list.count = count + 1
+  list.ops[count].kind = kind
+  return count
+end
+
+local function DrawList:points(op_kind: integer, points: {float}, min_points: integer): integer
+  const n = #points
+  if n % 2 ~= 0 or n < 2 * min_points then
+    cui.fail("draw.points", "points must hold x, y pairs for at least " .. min_points .. " points")
+  end
+  const i = self:push(op_kind)
+  const count = n // 2
+  const pts = alloc(self.ui.raw, count * foreign cui_vec2.sizeof) as foreign *cui_vec2
+  for k = 0, count - 1 do
+    pts[k].x = points[2 * k + 1]
+    pts[k].y = points[2 * k + 2]
+  end
+  const op = self.list.ops
+  op[i].p = pts
+  op[i].i0 = count
+  return i
+end
+
+local function DrawList:text_bytes(i: integer, text: string)
+  const copy = cui.cstr(self.ui.raw, text)
+  const op = self.list.ops
+  op[i].p = copy
+  const len: integer = ffi.strlen(copy)
+  op[i].i1 = len
+end
+
+local function DrawList:geometry(i: integer, x: float, y: float, w: float, h: float)
+  const op = self.list.ops
+  op[i].f[0] = x
+  op[i].f[1] = y
+  op[i].f[2] = w
+  op[i].f[3] = h
+end
+
+--- Filled rounded rectangle.
+-- @param radius Uniform corner radius; `radius_tl`..`radius_bl` override single corners.
+function DrawList:rect(x: float, y: float, w: float, h: float, fill: cui.Color, radius: float?, radius_tl: float?,
+                       radius_tr: float?, radius_br: float?, radius_bl: float?)
+  const i = self:push(ffi.CUI_TITAN_OP_RECT)
+  self:geometry(i, x, y, w, h)
+  const r = radius or 0.0
+  const op = self.list.ops
+  op[i].f[4] = radius_tl or r
+  op[i].f[5] = radius_tr or r
+  op[i].f[6] = radius_br or r
+  op[i].f[7] = radius_bl or r
+  op[i].c0 = cui.c_color(fill)
+end
+
+--- Rounded rectangle with a border.
+function DrawList:rect_border(x: float, y: float, w: float, h: float, fill: cui.Color, border: cui.Color,
+                              border_width: float, radius: float?)
+  const i = self:push(ffi.CUI_TITAN_OP_RECT_BORDER)
+  self:geometry(i, x, y, w, h)
+  const op = self.list.ops
+  op[i].f[4] = radius or 0.0
+  op[i].f[5] = border_width
+  op[i].c0 = cui.c_color(fill)
+  op[i].c1 = cui.c_color(border)
+end
+
+--- Rounded rectangle with a vertical gradient.
+function DrawList:rect_gradient(x: float, y: float, w: float, h: float, top: cui.Color, bottom: cui.Color,
+                                radius: float?)
+  const i = self:push(ffi.CUI_TITAN_OP_RECT_GRADIENT)
+  self:geometry(i, x, y, w, h)
+  const op = self.list.ops
+  op[i].f[4] = radius or 0.0
+  op[i].c0 = cui.c_color(top)
+  op[i].c1 = cui.c_color(bottom)
+end
+
+--- Soft shadow of a rounded rectangle.
+function DrawList:shadow(x: float, y: float, w: float, h: float, blur: float, spread: float, offset_x: float,
+                         offset_y: float, color: cui.Color, radius: float?)
+  const i = self:push(ffi.CUI_TITAN_OP_SHADOW)
+  self:geometry(i, x, y, w, h)
+  const op = self.list.ops
+  op[i].f[4] = blur
+  op[i].f[5] = spread
+  op[i].f[6] = offset_x
+  op[i].f[7] = offset_y
+  op[i].f[8] = radius or 0.0
+  op[i].c0 = cui.c_color(color)
+end
+
+--- Line segment.
+function DrawList:line(x1: float, y1: float, x2: float, y2: float, thickness: float, color: cui.Color)
+  const i = self:push(ffi.CUI_TITAN_OP_LINE)
+  self:geometry(i, x1, y1, x2, y2)
+  const op = self.list.ops
+  op[i].f[4] = thickness
+  op[i].c0 = cui.c_color(color)
+end
+
+--- Polyline through `{x1, y1, x2, y2, ...}` (at least 2 points).
+function DrawList:polyline(points: {float}, thickness: float, color: cui.Color, closed: boolean)
+  const i = self:points(ffi.CUI_TITAN_OP_POLYLINE, points, 2)
+  const op = self.list.ops
+  op[i].f[4] = thickness
+  op[i].c0 = cui.c_color(color)
+  if closed then op[i].i1 = 1 end
+end
+
+--- Filled convex polygon through `{x1, y1, ...}` (at least 3 points).
+function DrawList:polygon(points: {float}, color: cui.Color)
+  const i = self:points(ffi.CUI_TITAN_OP_POLYGON, points, 3)
+  const op = self.list.ops
+  op[i].c0 = cui.c_color(color)
+end
+
+--- Filled circle.
+function DrawList:circle(cx: float, cy: float, radius: float, color: cui.Color)
+  const i = self:push(ffi.CUI_TITAN_OP_CIRCLE)
+  const op = self.list.ops
+  op[i].f[0] = cx
+  op[i].f[1] = cy
+  op[i].f[2] = radius
+  op[i].c0 = cui.c_color(color)
+end
+
+--- Arc from angle `a0` to `a1` (radians).
+function DrawList:arc(cx: float, cy: float, radius: float, a0: float, a1: float, thickness: float, color: cui.Color)
+  const i = self:push(ffi.CUI_TITAN_OP_ARC)
+  const op = self.list.ops
+  op[i].f[0] = cx
+  op[i].f[1] = cy
+  op[i].f[2] = radius
+  op[i].f[3] = a0
+  op[i].f[4] = a1
+  op[i].f[5] = thickness
+  op[i].c0 = cui.c_color(color)
+end
+
+--- Text with its top-left at (x, y).
+-- @param size Points (default the theme body size).
+-- @param font Font role (default `cui.FONT_BODY`).
+function DrawList:text(x: float, y: float, text: string, color: cui.Color, size: float?, font: integer?)
+  const i = self:push(ffi.CUI_TITAN_OP_TEXT)
+  self:text_bytes(i, text)
+  local pts: float
+  if size ~= nil then
+    pts = size
+  else
+    pts = ffi.cui_theme_get(self.ui.raw).text_body
+  end
+  const op = self.list.ops
+  op[i].f[0] = x
+  op[i].f[1] = y
+  op[i].f[2] = pts
+  op[i].i0 = font or cui.FONT_BODY
+  op[i].c0 = cui.c_color(color)
+end
+
+--- Icon glyph centered in a rectangle.
+function DrawList:icon(icon: string, x: float, y: float, w: float, h: float, size: float, color: cui.Color)
+  const i = self:push(ffi.CUI_TITAN_OP_ICON)
+  self:text_bytes(i, icon)
+  self:geometry(i, x, y, w, h)
+  const op = self.list.ops
+  op[i].f[4] = size
+  op[i].c0 = cui.c_color(color)
+end
+
+--- Emoji drawn into a rectangle.
+function DrawList:emoji(text: string, x: float, y: float, w: float, h: float)
+  const i = self:push(ffi.CUI_TITAN_OP_EMOJI)
+  self:text_bytes(i, text)
+  self:geometry(i, x, y, w, h)
+end
+
+--- Image (or a part of it, in UV coordinates 0..1) into a rectangle.
+-- @param tint Multiplied color (default opaque white).
+-- @param radius Corner radius.
+function DrawList:image(image: Image, x: float, y: float, w: float, h: float, u0: float?, v0: float?, u1: float?,
+                        v1: float?, tint: cui.Color?, radius: float?)
+  if image.ui ~= self.ui then cui.fail("image.context", "Image belongs to another Context") end
+  if image:is_closed() then cui.fail("image.closed", "Image used after close") end
+  const i = self:push(ffi.CUI_TITAN_OP_IMAGE)
+  self:geometry(i, x, y, w, h)
+  cui.keep_for_frame(self.ui, image)
+  const op = self.list.ops
+  op[i].f[4] = u0 or 0.0
+  op[i].f[5] = v0 or 0.0
+  op[i].f[6] = u1 or 1.0
+  op[i].f[7] = v1 or 1.0
+  op[i].f[8] = radius or 0.0
+  op[i].c0 = cui.c_color(tint or WHITE)
+  op[i].tex = image.tex
+end
+
+--- Clip the following drawing to a rectangle (pair with `pop_clip`).
+function DrawList:push_clip(x: float, y: float, w: float, h: float)
+  const i = self:push(ffi.CUI_TITAN_OP_PUSH_CLIP)
+  self:geometry(i, x, y, w, h)
+end
+
+--- End the latest `push_clip`.
+function DrawList:pop_clip()
+  self:push(ffi.CUI_TITAN_OP_POP_CLIP)
+end

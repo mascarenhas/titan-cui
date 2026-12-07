@@ -1,0 +1,544 @@
+--- The UI context of one CUI instance. `cui.app` lends one per window
+-- (`app:ui()`); `Context.offscreen` creates one that renders into memory with the
+-- software renderer (tests, image export, headless tools).
+record Context
+  local raw: foreign *cui_ctx
+  local const sw: foreign *cui_sw_renderer
+  local const owns: boolean
+  local owner: value
+  local state: integer
+  local width: integer
+  local height: integer
+  local scale: float
+  local ended_once: boolean
+  local roots: {value}
+  local textures: {integer}
+  local record_seq: integer
+  local recording_id: integer
+end
+
+-- Provider-private construction and state plumbing (via import "cui.titan").
+
+local function adopt(raw: foreign *cui_ctx, sw: foreign *cui_sw_renderer, owns: boolean,
+                     width: integer, height: integer, scale: float): Context
+  return { raw = raw, sw = sw, owns = owns, owner = nil, state = STATE_IDLE, width = width,
+           height = height, scale = scale, ended_once = false, roots = {}, textures = {}, record_seq = 0,
+           recording_id = 0 }
+end
+
+--- Bind a borrowed context to its owner (traced edge: keeps the owner alive while the context is reachable).
+local function set_owner(ui: Context, owner: value)
+  ui.owner = owner
+end
+
+--- Enter the paint-recording state (OPEN → RECORDING); returns the token of the new DrawList.
+local function begin_recording(ui: Context): integer
+  if ui.state ~= STATE_OPEN then state_error(ui) end
+  ui.record_seq = ui.record_seq + 1
+  ui.recording_id = ui.record_seq
+  ui.state = STATE_RECORDING
+  return ui.record_seq
+end
+
+--- Leave the paint-recording state (RECORDING → OPEN) on return or raise.
+local function end_recording(ui: Context)
+  ui.recording_id = 0
+  if ui.state == STATE_RECORDING then ui.state = STATE_OPEN end
+end
+
+--- Whether `token` names the DrawList currently recording on `ui`.
+local function recording_with(ui: Context, token: integer): boolean
+  return ui.state == STATE_RECORDING and ui.recording_id == token
+end
+
+--- IDLE/OPEN transitions driven by the owner of a borrowed context.
+local function set_state(ui: Context, state: integer)
+  ui.state = state
+end
+
+--- Root `v` until the current frame's `cui_end_frame` has run (frame-end barrier).
+local function keep_for_frame(ui: Context, v: value)
+  const roots = ui.roots
+  roots[#roots + 1] = v
+end
+
+--- Queue a texture for destruction at the next draw-consumption barrier.
+local function queue_texture(ui: Context, tex: integer)
+  const list = ui.textures
+  list[#list + 1] = tex
+end
+
+local function release_roots(ui: Context)
+  if #ui.roots > 0 then ui.roots = {} end
+end
+
+local function destroy_textures(ui: Context)
+  const list = ui.textures
+  if #list == 0 then return end
+  const raw = ui.raw
+  ui.textures = {}
+  if raw == nil then return end
+  for i = 1, #list do
+    ffi.cui_image_destroy(raw, list[i])
+  end
+end
+
+--- Native App barrier after `cui_app_frame`/`cui_app_destroy`: frame N ended and was presented.
+local function frame_ended(ui: Context)
+  release_roots(ui)
+  destroy_textures(ui)
+end
+
+--- Close a borrowed context before its renderer is destroyed (renderer-destroy barrier:
+-- queued textures are discarded, never destroyed through a dying renderer).
+local function invalidate(ui: Context)
+  ui.state = STATE_CLOSED
+  ui.raw = nil
+  ui.textures = {}
+  ui.roots = {}
+end
+
+local function retire_context(ctx: Context)
+  if ctx.state == STATE_CLOSED then return end
+  const raw = ctx.raw
+  invalidate(ctx)
+  if raw ~= nil then ffi.cui_destroy(raw) end
+  if ctx.owns and ctx.sw ~= nil then ffi.cui_sw_destroy(ctx.sw) end
+end
+
+local function finalize_context(candidate: value)
+  const ctx: Context = candidate
+  retire_context(ctx)
+end
+
+--- New offscreen context rendering with the software renderer (one thread, so
+-- pixels are deterministic). Does not need a window system.
+-- @param width Viewport width in points (default 800).
+-- @param height Viewport height in points (default 600).
+-- @param scale Pixels per point (default 1).
+-- @param theme `cui.THEME_LIGHT` (default) or `cui.THEME_DARK`.
+-- @param accent `cui.ACCENT_*` (default `cui.ACCENT_NEUTRAL`).
+-- @param no_default_fonts Skip the embedded Inter/Geist/Lucide fonts.
+-- @return Context; close it with `defer ui:close()`.
+function Context.offscreen(width: integer?, height: integer?, scale: float?, theme: ThemeMode?, accent: Accent?,
+                           no_default_fonts: boolean): Context
+  const w = width or 800
+  const h = height or 600
+  const s = scale or 1.0
+  if w <= 0 or h <= 0 or w > MAX_SIDE or h > MAX_SIDE then
+    fail("context.offscreen", "invalid viewport " .. w .. "x" .. h)
+  end
+  if s <= 0.0 then fail("context.offscreen", "scale must be positive") end
+  const sw = ffi.cui_sw_create()
+  if sw == nil then fail("context.offscreen", "cui_sw_create failed") end
+  ffi.cui_sw_set_threads(sw, 1)
+  local desc = foreign cui_ctx_desc.new()
+  desc.renderer = ffi.cui_sw_iface(sw)
+  if theme ~= nil then desc.theme = theme end
+  if accent ~= nil then desc.accent = accent end
+  if no_default_fonts then desc.no_default_fonts = 1 end
+  const raw = ffi.cui_create(desc)
+  if raw == nil then
+    ffi.cui_sw_destroy(sw)
+    fail("context.offscreen", "cui_create failed")
+  end
+  const ctx = adopt(raw, sw, true, w, h, s)
+  gc.finalizable<|value|>(ctx, finalize_context)
+  return ctx
+end
+
+--- Close an offscreen context (idempotent). Contexts lent by an App are closed by the App.
+function Context:close()
+  if self.state == STATE_RECORDING then fail("draw.reentry", "Context:close inside a draw.canvas paint function") end
+  if not self.owns then fail("context.borrowed", "this Context belongs to an App; close the App instead") end
+  retire_context(self)
+end
+
+--- Whether the context was closed (always allowed).
+-- @return True after close.
+function Context:is_closed(): boolean
+  return self.state == STATE_CLOSED
+end
+
+-- Offscreen-only frame operations: refuse borrowed contexts (cui_begin_frame would end
+-- the App's open frame) and paint-time reentry.
+local function Context:offscreen_raw(operation: string): foreign *cui_ctx
+  if self.state == STATE_RECORDING then fail("draw.reentry", operation .. " inside a draw.canvas paint function") end
+  if self.state == STATE_CLOSED then fail("context.closed", operation .. " on a closed Context") end
+  if not self.owns then fail("context.borrowed", operation .. " is only for offscreen contexts; the App frames this one") end
+  return self.raw
+end
+
+--- Change the offscreen viewport (between frames).
+-- @param width Width in points.
+-- @param height Height in points.
+-- @param scale Pixels per point (default: unchanged).
+function Context:set_viewport(width: integer, height: integer, scale: float?)
+  self:offscreen_raw("Context:set_viewport")
+  if self.state ~= STATE_IDLE then fail("frame.open", "Context:set_viewport while a frame is open") end
+  if width <= 0 or height <= 0 or width > MAX_SIDE or height > MAX_SIDE then
+    fail("context.set_viewport", "invalid viewport " .. width .. "x" .. height)
+  end
+  const s = scale or self.scale
+  if s <= 0.0 then fail("context.set_viewport", "scale must be positive") end
+  self.width = width
+  self.height = height
+  self.scale = s
+end
+
+--- Begin an offscreen frame.
+-- @param dt Seconds since the previous frame (default 1/60).
+function Context:begin_frame(dt: float?)
+  const raw = self:offscreen_raw("Context:begin_frame")
+  if self.state ~= STATE_IDLE then fail("frame.open", "Context:begin_frame while a frame is open") end
+  destroy_textures(self)
+  ffi.cui_set_viewport(raw, self.width, self.height, self.scale)
+  ffi.cui_begin_frame(raw, dt or (1.0 / 60.0))
+  self.state = STATE_OPEN
+end
+
+--- End the offscreen frame (layout and draw data; `render_rgba` makes pixels).
+function Context:end_frame()
+  const raw = self:offscreen_raw("Context:end_frame")
+  if self.state ~= STATE_OPEN then fail("frame.closed", "Context:end_frame without an open frame") end
+  ffi.cui_end_frame(raw)
+  self.state = STATE_IDLE
+  self.ended_once = true
+  release_roots(self)
+end
+
+--- Run `body` between `begin_frame` and `end_frame` (the frame also ends on raise).
+-- @param body Builds the UI.
+-- @param dt Seconds since the previous frame (default 1/60).
+function Context:frame(body: function(Context), dt: float?)
+  self:begin_frame(dt)
+  defer do
+    if self.state == STATE_OPEN then self:end_frame() end
+  end
+  body(self)
+end
+
+--- Software-render the last ended frame to straight RGBA bytes (repeatable until the next frame).
+-- @return `width_px * height_px * 4` bytes, rows top to bottom.
+function Context:render_rgba(): string
+  const raw = self:offscreen_raw("Context:render_rgba")
+  if self.state ~= STATE_IDLE or not self.ended_once then
+    fail("frame.none", "Context:render_rgba needs an ended frame (call it after end_frame)")
+  end
+  const dd = ffi.cui_get_draw_data(raw)
+  const w: integer = dd.width_px
+  const h: integer = dd.height_px
+  const bytes = check_pixels("context.render_rgba", w, h, nil)
+  const pixels: owned unsigned char[] = foreign unsigned char.new_array(bytes)
+  ffi.cui_sw_render(self.sw, dd, pixels, w, h, w * 4, ffi.CUI_SW_RGBA)
+  return pixels as string
+end
+
+--- Pixel size of the last ended offscreen frame.
+-- @return Width and height in pixels (0, 0 before the first frame).
+function Context:render_size(): (integer, integer)
+  const raw = self:offscreen_raw("Context:render_size")
+  if not self.ended_once then return 0, 0 end
+  const dd = ffi.cui_get_draw_data(raw)
+  const w: integer = dd.width_px
+  const h: integer = dd.height_px
+  return w, h
+end
+
+-- Platform input (offscreen tests; the browser App feeds DOM events through these).
+
+--- Feed a pointer move (window points).
+function Context:input_mouse_move(x: float, y: float)
+  ffi.cui_input_mouse_move(raw_live(self), x, y)
+end
+
+--- Feed a mouse button change.
+-- @param button `cui.MOUSE_LEFT`, `cui.MOUSE_RIGHT`, or `cui.MOUSE_MIDDLE`.
+-- @param down Pressed.
+function Context:input_mouse_button(button: MouseButton, down: boolean)
+  ffi.cui_input_mouse_button(raw_live(self), button, cbool(down))
+end
+
+--- The pointer left the window.
+function Context:input_mouse_leave()
+  ffi.cui_input_mouse_leave(raw_live(self))
+end
+
+--- Feed a wheel scroll in lines (+dy scrolls up).
+function Context:input_scroll(dx: float, dy: float)
+  ffi.cui_input_scroll(raw_live(self), dx, dy)
+end
+
+--- Feed a key change.
+-- @param key `cui.KEY_*`.
+-- @param down Pressed.
+-- @param mods `cui.MOD_*` bits (default 0).
+function Context:input_key(key: Key, down: boolean, mods: integer?)
+  ffi.cui_input_key(raw_live(self), key, cbool(down), mods or 0)
+end
+
+--- Feed committed UTF-8 text.
+function Context:input_text(utf8: string)
+  ffi.cui_input_text(raw_live(self), utf8)
+end
+
+--- Feed window focus.
+function Context:input_focus(focused: boolean)
+  ffi.cui_input_focus(raw_live(self), cbool(focused))
+end
+
+--- Feed a touch landing or lifting.
+function Context:input_touch(finger: integer, down: boolean, x: float, y: float)
+  ffi.cui_input_touch(raw_live(self), finger, cbool(down), x, y)
+end
+
+--- Feed a touch move.
+function Context:input_touch_move(finger: integer, x: float, y: float)
+  ffi.cui_input_touch_move(raw_live(self), finger, x, y)
+end
+
+--- A system gesture stole the finger.
+function Context:input_touch_cancel(finger: integer)
+  ffi.cui_input_touch_cancel(raw_live(self), finger)
+end
+
+-- Queries and requests.
+
+--- Drawable area in logical points.
+function Context:viewport_size(): Vec2
+  return vec2_of_c(ffi.cui_viewport_size(raw_live(self)))
+end
+
+--- Pixels per point.
+function Context:dpi_scale(): float
+  return ffi.cui_dpi_scale(raw_live(self))
+end
+
+--- Seconds since the context started.
+function Context:time(): float
+  return ffi.cui_time(raw_live(self))
+end
+
+--- Seconds since the previous frame.
+function Context:delta_time(): float
+  return ffi.cui_delta_time(raw_live(self))
+end
+
+--- Frames begun so far.
+function Context:frame_count(): integer
+  return ffi.cui_frame_count(raw_live(self))
+end
+
+--- True while something animates or input is settling.
+function Context:needs_redraw(): boolean
+  return truth(ffi.cui_needs_redraw(raw_live(self)))
+end
+
+--- Seconds until CUI wants a frame; negative means only on input.
+function Context:next_wakeup(): float
+  return ffi.cui_next_wakeup(raw_live(self))
+end
+
+--- Ask for another frame as soon as possible.
+function Context:request_redraw()
+  ffi.cui_request_redraw(raw_live(self))
+end
+
+--- Ask for a frame within `seconds` even without input.
+function Context:request_wakeup(seconds: float)
+  ffi.cui_request_wakeup(raw_live(self), seconds)
+end
+
+--- Key pressed this frame (with repeat).
+function Context:key_pressed(key: Key): boolean
+  return truth(ffi.cui_key_pressed(raw_live(self), key))
+end
+
+--- Key held down.
+function Context:key_down(key: Key): boolean
+  return truth(ffi.cui_key_down(raw_live(self), key))
+end
+
+--- Shortcut pressed this frame, e.g. `ui:shortcut(cui.MOD_PRIMARY, cui.KEY_K)`.
+function Context:shortcut(mods: integer, key: Key): boolean
+  return truth(ffi.cui_shortcut(raw_live(self), mods, key))
+end
+
+--- Modifier bits held now (`cui.MOD_*`).
+function Context:key_mods(): integer
+  return ffi.cui_key_mods(raw_live(self))
+end
+
+--- Pointer position in window points.
+function Context:mouse_pos(): Vec2
+  return vec2_of_c(ffi.cui_mouse_pos(raw_live(self)))
+end
+
+--- Mouse button held.
+function Context:mouse_down(button: MouseButton): boolean
+  return truth(ffi.cui_mouse_down(raw_live(self), button))
+end
+
+--- Mouse button clicked this frame.
+function Context:mouse_clicked(button: MouseButton): boolean
+  return truth(ffi.cui_mouse_clicked(raw_live(self), button))
+end
+
+--- A text field has keyboard focus (do not treat typing as shortcuts).
+function Context:wants_keyboard(): boolean
+  return truth(ffi.cui_wants_keyboard(raw_live(self)))
+end
+
+--- The pointer is over UI that takes it.
+function Context:wants_mouse(): boolean
+  return truth(ffi.cui_wants_mouse(raw_live(self)))
+end
+
+--- Request a cursor for this frame (`cui.CURSOR_*`).
+function Context:set_cursor(cursor: Cursor)
+  ffi.cui_set_cursor(raw_live(self), cursor)
+end
+
+--- The cursor requested for this frame.
+function Context:cursor(): Cursor
+  return ffi.cui_get_cursor(raw_live(self))
+end
+
+--- Put text on the system clipboard (through the platform hook).
+function Context:set_clipboard_text(text: string)
+  ffi.cui_set_clipboard_text(raw_live(self), text)
+end
+
+--- Text on the system clipboard ("" without a platform hook).
+function Context:clipboard_text(): string
+  const p = ffi.cui_get_clipboard_text(raw_live(self))
+  if p == nil then return "" end
+  return p as string
+end
+
+--- The window has focus.
+function Context:window_focused(): boolean
+  return truth(ffi.cui_window_focused(raw_live(self)))
+end
+
+--- Id of the component with keyboard focus (0 for none).
+function Context:focused_id(): integer
+  return ffi.cui_focused_id(raw_live(self))
+end
+
+--- Give keyboard focus to a component id when it is next built (0 clears).
+function Context:focus_id(id: integer)
+  ffi.cui_focus_id(raw_live(self), id)
+end
+
+-- Identity, disabled, and focus scopes (pair + closure forms).
+
+--- Id CUI would derive from `str` in the current id scope.
+function Context:make_id(str: string): integer
+  const raw = raw_of(self)
+  return ffi.cui_make_id(raw, cstr(raw, str))
+end
+
+--- Push a string onto the id stack.
+function Context:push_id(str: string)
+  const raw = raw_of(self)
+  ffi.cui_push_id(raw, cstr(raw, str))
+end
+
+--- Push an integer onto the id stack (list rows).
+function Context:push_id_int(value: integer)
+  ffi.cui_push_id_int(raw_of(self), value)
+end
+
+--- Pop the id stack.
+function Context:pop_id()
+  ffi.cui_pop_id(raw_of(self))
+end
+
+--- Run `body` inside a string id scope.
+function Context:id_scope(id: string, body: function())
+  self:push_id(id)
+  defer self:pop_id()
+  body()
+end
+
+--- Run `body` inside an integer id scope.
+function Context:id_scope_int(value: integer, body: function())
+  self:push_id_int(value)
+  defer self:pop_id()
+  body()
+end
+
+--- Id of the most recent component.
+function Context:last_id(): integer
+  return ffi.cui_last_id(raw_live(self))
+end
+
+--- Rectangle of the most recent component (latest layout).
+function Context:last_rect(): Rect
+  return rect_of_c(ffi.cui_last_rect(raw_live(self)))
+end
+
+--- Rectangle of any component or box id from the latest layout.
+function Context:rect_of(id: integer): Rect
+  return rect_of_c(ffi.cui_get_rect(raw_live(self), id))
+end
+
+--- The most recent component is hovered.
+function Context:last_hovered(): boolean
+  return truth(ffi.cui_last_hovered(raw_live(self)))
+end
+
+--- Inside a disabled scope.
+function Context:is_disabled(): boolean
+  return truth(ffi.cui_is_disabled(raw_live(self)))
+end
+
+--- Disable (or not) the following components until `pop_disabled`.
+function Context:push_disabled(disabled: boolean)
+  ffi.cui_push_disabled(raw_of(self), cbool(disabled))
+end
+
+--- End the latest `push_disabled`.
+function Context:pop_disabled()
+  ffi.cui_pop_disabled(raw_of(self))
+end
+
+--- Run `body` with components disabled (or not).
+function Context:disabled_scope(disabled: boolean, body: function())
+  self:push_disabled(disabled)
+  defer self:pop_disabled()
+  body()
+end
+
+--- Restrict Tab navigation to components built inside an active scope.
+function Context:push_focus_scope(id: integer, active: boolean)
+  ffi.cui_push_focus_scope(raw_of(self), id, cbool(active))
+end
+
+--- End the latest `push_focus_scope`.
+function Context:pop_focus_scope()
+  ffi.cui_pop_focus_scope(raw_of(self))
+end
+
+--- Run `body` inside a focus scope.
+function Context:focus_scope(id: integer, active: boolean, body: function())
+  self:push_focus_scope(id, active)
+  defer self:pop_focus_scope()
+  body()
+end
+
+--- Trigger clicks on press instead of release (persists across frames).
+function Context:set_click_on_press(enabled: boolean)
+  ffi.cui_set_click_on_press(raw_live(self), cbool(enabled))
+end
+
+--- Override click-on-press for the following components.
+function Context:push_click_on_press(enabled: boolean)
+  ffi.cui_push_click_on_press(raw_of(self), cbool(enabled))
+end
+
+--- End the latest `push_click_on_press`.
+function Context:pop_click_on_press()
+  ffi.cui_pop_click_on_press(raw_of(self))
+end

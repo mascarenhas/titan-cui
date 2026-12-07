@@ -1,0 +1,372 @@
+--- Containers and spacing: boxes, rows, columns, cards, scroll areas, split views,
+-- virtual lists. Every scoped container has a zero-allocation `begin_*`/`end_*`
+-- pair (use it with `defer`) and a closure form taking `body`.
+-- @module cui.layout
+local cui = import "cui.titan"
+
+local const BOX: integer = 0
+local const ROW: integer = 1
+local const COLUMN: integer = 2
+
+local function open_box(kind: integer, ui: cui.Context, id: string?, dir: cui.Dir?, width: cui.Size?, height: cui.Size?,
+                        min_width: float?, max_width: float?, min_height: float?, max_height: float?,
+                        pad: float?, pad_x: float?, pad_y: float?, pad_top: float?, pad_right: float?,
+                        pad_bottom: float?, pad_left: float?, gap: float?, columns: integer?, min_column_width: float?,
+                        wrap: boolean, align: cui.Align?, justify: cui.Justify?, bg: cui.Color?,
+                        border_color: cui.Color?, border: float?, radius: float?, radius_tl: float?,
+                        radius_tr: float?, radius_br: float?, radius_bl: float?, elevation: cui.Elevation?,
+                        scroll_x: boolean, scroll_y: boolean, clip: boolean, opacity: float?,
+                        direction: cui.Direction?): integer
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_box.new()
+  if id ~= nil then o.id = cui.cstr(raw, id) end
+  if dir ~= nil then o.dir = dir end
+  if width ~= nil then o.width = cui.c_size(width) end
+  if height ~= nil then o.height = cui.c_size(height) end
+  if min_width ~= nil then o.min_width = min_width end
+  if max_width ~= nil then o.max_width = max_width end
+  if min_height ~= nil then o.min_height = min_height end
+  if max_height ~= nil then o.max_height = max_height end
+  if pad ~= nil then o.pad = pad end
+  if pad_x ~= nil then o.pad_x = pad_x end
+  if pad_y ~= nil then o.pad_y = pad_y end
+  if pad_top ~= nil then o.pad_top = pad_top end
+  if pad_right ~= nil then o.pad_right = pad_right end
+  if pad_bottom ~= nil then o.pad_bottom = pad_bottom end
+  if pad_left ~= nil then o.pad_left = pad_left end
+  if gap ~= nil then o.gap = gap end
+  if columns ~= nil then o.columns = columns end
+  if min_column_width ~= nil then o.min_column_width = min_column_width end
+  if wrap then o.wrap = 1 end
+  if align ~= nil then o.align = align end
+  if justify ~= nil then o.justify = justify end
+  if bg ~= nil then o.bg = cui.c_color(bg) end
+  if border_color ~= nil then o.border_color = cui.c_color(border_color) end
+  if border ~= nil then o.border = border end
+  if radius ~= nil then o.radius = radius end
+  if radius_tl ~= nil then o.radius_tl = radius_tl end
+  if radius_tr ~= nil then o.radius_tr = radius_tr end
+  if radius_br ~= nil then o.radius_br = radius_br end
+  if radius_bl ~= nil then o.radius_bl = radius_bl end
+  if elevation ~= nil then o.elevation = elevation end
+  if scroll_x then o.scroll_x = 1 end
+  if scroll_y then o.scroll_y = 1 end
+  if clip then o.clip = 1 end
+  if opacity ~= nil then o.opacity = opacity end
+  if direction ~= nil then o.direction = direction end
+  if kind == ROW then return ffi.cui_row_begin(raw, o) end
+  if kind == COLUMN then return ffi.cui_column_begin(raw, o) end
+  return ffi.cui_box_begin(raw, o)
+end
+
+--- Open a box (direction from `dir`, default column). Pair with `end_box`.
+-- @return The box id.
+function begin_box(ui: cui.Context, id: string?, dir: cui.Dir?, width: cui.Size?, height: cui.Size?,
+                   min_width: float?, max_width: float?, min_height: float?, max_height: float?,
+                   pad: float?, pad_x: float?, pad_y: float?, pad_top: float?, pad_right: float?,
+                   pad_bottom: float?, pad_left: float?, gap: float?, columns: integer?, min_column_width: float?,
+                   wrap: boolean, align: cui.Align?, justify: cui.Justify?, bg: cui.Color?,
+                   border_color: cui.Color?, border: float?, radius: float?, radius_tl: float?,
+                   radius_tr: float?, radius_br: float?, radius_bl: float?, elevation: cui.Elevation?,
+                   scroll_x: boolean, scroll_y: boolean, clip: boolean, opacity: float?,
+                   direction: cui.Direction?): integer
+  return open_box(BOX, ui, id, dir, width, height, min_width, max_width, min_height, max_height, pad, pad_x, pad_y,
+    pad_top, pad_right, pad_bottom, pad_left, gap, columns, min_column_width, wrap, align, justify, bg, border_color,
+    border, radius, radius_tl, radius_tr, radius_br, radius_bl, elevation, scroll_x, scroll_y, clip, opacity, direction)
+end
+
+--- Close the innermost box, row, or column.
+function end_box(ui: cui.Context)
+  ffi.cui_box_end(cui.raw_of(ui))
+end
+
+--- Box around `body`.
+-- @return The box id.
+function box(ui: cui.Context, body: function(), id: string?, dir: cui.Dir?, width: cui.Size?, height: cui.Size?,
+             min_width: float?, max_width: float?, min_height: float?, max_height: float?,
+             pad: float?, pad_x: float?, pad_y: float?, pad_top: float?, pad_right: float?,
+             pad_bottom: float?, pad_left: float?, gap: float?, columns: integer?, min_column_width: float?,
+             wrap: boolean, align: cui.Align?, justify: cui.Justify?, bg: cui.Color?,
+             border_color: cui.Color?, border: float?, radius: float?, radius_tl: float?,
+             radius_tr: float?, radius_br: float?, radius_bl: float?, elevation: cui.Elevation?,
+             scroll_x: boolean, scroll_y: boolean, clip: boolean, opacity: float?,
+             direction: cui.Direction?): integer
+  const id_out = open_box(BOX, ui, id, dir, width, height, min_width, max_width, min_height, max_height, pad, pad_x,
+    pad_y, pad_top, pad_right, pad_bottom, pad_left, gap, columns, min_column_width, wrap, align, justify, bg,
+    border_color, border, radius, radius_tl, radius_tr, radius_br, radius_bl, elevation, scroll_x, scroll_y, clip,
+    opacity, direction)
+  defer end_box(ui)
+  body()
+  return id_out
+end
+
+--- Open a row (children left to right). Pair with `end_row`.
+-- @return The row id.
+function begin_row(ui: cui.Context, id: string?, dir: cui.Dir?, width: cui.Size?, height: cui.Size?,
+                   min_width: float?, max_width: float?, min_height: float?, max_height: float?,
+                   pad: float?, pad_x: float?, pad_y: float?, pad_top: float?, pad_right: float?,
+                   pad_bottom: float?, pad_left: float?, gap: float?, columns: integer?, min_column_width: float?,
+                   wrap: boolean, align: cui.Align?, justify: cui.Justify?, bg: cui.Color?,
+                   border_color: cui.Color?, border: float?, radius: float?, radius_tl: float?,
+                   radius_tr: float?, radius_br: float?, radius_bl: float?, elevation: cui.Elevation?,
+                   scroll_x: boolean, scroll_y: boolean, clip: boolean, opacity: float?,
+                   direction: cui.Direction?): integer
+  return open_box(ROW, ui, id, dir, width, height, min_width, max_width, min_height, max_height, pad, pad_x, pad_y,
+    pad_top, pad_right, pad_bottom, pad_left, gap, columns, min_column_width, wrap, align, justify, bg, border_color,
+    border, radius, radius_tl, radius_tr, radius_br, radius_bl, elevation, scroll_x, scroll_y, clip, opacity, direction)
+end
+
+--- Close the innermost row (`cui_box_end`).
+function end_row(ui: cui.Context)
+  ffi.cui_box_end(cui.raw_of(ui))
+end
+
+--- Row around `body`.
+-- @return The row id.
+function row(ui: cui.Context, body: function(), id: string?, dir: cui.Dir?, width: cui.Size?, height: cui.Size?,
+             min_width: float?, max_width: float?, min_height: float?, max_height: float?,
+             pad: float?, pad_x: float?, pad_y: float?, pad_top: float?, pad_right: float?,
+             pad_bottom: float?, pad_left: float?, gap: float?, columns: integer?, min_column_width: float?,
+             wrap: boolean, align: cui.Align?, justify: cui.Justify?, bg: cui.Color?,
+             border_color: cui.Color?, border: float?, radius: float?, radius_tl: float?,
+             radius_tr: float?, radius_br: float?, radius_bl: float?, elevation: cui.Elevation?,
+             scroll_x: boolean, scroll_y: boolean, clip: boolean, opacity: float?,
+             direction: cui.Direction?): integer
+  const id_out = open_box(ROW, ui, id, dir, width, height, min_width, max_width, min_height, max_height, pad, pad_x,
+    pad_y, pad_top, pad_right, pad_bottom, pad_left, gap, columns, min_column_width, wrap, align, justify, bg,
+    border_color, border, radius, radius_tl, radius_tr, radius_br, radius_bl, elevation, scroll_x, scroll_y, clip,
+    opacity, direction)
+  defer end_row(ui)
+  body()
+  return id_out
+end
+
+--- Open a column (children top to bottom). Pair with `end_column`.
+-- @return The column id.
+function begin_column(ui: cui.Context, id: string?, dir: cui.Dir?, width: cui.Size?, height: cui.Size?,
+                      min_width: float?, max_width: float?, min_height: float?, max_height: float?,
+                      pad: float?, pad_x: float?, pad_y: float?, pad_top: float?, pad_right: float?,
+                      pad_bottom: float?, pad_left: float?, gap: float?, columns: integer?, min_column_width: float?,
+                      wrap: boolean, align: cui.Align?, justify: cui.Justify?, bg: cui.Color?,
+                      border_color: cui.Color?, border: float?, radius: float?, radius_tl: float?,
+                      radius_tr: float?, radius_br: float?, radius_bl: float?, elevation: cui.Elevation?,
+                      scroll_x: boolean, scroll_y: boolean, clip: boolean, opacity: float?,
+                      direction: cui.Direction?): integer
+  return open_box(COLUMN, ui, id, dir, width, height, min_width, max_width, min_height, max_height, pad, pad_x, pad_y,
+    pad_top, pad_right, pad_bottom, pad_left, gap, columns, min_column_width, wrap, align, justify, bg, border_color,
+    border, radius, radius_tl, radius_tr, radius_br, radius_bl, elevation, scroll_x, scroll_y, clip, opacity, direction)
+end
+
+--- Close the innermost column (`cui_box_end`).
+function end_column(ui: cui.Context)
+  ffi.cui_box_end(cui.raw_of(ui))
+end
+
+--- Column around `body`.
+-- @return The column id.
+function column(ui: cui.Context, body: function(), id: string?, dir: cui.Dir?, width: cui.Size?, height: cui.Size?,
+                min_width: float?, max_width: float?, min_height: float?, max_height: float?,
+                pad: float?, pad_x: float?, pad_y: float?, pad_top: float?, pad_right: float?,
+                pad_bottom: float?, pad_left: float?, gap: float?, columns: integer?, min_column_width: float?,
+                wrap: boolean, align: cui.Align?, justify: cui.Justify?, bg: cui.Color?,
+                border_color: cui.Color?, border: float?, radius: float?, radius_tl: float?,
+                radius_tr: float?, radius_br: float?, radius_bl: float?, elevation: cui.Elevation?,
+                scroll_x: boolean, scroll_y: boolean, clip: boolean, opacity: float?,
+                direction: cui.Direction?): integer
+  const id_out = open_box(COLUMN, ui, id, dir, width, height, min_width, max_width, min_height, max_height, pad,
+    pad_x, pad_y, pad_top, pad_right, pad_bottom, pad_left, gap, columns, min_column_width, wrap, align, justify, bg,
+    border_color, border, radius, radius_tl, radius_tr, radius_br, radius_bl, elevation, scroll_x, scroll_y, clip,
+    opacity, direction)
+  defer end_column(ui)
+  body()
+  return id_out
+end
+
+--- Open a card: a bordered surface with generous padding. Pair with `end_card`.
+-- @return True when clicked (`hoverable` cards).
+function begin_card(ui: cui.Context, id: string?, width: cui.Size?, height: cui.Size?, min_width: float?,
+                    max_width: float?, pad: float?, pad_x: float?, pad_y: float?, gap: float?, dir: cui.Dir?,
+                    align: cui.Align?, wrap: boolean, hoverable: boolean, muted: boolean, selected: boolean): boolean
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_card_opts.new()
+  if id ~= nil then o.id = cui.cstr(raw, id) end
+  if width ~= nil then o.width = cui.c_size(width) end
+  if height ~= nil then o.height = cui.c_size(height) end
+  if min_width ~= nil then o.min_width = min_width end
+  if max_width ~= nil then o.max_width = max_width end
+  if pad ~= nil then o.pad = pad end
+  if pad_x ~= nil then o.pad_x = pad_x end
+  if pad_y ~= nil then o.pad_y = pad_y end
+  if gap ~= nil then o.gap = gap end
+  if dir ~= nil then o.dir = dir end
+  if align ~= nil then o.align = align end
+  if wrap then o.wrap = 1 end
+  if hoverable then o.hoverable = 1 end
+  if muted then o.muted = 1 end
+  if selected then o.selected = 1 end
+  return cui.truth(ffi.cui_card_begin(raw, o))
+end
+
+--- Close the innermost card.
+function end_card(ui: cui.Context)
+  ffi.cui_card_end(cui.raw_of(ui))
+end
+
+--- Card around `body`.
+-- @return True when clicked (`hoverable` cards).
+function card(ui: cui.Context, body: function(), id: string?, width: cui.Size?, height: cui.Size?, min_width: float?,
+              max_width: float?, pad: float?, pad_x: float?, pad_y: float?, gap: float?, dir: cui.Dir?,
+              align: cui.Align?, wrap: boolean, hoverable: boolean, muted: boolean, selected: boolean): boolean
+  const clicked = begin_card(ui, id, width, height, min_width, max_width, pad, pad_x, pad_y, gap, dir, align, wrap,
+    hoverable, muted, selected)
+  defer end_card(ui)
+  body()
+  return clicked
+end
+
+--- Open a scroll area with smooth scrolling and overlay scrollbars. Pair with `end_scroll`.
+function begin_scroll(ui: cui.Context, id: string?, width: cui.Size?, height: cui.Size?, horizontal: boolean,
+                      pad: float?, gap: float?, fade_edges: boolean, fade_color: cui.Color?)
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_scroll_opts.new()
+  if id ~= nil then o.id = cui.cstr(raw, id) end
+  if width ~= nil then o.width = cui.c_size(width) end
+  if height ~= nil then o.height = cui.c_size(height) end
+  if horizontal then o.horizontal = 1 end
+  if pad ~= nil then o.pad = pad end
+  if gap ~= nil then o.gap = gap end
+  if fade_edges then o.fade_edges = 1 end
+  if fade_color ~= nil then o.fade_color = cui.c_color(fade_color) end
+  ffi.cui_scroll_begin(raw, o)
+end
+
+--- Close the innermost scroll area.
+function end_scroll(ui: cui.Context)
+  ffi.cui_scroll_end(cui.raw_of(ui))
+end
+
+--- Scroll area around `body`.
+function scroll(ui: cui.Context, body: function(), id: string?, width: cui.Size?, height: cui.Size?,
+                horizontal: boolean, pad: float?, gap: float?, fade_edges: boolean, fade_color: cui.Color?)
+  begin_scroll(ui, id, width, height, horizontal, pad, gap, fade_edges, fade_color)
+  defer end_scroll(ui)
+  body()
+end
+
+--- Scroll the area with id `scroll_id` to `y` points.
+function scroll_to(ui: cui.Context, scroll_id: string, y: float)
+  const raw = cui.raw_live(ui)
+  ffi.cui_scroll_to(raw, scroll_id, y)
+end
+
+--- Scroll the area the least that shows component `row` (keyboard selection in lists).
+function scroll_reveal(ui: cui.Context, scroll_id: string, row: integer)
+  const raw = cui.raw_live(ui)
+  ffi.cui_scroll_reveal(raw, scroll_id, row)
+end
+
+-- CUI keeps the ratio pointer until cui_split_next (cui_widgets.c:1416-1417,1495):
+-- the value form lives in a frame-arena slot, the cell form is rooted for the frame.
+local function open_split(ui: cui.Context, id: string, ratio: float?, ratio_cell: cui.Float?, vertical: boolean,
+                          min_first: float?, min_second: float?, width: cui.Size?, height: cui.Size?): foreign *float
+  const raw = cui.raw_of(ui)
+  if ratio ~= nil and ratio_cell ~= nil then cui.fail("layout.split", "pass ratio or ratio_cell, not both") end
+  local o = foreign cui_split_opts.new()
+  if vertical then o.vertical = 1 end
+  if min_first ~= nil then o.min_first = min_first end
+  if min_second ~= nil then o.min_second = min_second end
+  if width ~= nil then o.width = cui.c_size(width) end
+  if height ~= nil then o.height = cui.c_size(height) end
+  local slot: foreign *float
+  if ratio_cell ~= nil then
+    cui.keep_for_frame(ui, ratio_cell)
+    slot = ratio_cell.cell
+  else
+    const mem = ffi.cui_frame_alloc(raw, foreign float.sizeof)
+    if mem == nil then cui.fail("frame.arena", "CUI frame arena exhausted") end
+    slot = mem as foreign *float
+    slot[0] = ratio or 0.0
+  end
+  ffi.cui_split_begin(raw, cui.cstr(raw, id), slot, o)
+  return slot
+end
+
+--- Open a resizable split view; build the first pane, call `split_next`, build the second, then `end_split`.
+-- @param ratio Size of the first pane in 0..1 (value form).
+-- @param ratio_cell Persistent ratio (cell form).
+-- @return The ratio after this frame's drag.
+function begin_split(ui: cui.Context, id: string, ratio: float?, ratio_cell: cui.Float?, vertical: boolean,
+                     min_first: float?, min_second: float?, width: cui.Size?, height: cui.Size?): float
+  const slot = open_split(ui, id, ratio, ratio_cell, vertical, min_first, min_second, width, height)
+  return slot[0]
+end
+
+--- Move to the second pane of the innermost split.
+function split_next(ui: cui.Context)
+  ffi.cui_split_next(cui.raw_of(ui))
+end
+
+--- Close the innermost split.
+function end_split(ui: cui.Context)
+  ffi.cui_split_end(cui.raw_of(ui))
+end
+
+--- Split view with two panes.
+-- @return The ratio after this frame.
+function split(ui: cui.Context, id: string, body_first: function(), body_second: function(), ratio: float?,
+               ratio_cell: cui.Float?, vertical: boolean, min_first: float?, min_second: float?, width: cui.Size?,
+               height: cui.Size?): float
+  const slot = open_split(ui, id, ratio, ratio_cell, vertical, min_first, min_second, width, height)
+  do
+    defer end_split(ui)
+    body_first()
+    split_next(ui)
+    body_second()
+  end
+  return slot[0]
+end
+
+--- Open a virtual list: only visible rows are built. Pair with `end_virtual_list`.
+-- @return First and last visible rows, 1-based inclusive (first > last when none).
+function begin_virtual_list(ui: cui.Context, id: string, count: integer, row_height: float,
+                            height: cui.Size): (integer, integer)
+  const raw = cui.raw_of(ui)
+  local first: foreign int = 0
+  local last: foreign int = 0
+  ffi.cui_virtual_list_begin(raw, cui.cstr(raw, id), count, row_height, cui.c_size(height), first, last)
+  const f: integer = first
+  const l: integer = last
+  return f + 1, l
+end
+
+--- Close the innermost virtual list.
+function end_virtual_list(ui: cui.Context)
+  ffi.cui_virtual_list_end(cui.raw_of(ui))
+end
+
+--- Virtual list calling `body(i)` for each visible row inside an integer id scope.
+function virtual_list(ui: cui.Context, id: string, count: integer, row_height: float, height: cui.Size,
+                      body: function(integer))
+  const first, last = begin_virtual_list(ui, id, count, row_height, height)
+  defer end_virtual_list(ui)
+  for i = first, last do
+    ui:push_id_int(i)
+    defer ui:pop_id()
+    body(i)
+  end
+end
+
+--- Flexible space.
+function spacer(ui: cui.Context)
+  ffi.cui_spacer(cui.raw_of(ui))
+end
+
+--- Fixed space of `size` points.
+function gap(ui: cui.Context, size: float)
+  ffi.cui_gap(cui.raw_of(ui), size)
+end
+
+--- Hairline separator following the parent direction.
+function separator(ui: cui.Context)
+  ffi.cui_separator(cui.raw_of(ui))
+end

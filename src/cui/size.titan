@@ -1,0 +1,54 @@
+--- A layout size along one axis.
+union Size
+  --- Fit the content.
+  fit()
+  --- Share the remaining space by weight (`cui.FILL` is weight 1).
+  grow(weight: float)
+  --- Fixed size in logical points.
+  px(points: float)
+  --- Percentage (0..100) of the parent.
+  pct(percent: float)
+end
+
+--- Fit the content (`CUI_FIT`).
+const FIT: Size = Size.fit()
+
+--- Take the remaining space (`CUI_FILL`).
+const FILL: Size = Size.grow(1.0)
+
+local const PX_CACHE_MAX: integer = 512
+local px_cache: {Size} = {}
+
+--- Fixed size in points; integral sizes from 0 to 512 are cached (no allocation).
+-- @param points Size in logical points.
+-- @return Fixed size.
+function px(points: float): Size
+  if points >= 0.0 and points <= 512.0 then
+    const n? = math.tointeger(points)
+    if n ~= nil and n <= PX_CACHE_MAX then
+      const hit? = px_cache[n + 1]
+      if hit == nil then
+        const fresh = Size.px(points)
+        px_cache[n + 1] = fresh
+        return fresh
+      end
+      return hit
+    end
+  end
+  return Size.px(points)
+end
+
+--- Weighted share of the remaining space; `grow(1.0)` is `cui.FILL`.
+-- @param weight Relative weight.
+-- @return Growing size.
+function grow(weight: float): Size
+  if weight == 1.0 then return FILL end
+  return Size.grow(weight)
+end
+
+--- Percentage of the parent.
+-- @param percent 0..100.
+-- @return Percentage size.
+function pct(percent: float): Size
+  return Size.pct(percent)
+end

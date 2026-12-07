@@ -1,0 +1,330 @@
+--- Dialogs, sheets, popovers, menus, tooltips, and toasts.
+-- Phase 1 bootstrap slice in generator shape (design §6). Conditional scopes
+-- (`begin_dialog`, `begin_popover`, `begin_menu`, ...) must be ended only when
+-- `begin_*` returned true.
+-- @module cui.overlay
+local cui = import "cui.titan"
+
+local const MODAL_DIALOG: integer = 0
+local const MODAL_SHEET: integer = 1
+
+local function open_modal(kind: integer, operation: string, ui: cui.Context, title: string, open: boolean?,
+                          open_cell: cui.Bool?, description: string?, width: float?, no_close_button: boolean,
+                          persistent: boolean, draggable: boolean, resizable: boolean, side: cui.Side?,
+                          size: float?): (boolean, boolean)
+  const raw = cui.raw_of(ui)
+  if open ~= nil and open_cell ~= nil then cui.fail(operation, "pass open or open_cell, not both") end
+  const text = cui.cstr(raw, title)
+  local desc: foreign *char = nil
+  if description ~= nil then desc = cui.cstr(raw, description) end
+  if kind == MODAL_SHEET then
+    local o = foreign cui_sheet_opts.new()
+    if side ~= nil then o.side = side end
+    if size ~= nil then o.size = size end
+    o.description = desc
+    if open_cell ~= nil then
+      return cui.truth(ffi.cui_sheet_begin(raw, text, open_cell.cell, o)), open_cell:get()
+    end
+    local v: foreign bool = cui.cbool(open or false)
+    const shown = cui.truth(ffi.cui_sheet_begin(raw, text, v, o))
+    return shown, cui.truth(v)
+  end
+  local o = foreign cui_dialog_opts.new()
+  o.description = desc
+  if width ~= nil then o.width = width end
+  if no_close_button then o.no_close_button = 1 end
+  if persistent then o.persistent = 1 end
+  if draggable then o.draggable = 1 end
+  if resizable then o.resizable = 1 end
+  if open_cell ~= nil then
+    return cui.truth(ffi.cui_dialog_begin(raw, text, open_cell.cell, o)), open_cell:get()
+  end
+  local v: foreign bool = cui.cbool(open or false)
+  const shown = cui.truth(ffi.cui_dialog_begin(raw, text, v, o))
+  return shown, cui.truth(v)
+end
+
+--- Modal dialog, shown while open is true; closing (Esc, outside click, x) sets it false.
+-- Call `end_dialog` only when the first result is true.
+-- @param title Dialog title.
+-- @param open Whether it is open (value form).
+-- @param open_cell Persistent open flag (cell form).
+-- @param description Text under the title.
+-- @param width Default 440.
+-- @param no_close_button Hide the x in the corner.
+-- @param persistent Clicking outside or Esc does not close.
+-- @param draggable The header moves the dialog.
+-- @param resizable The edges and corners resize it.
+-- @return Shown (build the body), and open after this frame.
+-- @cui_origin include/cui/cui.h::cui_dialog_begin
+function begin_dialog(ui: cui.Context, title: string, open: boolean?, open_cell: cui.Bool?, description: string?,
+                      width: float?, no_close_button: boolean, persistent: boolean, draggable: boolean,
+                      resizable: boolean): (boolean, boolean)
+  return open_modal(MODAL_DIALOG, "overlay.dialog", ui, title, open, open_cell, description, width, no_close_button,
+    persistent, draggable, resizable, nil, nil)
+end
+
+--- Close the dialog opened by a `begin_dialog` that returned true.
+function end_dialog(ui: cui.Context)
+  ffi.cui_dialog_end(cui.raw_of(ui))
+end
+
+--- Modal dialog around `body` (body runs only while shown).
+-- @return Shown, and open after this frame.
+function dialog(ui: cui.Context, title: string, body: function(), open: boolean?, open_cell: cui.Bool?,
+                description: string?, width: float?, no_close_button: boolean, persistent: boolean,
+                draggable: boolean, resizable: boolean): (boolean, boolean)
+  const shown, now_open = begin_dialog(ui, title, open, open_cell, description, width, no_close_button, persistent,
+    draggable, resizable)
+  if shown then
+    defer end_dialog(ui)
+    body()
+  end
+  return shown, now_open
+end
+
+--- Open a right-aligned row for dialog actions. Pair with `end_dialog_footer`.
+-- @cui_origin include/cui/cui.h::cui_dialog_footer_begin
+function begin_dialog_footer(ui: cui.Context)
+  ffi.cui_dialog_footer_begin(cui.raw_of(ui))
+end
+
+--- Close the dialog footer.
+function end_dialog_footer(ui: cui.Context)
+  ffi.cui_dialog_footer_end(cui.raw_of(ui))
+end
+
+--- Dialog footer around `body`.
+function dialog_footer(ui: cui.Context, body: function())
+  begin_dialog_footer(ui)
+  defer end_dialog_footer(ui)
+  body()
+end
+
+--- Sheet sliding in from a window edge, shown while open is true.
+-- Call `end_sheet` only when the first result is true.
+-- @param side `cui.SIDE_*`, default right.
+-- @param size Width or height in points, default 400.
+-- @param description Text under the title.
+-- @return Shown, and open after this frame.
+-- @cui_origin include/cui/cui.h::cui_sheet_begin
+function begin_sheet(ui: cui.Context, title: string, open: boolean?, open_cell: cui.Bool?, side: cui.Side?,
+                     size: float?, description: string?): (boolean, boolean)
+  return open_modal(MODAL_SHEET, "overlay.sheet", ui, title, open, open_cell, description, nil, false, false, false,
+    false, side, size)
+end
+
+--- Close the sheet opened by a `begin_sheet` that returned true.
+function end_sheet(ui: cui.Context)
+  ffi.cui_sheet_end(cui.raw_of(ui))
+end
+
+--- Sheet around `body` (body runs only while shown).
+-- @return Shown, and open after this frame.
+function sheet(ui: cui.Context, title: string, body: function(), open: boolean?, open_cell: cui.Bool?,
+               side: cui.Side?, size: float?, description: string?): (boolean, boolean)
+  const shown, now_open = begin_sheet(ui, title, open, open_cell, side, size, description)
+  if shown then
+    defer end_sheet(ui)
+    body()
+  end
+  return shown, now_open
+end
+
+--- Popover anchored to the previous component; toggle it with `popover_toggle`/`popover_open`.
+-- Call `end_popover` only when it returns true.
+-- @param placement `cui.PLACE_*`.
+-- @param width Width in points.
+-- @param pad Inner padding.
+-- @param gap Gap between the anchor and the popover.
+-- @return Open (build the body).
+-- @cui_origin include/cui/cui.h::cui_popover_begin
+function begin_popover(ui: cui.Context, id: string, placement: cui.Placement?, width: float?, pad: float?,
+                       gap: float?): boolean
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_popover_opts.new()
+  if placement ~= nil then o.placement = placement end
+  if width ~= nil then o.width = width end
+  if pad ~= nil then o.pad = pad end
+  if gap ~= nil then o.gap = gap end
+  return cui.truth(ffi.cui_popover_begin(raw, cui.cstr(raw, id), o))
+end
+
+--- Close the popover opened by a `begin_popover` that returned true.
+function end_popover(ui: cui.Context)
+  ffi.cui_popover_end(cui.raw_of(ui))
+end
+
+--- Popover around `body` (body runs only while open).
+-- @return Open.
+function popover(ui: cui.Context, id: string, body: function(), placement: cui.Placement?, width: float?,
+                 pad: float?, gap: float?): boolean
+  const shown = begin_popover(ui, id, placement, width, pad, gap)
+  if shown then
+    defer end_popover(ui)
+    body()
+  end
+  return shown
+end
+
+--- Open the popover with this id.
+function popover_open(ui: cui.Context, id: string)
+  const raw = cui.raw_of(ui)
+  ffi.cui_popover_open(raw, cui.cstr(raw, id))
+end
+
+--- Close the popover with this id.
+function popover_close(ui: cui.Context, id: string)
+  const raw = cui.raw_of(ui)
+  ffi.cui_popover_close(raw, cui.cstr(raw, id))
+end
+
+--- Toggle the popover with this id.
+function popover_toggle(ui: cui.Context, id: string)
+  const raw = cui.raw_of(ui)
+  ffi.cui_popover_toggle(raw, cui.cstr(raw, id))
+end
+
+--- Whether the popover with this id is open.
+function popover_is_open(ui: cui.Context, id: string): boolean
+  const raw = cui.raw_of(ui)
+  return cui.truth(ffi.cui_popover_is_open(raw, cui.cstr(raw, id)))
+end
+
+--- Dropdown menu: a button that opens a menu. Call `end_menu` only when it returns true.
+-- @param label Button label.
+-- @param icon Button icon.
+-- @param variant `cui.BUTTON_*`.
+-- @param placement `cui.PLACE_*`.
+-- @param width Menu width.
+-- @param icon_only An icon button with the label as its tooltip.
+-- @return Open (build the items).
+-- @cui_origin include/cui/cui.h::cui_menu_begin
+function begin_menu(ui: cui.Context, label: string, icon: string?, variant: cui.ButtonVariant?,
+                    placement: cui.Placement?, width: float?, icon_only: boolean): boolean
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_menu_opts.new()
+  if icon ~= nil then o.icon = cui.cstr(raw, icon) end
+  if variant ~= nil then o.variant = variant end
+  if placement ~= nil then o.placement = placement end
+  if width ~= nil then o.width = width end
+  if icon_only then o.icon_only = 1 end
+  return cui.truth(ffi.cui_menu_begin(raw, cui.cstr(raw, label), o))
+end
+
+--- Close the menu opened by a `begin_menu` that returned true.
+function end_menu(ui: cui.Context)
+  ffi.cui_menu_end(cui.raw_of(ui))
+end
+
+--- Menu around `body` (body runs only while open).
+-- @return Open.
+function menu(ui: cui.Context, label: string, body: function(), icon: string?, variant: cui.ButtonVariant?,
+              placement: cui.Placement?, width: float?, icon_only: boolean): boolean
+  const shown = begin_menu(ui, label, icon, variant, placement, width, icon_only)
+  if shown then
+    defer end_menu(ui)
+    body()
+  end
+  return shown
+end
+
+--- Context menu opening on right click over the previous component.
+-- Call `end_context_menu` only when it returns true.
+-- @cui_origin include/cui/cui.h::cui_context_menu_begin
+function begin_context_menu(ui: cui.Context, id: string): boolean
+  const raw = cui.raw_of(ui)
+  return cui.truth(ffi.cui_context_menu_begin(raw, cui.cstr(raw, id)))
+end
+
+--- Close the context menu opened by a `begin_context_menu` that returned true.
+function end_context_menu(ui: cui.Context)
+  ffi.cui_context_menu_end(cui.raw_of(ui))
+end
+
+--- Context menu around `body` (body runs only while open).
+-- @return Open.
+function context_menu(ui: cui.Context, id: string, body: function()): boolean
+  const shown = begin_context_menu(ui, id)
+  if shown then
+    defer end_context_menu(ui)
+    body()
+  end
+  return shown
+end
+
+--- Menu item.
+-- @param label Item text.
+-- @param icon Leading icon.
+-- @param shortcut Shortcut hint at the right edge.
+-- @param danger Destructive style.
+-- @param disabled Greyed out.
+-- @param checked Check mark at the right edge.
+-- @param font Label font role.
+-- @param text_size Label size in points.
+-- @return True when chosen.
+-- @cui_origin include/cui/cui.h::cui_menu_item_ex
+function menu_item(ui: cui.Context, label: string, icon: string?, shortcut: string?, danger: boolean,
+                   disabled: boolean, checked: boolean, font: integer?, text_size: float?): boolean
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_menu_item_opts.new()
+  if icon ~= nil then o.icon = cui.cstr(raw, icon) end
+  if shortcut ~= nil then o.shortcut = cui.cstr(raw, shortcut) end
+  if danger then o.danger = 1 end
+  if disabled then o.disabled = 1 end
+  if checked then o.checked = 1 end
+  if font ~= nil then o.font = font end
+  if text_size ~= nil then o.text_size = text_size end
+  return cui.truth(ffi.cui_menu_item_ex(raw, cui.cstr(raw, label), o))
+end
+
+--- Separator line in a menu.
+function menu_separator(ui: cui.Context)
+  ffi.cui_menu_separator(cui.raw_of(ui))
+end
+
+--- Section label in a menu.
+function menu_label(ui: cui.Context, text: string)
+  const raw = cui.raw_of(ui)
+  ffi.cui_menu_label(raw, cui.cstr(raw, text))
+end
+
+--- Tooltip for the previous component.
+-- @cui_origin include/cui/cui.h::cui_tooltip
+function tooltip(ui: cui.Context, text: string)
+  const raw = cui.raw_of(ui)
+  ffi.cui_tooltip(raw, cui.cstr(raw, text))
+end
+
+--- Queue a toast.
+-- @param title Toast title.
+-- @param description Body text.
+-- @param tone `cui.TONE_*`.
+-- @param duration Seconds, default 4; negative stays until dismissed.
+-- @param action Optional action button label.
+-- @param show_timer A draining line shows how long the action stays.
+-- @return Handle for `toast_action_clicked`/`toast_dismiss`.
+-- @cui_origin include/cui/cui.h::cui_toast_ex
+function toast(ui: cui.Context, title: string, description: string?, tone: cui.Tone?, duration: float?,
+               action: string?, show_timer: boolean): integer
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_toast_opts.new()
+  if description ~= nil then o.description = cui.cstr(raw, description) end
+  if tone ~= nil then o.tone = tone end
+  if duration ~= nil then o.duration = duration end
+  if action ~= nil then o.action = cui.cstr(raw, action) end
+  if show_timer then o.show_timer = 1 end
+  return ffi.cui_toast_ex(raw, cui.cstr(raw, title), o)
+end
+
+--- Whether the toast's action button was pressed before it started closing.
+-- @cui_origin include/cui/cui.h::cui_toast_action_clicked
+function toast_action_clicked(ui: cui.Context, handle: integer): boolean
+  return cui.truth(ffi.cui_toast_action_clicked(cui.raw_of(ui), handle))
+end
+
+--- Dismiss a toast.
+-- @cui_origin include/cui/cui.h::cui_toast_dismiss
+function toast_dismiss(ui: cui.Context, handle: integer)
+  ffi.cui_toast_dismiss(cui.raw_of(ui), handle)
+end

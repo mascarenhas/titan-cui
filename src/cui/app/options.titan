@@ -1,0 +1,61 @@
+-- Shared part of `cui.app` (native `app.native.titan` today, `app.browser.titan` in
+-- Phase 2). Both main variants declare the identical public surface:
+--
+--   create(title?, width?, height?, min_width?, min_height?, fixed_size, continuous,
+--          no_vsync, hidden, renderer?, theme?, accent?, follow_system_theme, app_id?,
+--          custom_title_bar, backdrop?, backdrop_opacity?, mount?, overlay,
+--          async_poll_ms?, async_idle_ms?): App
+--   App:frame, run, ui, request_redraw, quit, close, is_closed, screenshot, size,
+--   set_size, set_title, is_software, backend, maximize, minimize, restore,
+--   window_state, follow_system_theme, set_backdrop, file_dialog; open_url(url)
+--
+-- Parameters with no meaning on a target are accepted and ignored there:
+-- `mount`/`overlay` natively, `min_width`/`backdrop`/`custom_title_bar`/`app_id` on the browser.
+
+-- App phases (design §8.1).
+local const PHASE_IDLE: integer = 0
+local const PHASE_OPEN: integer = 1
+local const PHASE_CLOSING: integer = 2
+local const PHASE_CLOSED: integer = 3
+
+-- N1 caps (design §9.2): milliseconds; both must be positive.
+local const DEFAULT_POLL_MS: integer = 16
+local const DEFAULT_IDLE_MS: integer = 100
+-- Scheduler passes per frame while due work keeps appearing (bounds frame latency).
+local const MAX_SERVICE_PASSES: integer = 8
+
+local function check_caps(poll_ms: integer, idle_ms: integer)
+  if poll_ms <= 0 or idle_ms <= 0 then
+    raise cui.Error { operation = "app.create", message = "async_poll_ms and async_idle_ms must be positive" }
+  end
+end
+
+--- Pixels captured from an App: straight RGBA, `width * height * 4` bytes, stride `width * 4`.
+record Screenshot
+  --- Width in pixels.
+  const width: integer
+  --- Height in pixels.
+  const height: integer
+  --- Pixel bytes, rows top to bottom.
+  const rgba: string
+end
+
+-- Construction is private: a Screenshot always holds exactly width * height * 4 bytes.
+local function Screenshot.new(width: integer, height: integer, rgba: string): Screenshot
+  if width <= 0 or height <= 0 or #rgba ~= width * height * 4 then
+    raise cui.Error { operation = "app.screenshot", message = "inconsistent screenshot size" }
+  end
+  return { width = width, height = height, rgba = rgba }
+end
+
+--- FNV-1a 64-bit hash of the pixels (for tests).
+-- @return Hash.
+function Screenshot:checksum(): integer
+  local h = -3750763034362895579 -- 0xcbf29ce484222325
+  const bytes = self.rgba
+  for i = 1, #bytes do
+    const b: integer = strings.byte(bytes, i)
+    h = (h ~ b) * 1099511628211
+  end
+  return h
+end

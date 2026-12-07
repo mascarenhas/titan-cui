@@ -1,0 +1,42 @@
+--- A color packed as `0xRRGGBBAA`. Semantic tokens (`cui.COLOR_*`) are
+-- `(token << 24) | 0xC51D00` with alpha 0, exactly CUI's `CUI_TOKEN_COLOR`, so they
+-- follow the theme (light/dark, accent) until the renderer resolves them.
+type Color = integer
+
+--- Fully transparent.
+const TRANSPARENT: Color = 0
+
+--- Opaque color from `0xRRGGBB` (`cui.rgb(0x3b82f6)`).
+-- @param hex 24-bit RGB value.
+-- @return Packed color with alpha 255.
+function rgb(hex: integer): Color
+  return ((hex & 0xffffff) << 8) | 0xff
+end
+
+--- Color from `0xRRGGBBAA` (`cui.rgba(0x3b82f680)`).
+-- @param hex 32-bit RGBA value.
+-- @return Packed color.
+function rgba(hex: integer): Color
+  return hex & 0xffffffff
+end
+
+--- The semantic color of a `cui.TOKEN_*` value (`cui.token(cui.TOKEN_ACCENT) == cui.COLOR_ACCENT`).
+-- @param t Token value.
+-- @return Theme-reactive color.
+function token(t: Token): Color
+  return ((t & 0xff) << 24) | 0xC51D00
+end
+
+--- The `n`-th chart series color (`CUI_COLOR_SERIES(n)`): series 1..6, repeating.
+-- @param n Series number from 0.
+-- @return Theme-reactive color.
+function series(n: integer): Color
+  return token(TOKEN_SERIES_1 + n % 6)
+end
+
+--- Whether `c` is a semantic token rather than a literal RGBA color.
+-- @param c Color.
+-- @return True for `cui.COLOR_*`/`cui.token(...)` values.
+function is_token(c: Color): boolean
+  return (c & 0x00ffffff) == 0xC51D00
+end

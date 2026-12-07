@@ -1,0 +1,202 @@
+--- Header-free Titan bindings to CUI, an immediate-mode C99 GUI library.
+-- The `cui` module owns the shared value types (`Color`, `Size`, `Vec2`, `Rect`),
+-- state cells, `TextBuffer`, the UI `Context`, and every CUI enum constant.
+-- Widget families live in `cui.layout`, `cui.controls`, `cui.inputs`, `cui.overlay`,
+-- `cui.draw`, and `cui.theme`; windows live in `cui.app`.
+-- @module cui
+local gc = import "gc"
+local strings = import "string"
+local math = import "math"
+foreign import "cui/cui.h"
+foreign import "cui/cui_render.h"
+foreign import "string.h"
+
+--- titan-cui version.
+const VERSION: string = "0.1.0"
+
+--- Version of the vendored CUI library.
+const CUI_VERSION: string = ffi.CUI_VERSION_STRING as string
+
+-- Context states (design §8.1). Shared with cui.app through `import "cui.titan"`.
+local const STATE_IDLE: integer = 0
+local const STATE_OPEN: integer = 1
+local const STATE_RECORDING: integer = 2
+local const STATE_CLOSED: integer = 3
+
+-- Largest accepted image or capture side, and largest pixel buffer in bytes.
+local const MAX_SIDE: integer = 16384
+local const MAX_PIXEL_BYTES: integer = 2147483647
+
+local function fail(operation: string, message: string)
+  raise Error { operation = operation, message = message }
+end
+
+local function state_error(ui: Context)
+  const state = ui.state
+  if state == STATE_CLOSED then
+    fail("context.closed", "cui.Context used after its App or offscreen context was closed")
+  elseif state == STATE_RECORDING then
+    fail("draw.reentry", "cui.Context used inside a draw.canvas paint function")
+  end
+  fail("frame.closed", "widget call outside an open frame (call it between frame begin and end)")
+end
+
+--- Raw context for widget calls: requires an open frame.
+local function raw_of(ui: Context): foreign *cui_ctx
+  if ui.state ~= STATE_OPEN then state_error(ui) end
+  return ui.raw
+end
+
+--- Raw context for queries, requests, input, and theme calls: open or idle.
+local function raw_live(ui: Context): foreign *cui_ctx
+  const state = ui.state
+  if state ~= STATE_OPEN and state ~= STATE_IDLE then state_error(ui) end
+  return ui.raw
+end
+
+--- C `_Bool` to Titan boolean (the single 0.6.4 cut-over point for `F-A`).
+local function truth(b: foreign bool): boolean
+  return b ~= 0
+end
+
+--- Titan boolean to C `_Bool`.
+local function cbool(v: boolean): foreign bool
+  return v and 1 or 0
+end
+
+--- Copy a string into CUI's frame arena (valid until the next frame begins).
+local function cstr(raw: foreign *cui_ctx, s: string): foreign *char
+  const p = ffi.cui_frame_strdup(raw, s)
+  if p == nil then fail("frame.arena", "CUI frame arena exhausted") end
+  return p
+end
+
+local function alloc_ptr_array(raw: foreign *cui_ctx, n: integer): foreign *(const *char)
+  const mem = ffi.cui_frame_alloc(raw, n * foreign (*char).sizeof)
+  if mem == nil then fail("frame.arena", "CUI frame arena exhausted") end
+  return mem as foreign *(const *char)
+end
+
+--- Required label array in the frame arena: every entry stays a non-NULL string,
+-- including `""` (CUI reads labels, e.g. searchable `select` filters them).
+local function str_array(raw: foreign *cui_ctx, items: {string}): foreign *(const *char)
+  const n = #items
+  if n == 0 then return nil end
+  const arr = alloc_ptr_array(raw, n)
+  for i = 1, n do arr[i - 1] = cstr(raw, items[i]) end
+  return arr
+end
+
+--- Optional icon array in the frame arena: `""` entries become NULL (no icon).
+local function opt_str_array(raw: foreign *cui_ctx, items: {string}): foreign *(const *char)
+  const n = #items
+  if n == 0 then return nil end
+  const arr = alloc_ptr_array(raw, n)
+  for i = 1, n do
+    const s = items[i]
+    if s == "" then arr[i - 1] = nil else arr[i - 1] = cstr(raw, s) end
+  end
+  return arr
+end
+
+--- Validate an optional array read with the count of a required array (S10).
+local function check_parallel(operation: string, items: {string}, parallel: {string}?, what: string)
+  if parallel ~= nil and #parallel ~= #items then
+    fail(operation, what .. " must have one entry per item (" .. #items .. " expected, got " .. #parallel .. ")")
+  end
+end
+
+local function is_digit(b: integer): boolean
+  return b >= 48 and b <= 57
+end
+
+--- Validate a printf format that CUI formats with exactly one `double` (S10).
+local function check_format_double(operation: string, fmt: string)
+  const n = #fmt
+  if n > 64 then fail(operation, "format longer than 64 bytes") end
+  local conversions = 0
+  local i = 1
+  while i <= n do
+    const b: integer = strings.byte(fmt, i)
+    if b == 37 then -- '%'
+      if i < n and strings.byte(fmt, i + 1) == 37 then
+        i = i + 2
+      else
+        i = i + 1
+        while i <= n and strings.find(" -+#0", strings.sub(fmt, i, i), 1, true) ~= nil do i = i + 1 end
+        local width = 0
+        while i <= n and is_digit(strings.byte(fmt, i)) do i = i + 1; width = width + 1 end
+        if width > 2 then fail(operation, "format width has more than 2 digits") end
+        if i <= n and strings.byte(fmt, i) == 46 then -- '.'
+          i = i + 1
+          local precision = 0
+          while i <= n and is_digit(strings.byte(fmt, i)) do i = i + 1; precision = precision + 1 end
+          if precision > 2 then fail(operation, "format precision has more than 2 digits") end
+        end
+        if i <= n and strings.byte(fmt, i) == 108 then i = i + 1 end -- 'l'
+        if i > n then fail(operation, "format ends inside a conversion") end
+        const conv = strings.sub(fmt, i, i)
+        if strings.find("fFeEgGaA", conv, 1, true) == nil then
+          fail(operation, "format conversion %" .. conv .. " is not a floating-point conversion")
+        end
+        conversions = conversions + 1
+        i = i + 1
+      end
+    else
+      i = i + 1
+    end
+  end
+  if conversions ~= 1 then fail(operation, "format must contain exactly one floating-point conversion") end
+end
+
+--- Validate pixel dimensions and buffer length (S10); returns width * height * 4.
+local function check_pixels(operation: string, width: integer, height: integer, rgba: string?): integer
+  if width <= 0 or height <= 0 or width > MAX_SIDE or height > MAX_SIDE then
+    fail(operation, "invalid size " .. width .. "x" .. height)
+  end
+  const bytes = width * height * 4
+  if bytes > MAX_PIXEL_BYTES then fail(operation, "pixel buffer larger than 2 GiB") end
+  if rgba ~= nil and #rgba ~= bytes then
+    fail(operation, "expected " .. bytes .. " bytes of RGBA, got " .. #rgba)
+  end
+  return bytes
+end
+
+--- Packed Titan color to a C `cui_color`.
+local function c_color(c: Color): foreign cui_color
+  local out = foreign cui_color.new()
+  out.r = (c >> 24) & 0xff
+  out.g = (c >> 16) & 0xff
+  out.b = (c >> 8) & 0xff
+  out.a = c & 0xff
+  return out
+end
+
+--- C `cui_color` to a packed Titan color.
+local function color_of_c(c: foreign cui_color): Color
+  const r: integer = c.r
+  const g: integer = c.g
+  const b: integer = c.b
+  const a: integer = c.a
+  return (r << 24) | (g << 16) | (b << 8) | a
+end
+
+--- Titan `Size` to a C `cui_size`.
+local function c_size(s: Size): foreign cui_size
+  local out = foreign cui_size.new()
+  case s
+  when fit() then out.kind = ffi.CUI_SIZE_FIT
+  when grow(w) then out.kind = ffi.CUI_SIZE_GROW; out.value = w
+  when px(v) then out.kind = ffi.CUI_SIZE_FIXED; out.value = v
+  when pct(p) then out.kind = ffi.CUI_SIZE_PERCENT; out.value = p
+  end
+  return out
+end
+
+local function rect_of_c(r: foreign cui_rect): Rect
+  return Rect(r.x, r.y, r.w, r.h)
+end
+
+local function vec2_of_c(v: foreign cui_vec2): Vec2
+  return Vec2(v.x, v.y)
+end

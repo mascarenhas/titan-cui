@@ -1,0 +1,21 @@
+--- A 2D vector in logical points.
+record Vec2
+  const x: float
+  const y: float
+end
+
+--- A rectangle in logical points (window coordinates unless stated otherwise).
+record Rect
+  const x: float
+  const y: float
+  const w: float
+  const h: float
+end
+
+--- Whether the point lies inside the rectangle (left/top inclusive).
+-- @param x Point x.
+-- @param y Point y.
+-- @return True when inside.
+function Rect:contains(x: float, y: float): boolean
+  return x >= self.x and y >= self.y and x < self.x + self.w and y < self.y + self.h
+end

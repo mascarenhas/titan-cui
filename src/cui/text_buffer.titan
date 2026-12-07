@@ -1,0 +1,123 @@
+local const TEXT_DEFAULT_CAPACITY: integer = 256
+local const TEXT_DEFAULT_MAX_CAPACITY: integer = 1048576
+
+--- Mutable UTF-8 text for CUI's text fields (`char *buf, size_t cap`).
+-- Holds NUL-terminated C storage that persists across frames; typing never
+-- allocates. The buffer grows (doubling up to `max_capacity`) when an edit fills
+-- more than half of it, so the next frame has room.
+record TextBuffer
+  local buf: owned char[]
+  local cap: integer
+  local const max_cap: integer
+end
+
+-- Largest n <= limit such that byte n+1 of text does not continue a UTF-8 sequence.
+local function utf8_prefix(text: string, limit: integer): integer
+  local n = limit
+  while n > 0 and n < #text do
+    const b: integer = strings.byte(text, n + 1)
+    if b < 0x80 or b >= 0xC0 then break end
+    n = n - 1
+  end
+  return n
+end
+
+local function store_text(buf: owned char[], text: string, n: integer)
+  const p: foreign *char = buf
+  if n > 0 then ffi.memcpy(p, text, n) end
+  p[n] = 0
+end
+
+--- New buffer holding `text`.
+-- @param text Initial text (default empty).
+-- @param capacity Initial capacity in bytes including the terminator (default max(256, 2 * #text + 64)).
+-- @param max_capacity Growth limit in bytes (default 1 MiB).
+-- @return Buffer.
+function TextBuffer.new(text: string?, capacity: integer?, max_capacity: integer?): TextBuffer
+  const initial = text or ""
+  const max_cap = max_capacity or TEXT_DEFAULT_MAX_CAPACITY
+  if max_cap < 2 then fail("text_buffer.new", "max_capacity must be at least 2") end
+  local cap = capacity or (2 * #initial + 64)
+  if capacity == nil and cap < TEXT_DEFAULT_CAPACITY then cap = TEXT_DEFAULT_CAPACITY end
+  if cap < 2 then fail("text_buffer.new", "capacity must be at least 2") end
+  if cap > max_cap then cap = max_cap end
+  const buf: owned char[] = foreign char.new_array(cap)
+  const limit = #initial < cap - 1 and #initial or cap - 1
+  store_text(buf, initial, utf8_prefix(initial, limit))
+  return { buf = buf, cap = cap, max_cap = max_cap }
+end
+
+--- The current text (copied up to the terminator).
+-- @return Text.
+function TextBuffer:text(): string
+  const p: foreign *char = self.buf
+  return p as string
+end
+
+--- Length of the text in bytes.
+-- @return Byte length.
+function TextBuffer:len(): integer
+  const p: foreign *char = self.buf
+  return ffi.strlen(p)
+end
+
+--- Whether the text is empty.
+-- @return True when empty.
+function TextBuffer:is_empty(): boolean
+  return self.buf[0] == 0
+end
+
+--- Current capacity in bytes, including the terminator.
+-- @return Capacity.
+function TextBuffer:capacity(): integer
+  return self.cap
+end
+
+local function TextBuffer:resize(new_cap: integer)
+  const fresh: owned char[] = foreign char.new_array(new_cap)
+  const src: foreign *char = self.buf
+  const dst: foreign *char = fresh
+  const n: integer = ffi.strlen(src)
+  ffi.memcpy(dst, src, n + 1)
+  self.buf = fresh
+  self.cap = new_cap
+end
+
+--- Replace the text; grows up to `max_capacity`, then truncates at a UTF-8 boundary.
+-- @param text New text.
+function TextBuffer:set(text: string)
+  const needed = #text + 1
+  if needed > self.cap and self.cap < self.max_cap then
+    local new_cap = self.cap
+    while new_cap < needed and new_cap < self.max_cap do new_cap = new_cap * 2 end
+    if new_cap > self.max_cap then new_cap = self.max_cap end
+    self.buf = foreign char.new_array(new_cap)
+    self.cap = new_cap
+  end
+  const limit = #text < self.cap - 1 and #text or self.cap - 1
+  store_text(self.buf, text, utf8_prefix(text, limit))
+end
+
+--- Clear the text.
+function TextBuffer:clear()
+  self.buf[0] = 0
+end
+
+-- Provider-private accessors for generated wrappers (via import "cui.titan").
+local function TextBuffer:c_ptr(): foreign *char
+  const p: foreign *char = self.buf
+  return p
+end
+
+local function TextBuffer:c_cap(): integer
+  return self.cap
+end
+
+--- After CUI edited the buffer: grow for the next frame when more than half full.
+local function TextBuffer:after_edit()
+  if self.cap < self.max_cap and self:len() * 2 > self.cap then
+    local new_cap = self.cap * 2
+    if new_cap > self.max_cap then new_cap = self.max_cap end
+    self:resize(new_cap)
+  end
+end

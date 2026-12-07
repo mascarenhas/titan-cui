@@ -1,0 +1,364 @@
+--- Native windows: one CUI window per `App`, the frame loop, and its integration
+-- with Titan's async Runtime.
+--
+-- ```titan
+-- local a = app.create { title = "Hello", width = 480, height = 360 }
+-- defer a:close()
+-- while a:frame() do
+--   local ui = a:ui()
+--   ...
+-- end
+-- ```
+--
+-- Rules: only the Task that created the App builds frames; the frame body never
+-- waits (background Tasks change state and call `app:request_redraw()`). While the
+-- window waits for input, `frame()` lets other Tasks run and wakes at least every
+-- `async_poll_ms` (default 16) while libuv work is pending and every `async_idle_ms`
+-- (default 100) otherwise.
+-- @module cui.app
+local cui = import "cui.titan"
+local async = import "async"
+local uv = import "uv"
+local gc = import "gc"
+local timer = import "timer"
+local strings = import "string"
+foreign import "cui/cui_app.h"
+
+--- A window and its UI context.
+record App
+  local raw: foreign *cui_app
+  local const ctx: cui.Context
+  local phase: integer
+  local const owner_task: value
+  local const poll_ms: integer
+  local const idle_ms: integer
+  local const app_id: string?
+end
+
+-- The calling Task, or nil outside a Task (no Runtime, or a synchronous callback).
+local function current_task(): value
+  return async.running()
+catch
+  return nil
+end
+
+-- C rounding of cui_end_frame (cui_core.c:1230-1231): (int)(points * scale + 0.5f) in float.
+local foreign function physical(points: float, scale: float): int
+  local half: float = 0.5
+  return (points * scale + half) as int
+end
+
+-- The only teardown path (explicit close and GC finalizer); never raises.
+local function retire_app(app: App)
+  if app.phase == PHASE_CLOSING or app.phase == PHASE_CLOSED then return end
+  app.phase = PHASE_CLOSING
+  const raw = app.raw
+  cui.invalidate(app.ctx)
+  if raw ~= nil then ffi.cui_app_destroy(raw) end
+  app.raw = nil
+  app.phase = PHASE_CLOSED
+end
+
+local function finalize_app(candidate: value)
+  const app: App = candidate
+  retire_app(app)
+end
+
+-- Guard of every public App method: refuses paint-time reentry and closed apps,
+-- so no cui_app_* call ever receives NULL (which would address the current app).
+local function App:live(operation: string): foreign *cui_app
+  if self.ctx.state == cui.STATE_RECORDING then
+    raise cui.Error { operation = "draw.reentry", message = operation .. " inside a draw.canvas paint function" }
+  end
+  const raw = self.raw
+  if raw == nil or self.phase == PHASE_CLOSING or self.phase == PHASE_CLOSED then
+    raise cui.Error { operation = "app.closed", message = operation .. " after the App was closed" }
+  end
+  return raw
+end
+
+local function App:enter_phase(phase: integer)
+  self.phase = phase
+  if phase == PHASE_OPEN then
+    cui.set_state(self.ctx, cui.STATE_OPEN)
+  else
+    cui.set_state(self.ctx, cui.STATE_IDLE)
+  end
+end
+
+--- Open a window.
+-- @param title Window title (default "CUI").
+-- @param width Logical width (default 1080).
+-- @param height Logical height (default 720).
+-- @param min_width Minimum width (default 360).
+-- @param min_height Minimum height (default 280).
+-- @param fixed_size Not resizable.
+-- @param continuous Render every frame even when idle (games, video).
+-- @param no_vsync Do not wait for the display (OpenGL).
+-- @param hidden Create the window hidden (tests).
+-- @param renderer `app.RENDERER_*` (default automatic: OpenGL, else software).
+-- @param theme `cui.THEME_LIGHT` or `cui.THEME_DARK`.
+-- @param accent `cui.ACCENT_*`.
+-- @param follow_system_theme Follow the OS light/dark setting.
+-- @param app_id Linux desktop app id (WM_CLASS / Wayland app_id).
+-- @param custom_title_bar The app draws its own title bar (Windows).
+-- @param backdrop `app.BACKDROP_*` window material.
+-- @param backdrop_opacity Opacity 0..255 of `app.BACKDROP_TRANSLUCENT`.
+-- @param mount Browser mount point (ignored natively).
+-- @param overlay Browser transparent HUD mode (ignored natively).
+-- @param async_poll_ms Wake cap while Titan async work is pending (default 16, > 0).
+-- @param async_idle_ms Wake cap otherwise (default 100, > 0).
+-- @return App; close it with `defer a:close()`.
+-- @cui_origin include/cui/cui_app.h::cui_app_create
+function create(title: string?, width: integer?, height: integer?, min_width: integer?, min_height: integer?,
+                fixed_size: boolean, continuous: boolean, no_vsync: boolean, hidden: boolean,
+                renderer: RendererKind?, theme: cui.ThemeMode?, accent: cui.Accent?, follow_system_theme: boolean,
+                app_id: string?, custom_title_bar: boolean, backdrop: WindowBackdrop?, backdrop_opacity: integer?,
+                mount: string?, overlay: boolean, async_poll_ms: integer?, async_idle_ms: integer?): App
+  const poll_ms = async_poll_ms or DEFAULT_POLL_MS
+  const idle_ms = async_idle_ms or DEFAULT_IDLE_MS
+  check_caps(poll_ms, idle_ms)
+  local desc = foreign cui_app_desc.new()
+  if title ~= nil then desc.title = title end
+  if width ~= nil then desc.width = width end
+  if height ~= nil then desc.height = height end
+  if min_width ~= nil then desc.min_width = min_width end
+  if min_height ~= nil then desc.min_height = min_height end
+  if fixed_size then desc.fixed_size = 1 end
+  if continuous then desc.continuous = 1 end
+  if no_vsync then desc.no_vsync = 1 end
+  if hidden then desc.hidden = 1 end
+  if renderer ~= nil then desc.renderer = renderer end
+  if theme ~= nil then desc.theme = theme end
+  if accent ~= nil then desc.accent = accent end
+  if follow_system_theme then desc.follow_system_theme = 1 end
+  -- CUI keeps the app_id pointer in its copy of the descriptor (cui_app.c:52,60): the
+  -- App retains this exact string for its whole lifetime (Lua strings never move).
+  if app_id ~= nil then desc.app_id = app_id end
+  if custom_title_bar then desc.custom_title_bar = 1 end
+  local raw: foreign *cui_app
+  if backdrop ~= nil then
+    raw = ffi.cui_app_create_with_backdrop(desc, backdrop, backdrop_opacity or 0)
+  else
+    raw = ffi.cui_app_create(desc)
+  end
+  if raw == nil then
+    const backend = ffi.cui_app_backend(nil) as string
+    raise cui.Error { operation = "app.create", message = "could not create a window (" .. backend .. " backend)" }
+  end
+  const ctx = cui.adopt(ffi.cui_app_ui(raw), nil, false, 0, 0, 1.0)
+  const app: App = { raw = raw, ctx = ctx, phase = PHASE_IDLE, owner_task = current_task(), poll_ms = poll_ms,
+                     idle_ms = idle_ms, app_id = app_id }
+  cui.set_owner(ctx, app)
+  gc.finalizable<|value|>(app, finalize_app)
+  return app
+end
+
+-- N1 (design §9.2, §16.3): bound every in-Task platform wait; uv.loop_alive does not
+-- see Tasks queued in the scheduler's current batch, so the idle cap always applies.
+local function service_async(self: App)
+  -- Pass 1 runs Tasks already queued. Pass 2 waits on a zero-length libuv timer, so
+  -- completions of earlier-due timers queue their Tasks ahead of this one and run
+  -- before the platform wait instead of after it.
+  async.yield()
+  timer.sleep(0)
+  local ms = self.idle_ms
+  local passes = 2
+  while true do
+    if self.raw == nil then return end
+    const loop = async.current_loop()
+    if not uv.loop_alive(loop) then break end
+    const t = uv.backend_timeout(loop)
+    -- 0: due work (an armed scheduler wake, due timers, pending callbacks): let it run now.
+    if t == 0 and passes < MAX_SERVICE_PASSES then
+      async.yield()
+      passes = passes + 1
+    else
+      if t >= 0 and t < self.poll_ms then ms = t else ms = self.poll_ms end
+      break
+    end
+  end
+  ffi.cui_request_wakeup(ffi.cui_app_ui(self.raw), ms / 1000.0)
+end
+
+--- Present the previous frame, wait for input or work, and begin the next frame.
+-- @return False once the window was closed or `quit` was called.
+-- @cui_origin include/cui/cui_app.h::cui_app_frame
+function App:frame(): boolean
+  self:live("App:frame")
+  const task = current_task()
+  if self.owner_task ~= nil and task ~= self.owner_task then
+    raise cui.Error { operation = "app.owner", message = "App:frame called from a Task that does not own the App" }
+  end
+  if task ~= nil then
+    service_async(self)
+    if self.raw == nil then return false end
+  end
+  const running = cui.truth(ffi.cui_app_frame(self.raw))
+  cui.frame_ended(self.ctx)
+  if running then self:enter_phase(PHASE_OPEN) else self:enter_phase(PHASE_IDLE) end
+  return running
+end
+
+--- Call `body(ui)` for every frame until the window closes (does not close the App).
+-- @param body Builds one frame.
+function App:run(body: function(cui.Context))
+  while self:frame() do body(self.ctx) end
+end
+
+--- The window's UI context (valid until `close`).
+function App:ui(): cui.Context
+  self:live("App:ui")
+  return self.ctx
+end
+
+--- Ask for another frame soon (callable from any Task on the UI thread).
+-- @cui_origin include/cui/cui.h::cui_request_redraw
+function App:request_redraw()
+  ffi.cui_request_redraw(ffi.cui_app_ui(self:live("App:request_redraw")))
+end
+
+--- End the loop after the current frame.
+-- @cui_origin include/cui/cui_app.h::cui_app_quit
+function App:quit()
+  ffi.cui_app_quit(self:live("App:quit"))
+end
+
+--- Close the window (idempotent).
+-- @cui_origin include/cui/cui_app.h::cui_app_destroy
+function App:close()
+  if self.ctx.state == cui.STATE_RECORDING then
+    raise cui.Error { operation = "draw.reentry", message = "App:close inside a draw.canvas paint function" }
+  end
+  retire_app(self)
+end
+
+--- Whether `close` ran.
+function App:is_closed(): boolean
+  return self.phase == PHASE_CLOSING or self.phase == PHASE_CLOSED
+end
+
+--- Capture the current frame. Call it last in a frame body: on success it ends the frame.
+-- @return Screenshot, or nil when unavailable (the frame then stays open).
+-- @cui_origin include/cui/cui_app.h::cui_app_screenshot
+function App:screenshot(): Screenshot?
+  const raw = self:live("App:screenshot")
+  if self.phase ~= PHASE_OPEN then
+    raise cui.Error { operation = "frame.closed", message = "App:screenshot needs an open frame" }
+  end
+  const ui = ffi.cui_app_ui(raw)
+  const vs = ffi.cui_viewport_size(ui)
+  const scale = ffi.cui_dpi_scale(ui)
+  const w: integer = physical(vs.x, scale)
+  const h: integer = physical(vs.y, scale)
+  if w <= 0 or h <= 0 or w > cui.MAX_SIDE or h > cui.MAX_SIDE or w * h * 4 > cui.MAX_PIXEL_BYTES then return nil end
+  const buf: owned unsigned char[] = foreign unsigned char.new_array(w * h * 4)
+  if not cui.truth(ffi.cui_app_screenshot(raw, buf, w, h)) then return nil end
+  -- The frame ended inside the capture (frame-end barrier; textures wait for the next frame).
+  cui.release_roots(self.ctx)
+  self:enter_phase(PHASE_IDLE)
+  const dd = ffi.cui_get_draw_data(ui)
+  const dw: integer = dd.width_px
+  const dh: integer = dd.height_px
+  if dw ~= w or dh ~= h then return nil end
+  return Screenshot(w, h, buf as string)
+end
+
+--- Window size in logical points.
+-- @cui_origin include/cui/cui_app.h::cui_app_size
+function App:size(): cui.Vec2
+  return cui.vec2_of_c(ffi.cui_app_size(self:live("App:size")))
+end
+
+--- Resize the window (logical points).
+-- @cui_origin include/cui/cui_app.h::cui_app_set_size
+function App:set_size(width: integer, height: integer)
+  ffi.cui_app_set_size(self:live("App:set_size"), width, height)
+end
+
+--- Change the window title.
+-- @cui_origin include/cui/cui_app.h::cui_app_set_title
+function App:set_title(title: string)
+  ffi.cui_app_set_title(self:live("App:set_title"), title)
+end
+
+--- True when the software renderer draws.
+-- @cui_origin include/cui/cui_app.h::cui_app_is_software
+function App:is_software(): boolean
+  return cui.truth(ffi.cui_app_is_software(self:live("App:is_software")))
+end
+
+--- Active backend: "x11", "wayland", "cocoa", "win32", or "headless".
+-- @cui_origin include/cui/cui_app.h::cui_app_backend
+function App:backend(): string
+  return ffi.cui_app_backend(self:live("App:backend")) as string
+end
+
+--- Maximize the window.
+-- @cui_origin include/cui/cui_app.h::cui_app_maximize
+function App:maximize()
+  ffi.cui_app_maximize(self:live("App:maximize"))
+end
+
+--- Minimize the window.
+-- @cui_origin include/cui/cui_app.h::cui_app_minimize
+function App:minimize()
+  ffi.cui_app_minimize(self:live("App:minimize"))
+end
+
+--- Undo a maximize or minimize.
+-- @cui_origin include/cui/cui_app.h::cui_app_restore
+function App:restore()
+  ffi.cui_app_restore(self:live("App:restore"))
+end
+
+--- `app.WINDOW_NORMAL`, `app.WINDOW_MAXIMIZED`, or `app.WINDOW_MINIMIZED`.
+-- @cui_origin include/cui/cui_app.h::cui_app_window_state
+function App:window_state(): WindowState
+  return ffi.cui_app_window_state(self:live("App:window_state"))
+end
+
+--- Start or stop following the OS light/dark setting.
+-- @cui_origin include/cui/cui_app.h::cui_app_follow_system_theme
+function App:follow_system_theme(follow: boolean)
+  ffi.cui_app_follow_system_theme(self:live("App:follow_system_theme"), cui.cbool(follow))
+end
+
+--- Switch the window material.
+-- @return True when the requested material is in use.
+-- @cui_origin include/cui/cui_app.h::cui_app_set_backdrop
+function App:set_backdrop(backdrop: WindowBackdrop): boolean
+  return cui.truth(ffi.cui_app_set_backdrop(self:live("App:set_backdrop"), backdrop))
+end
+
+local const DIALOG_PATH_CAP: integer = 4096
+
+--- Native file dialog (blocks until the user answers).
+-- @param kind `app.FILE_OPEN` (default), `app.FILE_SAVE`, or `app.FILE_FOLDER`.
+-- @param title Dialog title.
+-- @param filter_name Filter label, e.g. "Images".
+-- @param filter Extensions separated by ';', e.g. "png;jpg".
+-- @param default_name Suggested name for save dialogs.
+-- @return The chosen UTF-8 path, or nil when cancelled.
+-- @cui_origin include/cui/cui_app.h::cui_app_file_dialog
+function App:file_dialog(kind: FileDialogKind?, title: string?, filter_name: string?, filter: string?,
+                         default_name: string?): string?
+  const raw = self:live("App:file_dialog")
+  local o = foreign cui_file_dialog_opts.new()
+  if kind ~= nil then o.kind = kind end
+  if title ~= nil then o.title = title end
+  if filter_name ~= nil then o.filter_name = filter_name end
+  if filter ~= nil then o.filter = filter end
+  if default_name ~= nil then o.default_name = default_name end
+  const out: owned char[] = foreign char.new_array(DIALOG_PATH_CAP)
+  if not cui.truth(ffi.cui_app_file_dialog(raw, o, out, DIALOG_PATH_CAP)) then return nil end
+  const p: foreign *char = out
+  return p as string
+end
+
+--- Open a URL or file with the system's default handler.
+-- @return True when handed to the system.
+-- @cui_origin include/cui/cui_app.h::cui_app_open_url
+function open_url(url: string): boolean
+  return cui.truth(ffi.cui_app_open_url(url))
+end

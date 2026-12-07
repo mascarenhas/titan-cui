@@ -1,0 +1,367 @@
+--- Basics, actions, selection, and feedback components.
+-- Phase 1 bootstrap slice written in the exact shape `tools/gen_cui_bindings.lua`
+-- emits in Phase 3 (design §6): `ui` first, required C parameters, out-parameter
+-- value/cell pairs, then every option field as an optional named parameter.
+-- @module cui.controls
+local cui = import "cui.titan"
+
+-- Text ------------------------------------------------------------------------
+
+--- Heading.
+-- @param text Heading text.
+-- @param level 1..4.
+-- @cui_origin include/cui/cui.h::cui_heading
+function heading(ui: cui.Context, text: string, level: integer)
+  const raw = cui.raw_of(ui)
+  ffi.cui_heading(raw, cui.cstr(raw, text), level)
+end
+
+--- Text with optional font, size, color, alignment, and wrapping.
+-- @param text Text.
+-- @param font Font role, default `cui.FONT_BODY`.
+-- @param size Size in points, default the theme body size.
+-- @param color Default foreground.
+-- @param align `cui.TEXT_*` alignment.
+-- @param nowrap Single line, ellipsis when it does not fit.
+-- @param tabular Tabular numbers.
+-- @param selectable Reserved by CUI.
+-- @param width Width of the text box.
+-- @param line_height Line height multiplier, default 1.45.
+-- @param direction `cui.DIRECTION_*`, inherited by default.
+-- @cui_origin include/cui/cui.h::cui_text_ex
+function text(ui: cui.Context, text: string, font: integer?, size: float?, color: cui.Color?, align: cui.TextAlign?,
+              nowrap: boolean, tabular: boolean, selectable: boolean, width: cui.Size?, line_height: float?,
+              direction: cui.Direction?)
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_text_opts.new()
+  if font ~= nil then o.font = font end
+  if size ~= nil then o.size = size end
+  if color ~= nil then o.color = cui.c_color(color) end
+  if align ~= nil then o.align = align end
+  if nowrap then o.nowrap = 1 end
+  if tabular then o.tabular = 1 end
+  if selectable then o.selectable = 1 end
+  if width ~= nil then o.width = cui.c_size(width) end
+  if line_height ~= nil then o.line_height = line_height end
+  if direction ~= nil then o.direction = direction end
+  ffi.cui_text_ex(raw, cui.cstr(raw, text), o)
+end
+
+--- Medium-weight label.
+-- @cui_origin include/cui/cui.h::cui_label
+function label(ui: cui.Context, text: string)
+  const raw = cui.raw_of(ui)
+  ffi.cui_label(raw, cui.cstr(raw, text))
+end
+
+--- Text in the secondary color.
+-- @cui_origin include/cui/cui.h::cui_secondary
+function secondary(ui: cui.Context, text: string)
+  const raw = cui.raw_of(ui)
+  ffi.cui_secondary(raw, cui.cstr(raw, text))
+end
+
+--- Small, muted text.
+-- @cui_origin include/cui/cui.h::cui_muted
+function muted(ui: cui.Context, text: string)
+  const raw = cui.raw_of(ui)
+  ffi.cui_muted(raw, cui.cstr(raw, text))
+end
+
+--- Inline code.
+-- @cui_origin include/cui/cui.h::cui_code
+function code(ui: cui.Context, text: string)
+  const raw = cui.raw_of(ui)
+  ffi.cui_code(raw, cui.cstr(raw, text))
+end
+
+--- Keyboard keycap, e.g. "Ctrl K".
+-- @cui_origin include/cui/cui.h::cui_kbd
+function kbd(ui: cui.Context, keys: string)
+  const raw = cui.raw_of(ui)
+  ffi.cui_kbd(raw, cui.cstr(raw, keys))
+end
+
+--- Link text.
+-- @return True when clicked.
+-- @cui_origin include/cui/cui.h::cui_link
+function link(ui: cui.Context, text: string): boolean
+  const raw = cui.raw_of(ui)
+  return cui.truth(ffi.cui_link(raw, cui.cstr(raw, text)))
+end
+
+--- An icon glyph (`cui.icons.*`).
+-- @param icon Icon string.
+-- @param size Size in points.
+-- @param color Icon color.
+-- @cui_origin include/cui/cui.h::cui_icon
+function icon(ui: cui.Context, icon: string, size: float, color: cui.Color)
+  const raw = cui.raw_of(ui)
+  ffi.cui_icon(raw, cui.cstr(raw, icon), size, cui.c_color(color))
+end
+
+-- Buttons ---------------------------------------------------------------------
+
+local const PRESS_BUTTON: integer = 0
+local const PRESS_ICON_BUTTON: integer = 1
+
+local function press(kind: integer, ui: cui.Context, label: string, variant: cui.ButtonVariant?,
+                     size: cui.ControlSize?, icon: string?, icon_right: string?, disabled: boolean, loading: boolean,
+                     full_width: boolean, selected: boolean, tooltip: string?, shortcut: string?, width: cui.Size?,
+                     color: cui.Color?): boolean
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_button_opts.new()
+  if variant ~= nil then o.variant = variant end
+  if size ~= nil then o.size = size end
+  if icon ~= nil then o.icon = cui.cstr(raw, icon) end
+  if icon_right ~= nil then o.icon_right = cui.cstr(raw, icon_right) end
+  if disabled then o.disabled = 1 end
+  if loading then o.loading = 1 end
+  if full_width then o.full_width = 1 end
+  if selected then o.selected = 1 end
+  if tooltip ~= nil then o.tooltip = cui.cstr(raw, tooltip) end
+  if shortcut ~= nil then o.shortcut = cui.cstr(raw, shortcut) end
+  if width ~= nil then o.width = cui.c_size(width) end
+  if color ~= nil then o.color = cui.c_color(color) end
+  if kind == PRESS_ICON_BUTTON then return cui.truth(ffi.cui_icon_button_ex(raw, cui.cstr(raw, label), o)) end
+  return cui.truth(ffi.cui_button_ex(raw, cui.cstr(raw, label), o))
+end
+
+--- Button.
+-- @param label Button text.
+-- @param variant `cui.BUTTON_*`.
+-- @param size `cui.SIZE_MD` (default), `cui.SIZE_SM`, or `cui.SIZE_LG`.
+-- @param icon Leading icon, e.g. `icons.PLUS`.
+-- @param icon_right Trailing icon.
+-- @param disabled Greyed out, takes no input.
+-- @param loading Spinner, ignores clicks.
+-- @param full_width Stretch to the width of the parent.
+-- @param selected Toggled look.
+-- @param tooltip Tooltip text.
+-- @param shortcut Shown as a hint in the tooltip, e.g. "Ctrl S".
+-- @param width Button width.
+-- @param color Text and icon color.
+-- @return True when clicked.
+-- @cui_origin include/cui/cui.h::cui_button_ex
+function button(ui: cui.Context, label: string, variant: cui.ButtonVariant?, size: cui.ControlSize?, icon: string?,
+                icon_right: string?, disabled: boolean, loading: boolean, full_width: boolean, selected: boolean,
+                tooltip: string?, shortcut: string?, width: cui.Size?, color: cui.Color?): boolean
+  return press(PRESS_BUTTON, ui, label, variant, size, icon, icon_right, disabled, loading, full_width, selected,
+    tooltip, shortcut, width, color)
+end
+
+--- Square or round button showing only an icon; give it a tooltip so it has a name.
+-- (`cui_button_opts.icon` is suppressed: the positional `icon` wins, design §6.2a.)
+-- @param icon Icon string, e.g. `icons.TRASH_2`.
+-- @return True when clicked.
+-- @cui_origin include/cui/cui.h::cui_icon_button_ex
+function icon_button(ui: cui.Context, icon: string, variant: cui.ButtonVariant?, size: cui.ControlSize?,
+                     icon_right: string?, disabled: boolean, loading: boolean, full_width: boolean,
+                     selected: boolean, tooltip: string?, shortcut: string?, width: cui.Size?,
+                     color: cui.Color?): boolean
+  return press(PRESS_ICON_BUTTON, ui, icon, variant, size, nil, icon_right, disabled, loading, full_width, selected,
+    tooltip, shortcut, width, color)
+end
+
+--- Segmented control: a row of options with a gliding highlight.
+-- @param id Identity.
+-- @param items Option labels.
+-- @param index Selected option, 1-based (0 = none).
+-- @param size Control size.
+-- @param full_width Stretch to the parent.
+-- @param icons One icon per item (`""` for none).
+-- @return Changed, and the selected index (1-based, 0 = none).
+-- @cui_origin include/cui/cui.h::cui_segmented_ex
+function segmented(ui: cui.Context, id: string, items: {string}, index: integer?, size: cui.ControlSize?,
+                   full_width: boolean, icons: {string}?): (boolean, integer)
+  const raw = cui.raw_of(ui)
+  cui.check_parallel("controls.segmented", items, icons, "icons")
+  local o = foreign cui_segmented_opts.new()
+  if size ~= nil then o.size = size end
+  if full_width then o.full_width = 1 end
+  if icons ~= nil then o.icons = cui.opt_str_array(raw, icons) end
+  local idx: foreign int = (index or 0) - 1
+  const changed = cui.truth(ffi.cui_segmented_ex(raw, cui.cstr(raw, id), cui.str_array(raw, items), #items, idx, o))
+  const out: integer = idx
+  return changed, out + 1
+end
+
+-- Selection controls ----------------------------------------------------------
+
+local const CHECK_CHECKBOX: integer = 0
+local const CHECK_SWITCH: integer = 1
+
+local function check(kind: integer, operation: string, ui: cui.Context, label: string, value: boolean?,
+                     value_cell: cui.Bool?, description: string?, disabled: boolean,
+                     indeterminate: boolean): (boolean, boolean)
+  const raw = cui.raw_of(ui)
+  if value ~= nil and value_cell ~= nil then cui.fail(operation, "pass value or value_cell, not both") end
+  local o = foreign cui_check_opts.new()
+  if description ~= nil then o.description = cui.cstr(raw, description) end
+  if disabled then o.disabled = 1 end
+  if indeterminate then o.indeterminate = 1 end
+  const text = cui.cstr(raw, label)
+  if value_cell ~= nil then
+    local changed: boolean
+    if kind == CHECK_SWITCH then
+      changed = cui.truth(ffi.cui_switch_ex(raw, text, value_cell.cell, o))
+    else
+      changed = cui.truth(ffi.cui_checkbox_ex(raw, text, value_cell.cell, o))
+    end
+    return changed, value_cell:get()
+  end
+  local v: foreign bool = cui.cbool(value or false)
+  local changed: boolean
+  if kind == CHECK_SWITCH then
+    changed = cui.truth(ffi.cui_switch_ex(raw, text, v, o))
+  else
+    changed = cui.truth(ffi.cui_checkbox_ex(raw, text, v, o))
+  end
+  return changed, cui.truth(v)
+end
+
+--- Checkbox.
+-- @param label Label text.
+-- @param value Current value (value form).
+-- @param value_cell Persistent value (cell form).
+-- @param description Helper text under the label.
+-- @param disabled Greyed out, takes no input.
+-- @param indeterminate Mixed state.
+-- @return Changed, and the value after this frame.
+-- @cui_origin include/cui/cui.h::cui_checkbox_ex
+function checkbox(ui: cui.Context, label: string, value: boolean?, value_cell: cui.Bool?, description: string?,
+                  disabled: boolean, indeterminate: boolean): (boolean, boolean)
+  return check(CHECK_CHECKBOX, "controls.checkbox", ui, label, value, value_cell, description, disabled, indeterminate)
+end
+
+--- Switch.
+-- @param label Label text.
+-- @param value Current value (value form).
+-- @param value_cell Persistent value (cell form).
+-- @param description Helper text under the label.
+-- @param disabled Greyed out, takes no input.
+-- @param indeterminate Mixed state.
+-- @return Changed, and the value after this frame.
+-- @cui_origin include/cui/cui.h::cui_switch_ex
+function switch(ui: cui.Context, label: string, value: boolean?, value_cell: cui.Bool?, description: string?,
+                disabled: boolean, indeterminate: boolean): (boolean, boolean)
+  return check(CHECK_SWITCH, "controls.switch", ui, label, value, value_cell, description, disabled, indeterminate)
+end
+
+--- Elastic slider: the track stretches like rubber when dragged past its ends.
+-- @param label Label text.
+-- @param min Minimum.
+-- @param max Maximum.
+-- @param value Current value (value form).
+-- @param value_cell Persistent value (cell form).
+-- @param step 0 = continuous.
+-- @param show_value Show the value in the header.
+-- @param format printf format for one double, default "%.0f".
+-- @param disabled Greyed out, takes no input.
+-- @param width Slider width.
+-- @return Changed, and the value after this frame.
+-- @cui_origin include/cui/cui.h::cui_slider_ex
+function slider(ui: cui.Context, label: string, min: float, max: float, value: float?, value_cell: cui.Float?,
+                step: float?, show_value: boolean, format: string?, disabled: boolean,
+                width: cui.Size?): (boolean, float)
+  const raw = cui.raw_of(ui)
+  if value ~= nil and value_cell ~= nil then cui.fail("controls.slider", "pass value or value_cell, not both") end
+  local o = foreign cui_slider_opts.new()
+  if step ~= nil then o.step = step end
+  if show_value then o.show_value = 1 end
+  if format ~= nil then
+    cui.check_format_double("controls.slider", format)
+    o.format = cui.cstr(raw, format)
+  end
+  if disabled then o.disabled = 1 end
+  if width ~= nil then o.width = cui.c_size(width) end
+  const text = cui.cstr(raw, label)
+  if value_cell ~= nil then
+    const changed = cui.truth(ffi.cui_slider_ex(raw, text, value_cell.cell, min, max, o))
+    return changed, value_cell:get()
+  end
+  local v: foreign float = value or 0.0
+  const changed = cui.truth(ffi.cui_slider_ex(raw, text, v, min, max, o))
+  const out: float = v
+  return changed, out
+end
+
+-- Feedback --------------------------------------------------------------------
+
+--- Progress bar.
+-- @param value 0..1.
+-- @param indeterminate A segment travels the track.
+-- @param tone `cui.TONE_*`.
+-- @param height Points, default 6.
+-- @param label A row above the bar with this name.
+-- @param show_value A whole percentage at the end of the label row.
+-- @param width Bar width.
+-- @param dither Drawn in dots.
+-- @cui_origin include/cui/cui.h::cui_progress_ex
+function progress(ui: cui.Context, value: float, indeterminate: boolean, tone: cui.Tone?, height: float?,
+                  label: string?, show_value: boolean, width: cui.Size?, dither: boolean)
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_progress_opts.new()
+  if indeterminate then o.indeterminate = 1 end
+  if tone ~= nil then o.tone = tone end
+  if height ~= nil then o.height = height end
+  if label ~= nil then o.label = cui.cstr(raw, label) end
+  if show_value then o.show_value = 1 end
+  if width ~= nil then o.width = cui.c_size(width) end
+  if dither then o.dither = 1 end
+  ffi.cui_progress_ex(raw, value, o)
+end
+
+--- Spinner: says that something is happening, for as long as you call it.
+-- @param size Height in points (20 when 0).
+-- @param style `cui.SPINNER_*`.
+-- @param color Spinner color.
+-- @param track Base color of dotted styles.
+-- @cui_origin include/cui/cui.h::cui_spinner_ex
+function spinner(ui: cui.Context, size: float, style: cui.SpinnerStyle?, color: cui.Color?, track: cui.Color?)
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_spinner_opts.new()
+  if style ~= nil then o.style = style end
+  if color ~= nil then o.color = cui.c_color(color) end
+  if track ~= nil then o.track = cui.c_color(track) end
+  ffi.cui_spinner_ex(raw, size, o)
+end
+
+--- Badge.
+-- @param text Badge text.
+-- @param tone `cui.TONE_*`.
+-- @param dot A small dot before the text.
+-- @param solid Filled with the tone's color.
+-- @param icon Leading icon.
+-- @param size Control size.
+-- @cui_origin include/cui/cui.h::cui_badge_ex
+function badge(ui: cui.Context, text: string, tone: cui.Tone?, dot: boolean, solid: boolean, icon: string?,
+               size: cui.ControlSize?)
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_badge_opts.new()
+  if tone ~= nil then o.tone = tone end
+  if dot then o.dot = 1 end
+  if solid then o.solid = 1 end
+  if icon ~= nil then o.icon = cui.cstr(raw, icon) end
+  if size ~= nil then o.size = size end
+  ffi.cui_badge_ex(raw, cui.cstr(raw, text), o)
+end
+
+--- Inline alert.
+-- @param title Alert title.
+-- @param description Body text.
+-- @param tone `cui.TONE_*`.
+-- @param icon Leading icon.
+-- @param dismissible Show a close button.
+-- @return False once dismissed.
+-- @cui_origin include/cui/cui.h::cui_alert_ex
+function alert(ui: cui.Context, title: string, description: string?, tone: cui.Tone?, icon: string?,
+               dismissible: boolean): boolean
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_alert_opts.new()
+  if description ~= nil then o.description = cui.cstr(raw, description) end
+  if tone ~= nil then o.tone = tone end
+  if icon ~= nil then o.icon = cui.cstr(raw, icon) end
+  if dismissible then o.dismissible = 1 end
+  return cui.truth(ffi.cui_alert_ex(raw, cui.cstr(raw, title), o))
+end

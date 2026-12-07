@@ -1,0 +1,160 @@
+--- Text inputs, number fields, and pickers.
+-- Phase 1 bootstrap slice in generator shape (design §6).
+-- @module cui.inputs
+local cui = import "cui.titan"
+
+local const EDIT_INPUT: integer = 0
+local const EDIT_TEXTAREA: integer = 1
+local const EDIT_SEARCH: integer = 2
+
+local function edit(kind: integer, ui: cui.Context, id: string, buffer: cui.TextBuffer, label: string?,
+                    placeholder: string?, icon: string?, hint: string?, error: string?, password: boolean,
+                    disabled: boolean, clearable: boolean, autofocus: boolean, read_only: boolean,
+                    size: cui.ControlSize?, width: cui.Size?, height: float?, prefix: string?,
+                    suffix: string?): integer
+  const raw = cui.raw_of(ui)
+  local o = foreign cui_input_opts.new()
+  if label ~= nil then o.label = cui.cstr(raw, label) end
+  -- CUI keeps the placeholder pointer until paint (cui_textedit.c:997): frame arena.
+  if placeholder ~= nil then o.placeholder = cui.cstr(raw, placeholder) end
+  if icon ~= nil then o.icon = cui.cstr(raw, icon) end
+  if hint ~= nil then o.hint = cui.cstr(raw, hint) end
+  if error ~= nil then o.error = cui.cstr(raw, error) end
+  if password then o.password = 1 end
+  if disabled then o.disabled = 1 end
+  if clearable then o.clearable = 1 end
+  if autofocus then o.autofocus = 1 end
+  if read_only then o.read_only = 1 end
+  if size ~= nil then o.size = size end
+  if width ~= nil then o.width = cui.c_size(width) end
+  if height ~= nil then o.height = height end
+  if prefix ~= nil then o.prefix = cui.cstr(raw, prefix) end
+  if suffix ~= nil then o.suffix = cui.cstr(raw, suffix) end
+  const key = cui.cstr(raw, id)
+  local flags: integer
+  if kind == EDIT_TEXTAREA then
+    flags = ffi.cui_textarea_ex(raw, key, buffer:c_ptr(), buffer:c_cap(), o)
+  elseif kind == EDIT_SEARCH then
+    flags = ffi.cui_search_ex(raw, key, buffer:c_ptr(), buffer:c_cap(), o)
+  else
+    flags = ffi.cui_input_ex(raw, key, buffer:c_ptr(), buffer:c_cap(), o)
+  end
+  buffer:after_edit()
+  return flags
+end
+
+--- Single-line text field.
+-- @param id Identity.
+-- @param buffer Text storage, edited in place.
+-- @param label Label above the field.
+-- @param placeholder Shown while empty.
+-- @param icon Leading icon.
+-- @param hint Helper text below.
+-- @param error Error text below (red).
+-- @param password Show dots, with an eye button that reveals the text.
+-- @param disabled Greyed out, takes no input.
+-- @param clearable Clear button when not empty.
+-- @param autofocus Take keyboard focus when first shown.
+-- @param read_only Selectable but not editable.
+-- @param size Control size.
+-- @param width Field width.
+-- @param height Text area height in points (negative fills the space).
+-- @param prefix Muted text before the value.
+-- @param suffix Muted text after the value.
+-- @return `cui.CHANGED`/`cui.SUBMITTED`/`cui.FOCUSED`/`cui.BLURRED` bits.
+-- @cui_origin include/cui/cui.h::cui_input_ex
+function input(ui: cui.Context, id: string, buffer: cui.TextBuffer, label: string?, placeholder: string?,
+               icon: string?, hint: string?, error: string?, password: boolean, disabled: boolean,
+               clearable: boolean, autofocus: boolean, read_only: boolean, size: cui.ControlSize?,
+               width: cui.Size?, height: float?, prefix: string?, suffix: string?): integer
+  return edit(EDIT_INPUT, ui, id, buffer, label, placeholder, icon, hint, error, password, disabled, clearable,
+    autofocus, read_only, size, width, height, prefix, suffix)
+end
+
+--- Multi-line text area with word wrap.
+-- @return `cui.CHANGED`/`cui.SUBMITTED`/`cui.FOCUSED`/`cui.BLURRED` bits.
+-- @cui_origin include/cui/cui.h::cui_textarea_ex
+function textarea(ui: cui.Context, id: string, buffer: cui.TextBuffer, label: string?, placeholder: string?,
+                  icon: string?, hint: string?, error: string?, password: boolean, disabled: boolean,
+                  clearable: boolean, autofocus: boolean, read_only: boolean, size: cui.ControlSize?,
+                  width: cui.Size?, height: float?, prefix: string?, suffix: string?): integer
+  return edit(EDIT_TEXTAREA, ui, id, buffer, label, placeholder, icon, hint, error, password, disabled, clearable,
+    autofocus, read_only, size, width, height, prefix, suffix)
+end
+
+--- Search field with a search icon and a clear button.
+-- @return `cui.CHANGED`/`cui.SUBMITTED`/`cui.FOCUSED`/`cui.BLURRED` bits.
+-- @cui_origin include/cui/cui.h::cui_search_ex
+function search(ui: cui.Context, id: string, buffer: cui.TextBuffer, label: string?, placeholder: string?,
+                icon: string?, hint: string?, error: string?, password: boolean, disabled: boolean,
+                clearable: boolean, autofocus: boolean, read_only: boolean, size: cui.ControlSize?,
+                width: cui.Size?, height: float?, prefix: string?, suffix: string?): integer
+  return edit(EDIT_SEARCH, ui, id, buffer, label, placeholder, icon, hint, error, password, disabled, clearable,
+    autofocus, read_only, size, width, height, prefix, suffix)
+end
+
+--- Bounded number field; only complete finite drafts update the value.
+-- @param id Identity.
+-- @param min Minimum.
+-- @param max Maximum.
+-- @param value Current value (value form).
+-- @param value_cell Persistent value (cell form).
+-- @param label Label above the field.
+-- @param step Increment of the - and + buttons.
+-- @param decimals Digits shown after the decimal point.
+-- @param disabled Greyed out, takes no input.
+-- @param width Field width.
+-- @param suffix Muted text after the value, e.g. "kg".
+-- @return Changed, and the value after this frame.
+-- @cui_origin include/cui/cui.h::cui_number_ex
+function number(ui: cui.Context, id: string, min: float, max: float, value: float?, value_cell: cui.Double?,
+                label: string?, step: float?, decimals: integer?, disabled: boolean, width: cui.Size?,
+                suffix: string?): (boolean, float)
+  const raw = cui.raw_of(ui)
+  if value ~= nil and value_cell ~= nil then cui.fail("inputs.number", "pass value or value_cell, not both") end
+  local o = foreign cui_number_opts.new()
+  if label ~= nil then o.label = cui.cstr(raw, label) end
+  if step ~= nil then o.step = step end
+  if decimals ~= nil then o.decimals = decimals end
+  if disabled then o.disabled = 1 end
+  if width ~= nil then o.width = cui.c_size(width) end
+  if suffix ~= nil then o.suffix = cui.cstr(raw, suffix) end
+  const key = cui.cstr(raw, id)
+  if value_cell ~= nil then
+    const changed = cui.truth(ffi.cui_number_ex(raw, key, value_cell.cell, min, max, o))
+    return changed, value_cell:get()
+  end
+  local v: foreign double = value or 0.0
+  const changed = cui.truth(ffi.cui_number_ex(raw, key, v, min, max, o))
+  const out: float = v
+  return changed, out
+end
+
+--- Select (or searchable combobox) over string items.
+-- @param id Identity.
+-- @param items Option labels (empty labels stay valid strings).
+-- @param index Selected option, 1-based (0 = none, shows the placeholder).
+-- @param label Label above the field.
+-- @param placeholder Shown while nothing is selected.
+-- @param icons One icon per item (`""` for none).
+-- @param searchable Filter options by typing.
+-- @param disabled Greyed out, takes no input.
+-- @param width Field width.
+-- @return Changed, and the selected index (1-based, 0 = none).
+-- @cui_origin include/cui/cui.h::cui_select_ex
+function select(ui: cui.Context, id: string, items: {string}, index: integer?, label: string?, placeholder: string?,
+                icons: {string}?, searchable: boolean, disabled: boolean, width: cui.Size?): (boolean, integer)
+  const raw = cui.raw_of(ui)
+  cui.check_parallel("inputs.select", items, icons, "icons")
+  local o = foreign cui_select_opts.new()
+  if label ~= nil then o.label = cui.cstr(raw, label) end
+  if placeholder ~= nil then o.placeholder = cui.cstr(raw, placeholder) end
+  if icons ~= nil then o.icons = cui.opt_str_array(raw, icons) end
+  if searchable then o.searchable = 1 end
+  if disabled then o.disabled = 1 end
+  if width ~= nil then o.width = cui.c_size(width) end
+  local idx: foreign int = (index or 0) - 1
+  const changed = cui.truth(ffi.cui_select_ex(raw, cui.cstr(raw, id), cui.str_array(raw, items), #items, idx, o))
+  const out: integer = idx
+  return changed, out + 1
+end

@@ -1,0 +1,44 @@
+--- Path-based helpers: load images and fonts from files, save PNG files.
+-- Native only in this release (the browser variant lands with titan-cui-browser).
+-- Every other `cui.*` module is byte-based, so programs that do not import
+-- `cui.files` take no dependency on Titan's filesystem or the browser storage
+-- worker. (The native app layer's own `CUI_SCREENSHOT` path still writes PNGs
+-- with C stdio inside CUI.)
+-- @module cui.files
+local cui = import "cui.titan"
+local draw = import "cui.draw.titan"
+
+--- Load a PNG or JPEG file into an image (stb_image).
+-- @param path UTF-8 file path.
+-- @return Image, or nil when the file cannot be read or decoded.
+-- @cui_origin include/cui/cui.h::cui_image_load
+function load_image(ui: cui.Context, path: string): draw.Image?
+  const raw = cui.raw_live(ui)
+  local w: foreign int = 0
+  local h: foreign int = 0
+  const tex: integer = ffi.cui_image_load(raw, path, w, h)
+  if tex == 0 then return nil end
+  return draw.wrap_image(ui, tex, w, h)
+end
+
+--- Load a TrueType/OpenType font file.
+-- @param path UTF-8 file path.
+-- @return Font id (see `theme.set_font_role`), or nil on failure.
+-- @cui_origin include/cui/cui.h::cui_font_load_file
+function load_font(ui: cui.Context, path: string): integer?
+  const id: integer = ffi.cui_font_load_file(cui.raw_live(ui), path)
+  if id < 0 then return nil end
+  return id
+end
+
+--- Write straight RGBA pixels as a PNG file (`ui:render_rgba()`, `app:screenshot().rgba`).
+-- @param path Output path.
+-- @param rgba Exactly `width * height * 4` bytes, rows top to bottom.
+-- @param width Width in pixels.
+-- @param height Height in pixels.
+-- @return True when written.
+-- @cui_origin include/cui/cui_render.h::cui_write_png
+function save_png(path: string, rgba: string, width: integer, height: integer): boolean
+  cui.check_pixels("files.size", width, height, rgba)
+  return cui.truth(ffi.cui_write_png(path, rgba, width, height, width * 4))
+end

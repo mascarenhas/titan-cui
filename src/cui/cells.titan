@@ -1,0 +1,112 @@
+--- A boolean cell backed by persistent C storage (`bool *`), for state that
+-- several widgets share or that CUI keeps a pointer to. One allocation per cell.
+record Bool
+  local const cell: foreign bool[]
+end
+
+--- New cell (default `false`).
+-- @param value Initial value.
+-- @return Cell.
+function Bool.new(value: boolean?): Bool
+  const b: Bool = { cell = foreign bool.new_array(1) }
+  if value then b.cell[0] = 1 end
+  return b
+end
+
+--- Current value.
+-- @return Value.
+function Bool:get(): boolean
+  return self.cell[0] ~= 0
+end
+
+--- Store a value.
+-- @param value New value.
+function Bool:set(value: boolean)
+  self.cell[0] = value and 1 or 0
+end
+
+--- Flip the value.
+-- @return The new value.
+function Bool:toggle(): boolean
+  const v = self.cell[0] == 0
+  self.cell[0] = v and 1 or 0
+  return v
+end
+
+--- An integer cell backed by persistent C storage (`int *`).
+record Int
+  local const cell: foreign int[]
+end
+
+--- New cell (default 0).
+-- @param value Initial value (must fit a C `int`).
+-- @return Cell.
+function Int.new(value: integer?): Int
+  const c: Int = { cell = foreign int.new_array(1) }
+  c.cell[0] = value or 0
+  return c
+end
+
+--- Current value.
+-- @return Value.
+function Int:get(): integer
+  return self.cell[0]
+end
+
+--- Store a value.
+-- @param value New value (must fit a C `int`).
+function Int:set(value: integer)
+  self.cell[0] = value
+end
+
+--- A float cell backed by persistent C storage (`float *`, single precision).
+record Float
+  local const cell: foreign float[]
+end
+
+--- New cell (default 0).
+-- @param value Initial value.
+-- @return Cell.
+function Float.new(value: float?): Float
+  const c: Float = { cell = foreign float.new_array(1) }
+  c.cell[0] = value or 0.0
+  return c
+end
+
+--- Current value.
+-- @return Value.
+function Float:get(): float
+  return self.cell[0]
+end
+
+--- Store a value.
+-- @param value New value.
+function Float:set(value: float)
+  self.cell[0] = value
+end
+
+--- A double cell backed by persistent C storage (`double *`).
+record Double
+  local const cell: foreign double[]
+end
+
+--- New cell (default 0).
+-- @param value Initial value.
+-- @return Cell.
+function Double.new(value: float?): Double
+  const c: Double = { cell = foreign double.new_array(1) }
+  c.cell[0] = value or 0.0
+  return c
+end
+
+--- Current value.
+-- @return Value.
+function Double:get(): float
+  return self.cell[0]
+end
+
+--- Store a value.
+-- @param value New value.
+function Double:set(value: float)
+  self.cell[0] = value
+end

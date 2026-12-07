@@ -1,0 +1,14 @@
+--- Error raised by titan-cui for creation failures and misuse.
+-- Catch it with `catch` and test `error is cui.Error`.
+record Error
+  --- What failed, e.g. `"app.create"`, `"context.closed"`, `"controls.slider"`.
+  const operation: string
+  --- Human-readable description.
+  const message: string
+end
+
+--- `"operation: message"`, for logs.
+-- @return Formatted error text.
+function Error:text(): string
+  return self.operation .. ": " .. self.message
+end
