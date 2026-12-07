@@ -1,0 +1,177 @@
+--- The todo-cui writer service: ordering, capacity refusal, execution failure,
+-- cancellation of the owning Task, and retirement on every exit path.
+
+local async = import "async"
+local sqlite3 = import "sqlite3"
+local test = import "test"
+local timer = import "timer"
+local store = import "store"
+local writer = import "writer"
+local support = import "tests.support"
+
+local function count_rows(path: string): integer
+  const db = store.open(path)
+  defer db:close()
+  return #db:load()
+end
+
+local function succeeded(status: async.TaskStatus<|integer, value|>): boolean
+  const ok, _ = status:has_succeeded()
+  return ok
+end
+
+function test_ordered_commit_on_stop(context: test.Context)
+  const path = support.temp_db(context)
+  -- Reference model of the expected final state, keyed by id.
+  const expected: {integer: boolean} = {}
+  do
+    const db = store.open(path)
+    defer db:close()
+    const w = writer.start(db)
+    defer w:stop()
+    for i = 1, 30 do
+      test.assert(w:submit(writer.Op.insert(i, "item " .. i)), "insert accepted")
+      expected[i] = false
+    end
+    for i = 2, 30, 2 do
+      test.assert(w:submit(writer.Op.set_done(i, true)), "set_done accepted")
+      expected[i] = true
+    end
+    for i = 5, 30, 5 do
+      test.assert(w:submit(writer.Op.remove(i)), "remove accepted")
+      expected[i] = nil
+    end
+    test.assert(w:submit(writer.Op.set_done(3, true)), "set_done 3 accepted")
+    expected[3] = true
+    const status = w:stop()
+    test.assert(succeeded(status), "writer should succeed: " .. status:as_string())
+    test.assert(w:failure() == nil, "no execution failure")
+    test.assert(w:applied() == 30 + 15 + 6 + 1, "every op applied, got " .. w:applied())
+    test.assert(w:is_retired(), "writer retired")
+    test.assert(not w:submit(writer.Op.insert(99, "late")), "submit refused after stop")
+  end
+  const db = store.open(path)
+  defer db:close()
+  const items = db:load()
+  local count = 0
+  for i = 1, #items do
+    const item = items[i]
+    const want? = expected[item.id]
+    test.assert(want ~= nil, "unexpected row " .. item.id)
+    test.assert(want == item.done, "done flag of row " .. item.id)
+    test.assert(item.title == "item " .. item.id, "title of row " .. item.id)
+    count = count + 1
+  end
+  test.assert(count == 24, "24 rows remain, got " .. count)
+end
+
+function test_queue_capacity_refusal_keeps_accepted(context: test.Context)
+  const path = support.temp_db(context)
+  do
+    const db = store.open(path)
+    defer db:close()
+    const w = writer.start(db, 4)
+    defer w:stop()
+    local accepted = 0
+    for i = 1, 10 do
+      if w:submit(writer.Op.insert(i, "row " .. i)) then accepted = accepted + 1 end
+    end
+    test.assert(accepted == 4, "exactly the capacity is accepted, got " .. accepted)
+    test.assert(w:dropped() == 6, "six refusals counted, got " .. w:dropped())
+    test.assert(w:failure() == nil, "capacity refusal is not an execution failure")
+    support.drain(w)
+    test.assert(w:submit(writer.Op.insert(11, "after drain")), "accepted again once drained")
+    const status = w:stop()
+    test.assert(succeeded(status), "writer should succeed: " .. status:as_string())
+    test.assert(w:applied() == 5, "accepted rows applied, got " .. w:applied())
+  end
+  test.assert(count_rows(path) == 5, "accepted rows reached the disk")
+end
+
+function test_db_failure_is_latched(context: test.Context)
+  const path = support.temp_db(context)
+  const db = store.open(path)
+  defer db:close()
+  const w = writer.start(db)
+  defer w:stop()
+  test.assert(w:submit(writer.Op.insert(1, "first")), "first insert accepted")
+  support.drain(w)
+  test.assert(w:applied() == 1, "first insert applied")
+  do
+    const other = sqlite3.connect(path)
+    defer other:close()
+    const drop = other:prepare("DROP TABLE items")
+    defer drop:close()
+    drop:execute()
+  end
+  test.assert(w:submit(writer.Op.insert(2, "second")), "second insert accepted before the failure")
+  support.drain(w)
+  const failure? = w:failure()
+  test.assert(failure ~= nil, "execution failure latched")
+  test.assert(not w:submit(writer.Op.insert(3, "third")), "submit refused after a failure")
+  test.assert(w:dropped() == 0, "a failure refusal is not a capacity refusal")
+  const status = w:stop()
+  test.assert(succeeded(status), "the writer Task itself still succeeds: " .. status:as_string())
+  db:close()
+  test.assert(db:is_closed(), "database closes after retirement")
+end
+
+function test_owner_cancel_during_inflight_write(context: test.Context)
+  const path = support.temp_db(context)
+  local active_writer: writer.Writer? = nil
+  local retired_before_close = false
+  local closed_cleanly = false
+  const total = 200
+  const owner = async.run(function (): integer
+    const db = store.open(path)
+    defer do
+      const w? = active_writer
+      retired_before_close = w ~= nil and w:is_retired()
+      db:close()
+      closed_cleanly = true
+    end
+    const w = writer.start(db)
+    defer w:stop()
+    active_writer = w
+    for i = 1, total do w:submit(writer.Op.insert(i, "row " .. i)) end
+    timer.sleep(60000)                      -- cancellation-sensitive wait
+    return 0
+  end)
+  -- Cancel while the writer is in the middle of its SQLite work (bounded wait, 1 ms steps).
+  local in_flight = false
+  for _ = 1, 10000 do
+    const w? = active_writer
+    if w ~= nil and w:applied() > 0 then
+      in_flight = w:applied() < total
+      break
+    end
+    timer.sleep(1)
+  end
+  owner:cancel(async.CancellationReason.simple("test cancels the owner"))
+  const status = async.join(owner)      -- always retire the owner before asserting
+  test.assert(in_flight, "cancel must land while writes are still in flight")
+  const cancelled, _ = status:has_cancelled()
+  test.assert(cancelled, "owner ends cancelled: " .. status:as_string())
+  test.assert(retired_before_close, "writer retired before db:close()")
+  test.assert(closed_cleanly, "db:close() ran without error during cancellation")
+  const w? = active_writer
+  test.assert(w ~= nil and w:applied() == total, "every accepted row was written")
+  test.assert(count_rows(path) == total, "all rows on disk after the owner was cancelled")
+end
+
+function test_stop_runs_on_raise(context: test.Context)
+  const path = support.temp_db(context)
+  local caught = false
+  do
+    const db = store.open(path)
+    defer db:close()
+    const w = writer.start(db)
+    defer w:stop()
+    for i = 1, 20 do w:submit(writer.Op.insert(i, "row " .. i)) end
+    raise "boom"
+  catch
+    caught = error == "boom"
+  end
+  test.assert(caught, "original error propagates through the deferred stop")
+  test.assert(count_rows(path) == 20, "accepted rows committed before db:close()")
+end

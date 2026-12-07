@@ -1,0 +1,285 @@
+--- Native cui.app windows (x11 under Xvfb, or the headless backend).
+-- Required CI cells set CUI_REQUIRE_APP=1: a failing app.create is then a test failure,
+-- never a skip. Run this executable under an external watchdog (`timeout 120`).
+
+local async = import "async"
+local cui = import "cui"
+local app = import "cui.app"
+local controls = import "cui.controls"
+local draw = import "cui.draw"
+local gc = import "gc"
+local layout = import "cui.layout"
+local os = import "os"
+local strings = import "string"
+local test = import "test"
+local theme = import "cui.theme"
+local timer = import "timer"
+local off = import "support.offscreen"
+
+local function describe(err: value): string
+  if err is cui.Error then return (err as cui.Error):text() end
+  return strings.tostring(err)
+end
+
+local function create_app(title: string, width: integer?, height: integer?, idle_ms: integer?): app.App
+  do
+    return app.create { title = title, width = width or 320, height = height or 240, hidden = true,
+                        async_idle_ms = idle_ms }
+  catch
+    if os.getenv("CUI_REQUIRE_APP") == "1" then
+      raise "app.create failed in a required cell: " .. describe(error)
+    end
+    test.skip("no window backend available: " .. describe(error))
+  end
+  raise "unreachable"
+end
+
+local function label_body(ui: cui.Context)
+  controls.label(ui, "window test")
+end
+
+local function now_ms(): integer
+  return timer.monotonic_ns() // 1000000
+end
+
+-- Run frames until `body` has seen `ms` milliseconds, then quit; returns the frame count.
+local function run_for(window: app.App, ms: integer, body: function(cui.Context)): integer
+  const start = now_ms()
+  local frames = 0
+  while window:frame() do
+    frames = frames + 1
+    body(window:ui())
+    if now_ms() - start >= ms then window:quit() end
+  end
+  return frames
+end
+
+-- Settle a fresh window: a few frames, the last one left open.
+local function settle(window: app.App, n: integer, body: function(cui.Context))
+  for _ = 1, n do
+    test.assert(window:frame(), "window frame")
+    body(window:ui())
+  end
+end
+
+local function count_content(shot: app.Screenshot): integer
+  return off.count_foreground(shot.rgba, off.pixel(shot.rgba, shot.width, 1, 1), 4)
+end
+
+-- P1D-3 (1): the borrowed Context keeps its App alive; the App is finalized once both are unreachable.
+local function borrowed_ui(probe: {value: value}): cui.Context
+  const window = create_app("gc")
+  probe["app"] = window
+  return window:ui()
+end
+
+local function context_keeps_app(probe: {value: value}): boolean
+  const ui = borrowed_ui(probe)
+  gc.collect()
+  gc.collect()
+  const alive = probe["app"] ~= nil
+  ui:request_redraw()
+  return alive
+end
+
+function test_borrowed_context_keeps_app_alive(_: test.Context)
+  const probe: {value: value} = {}
+  gc.weak(probe)
+  test.assert(context_keeps_app(probe), "App stays alive while its borrowed Context is reachable")
+  gc.collect()
+  gc.collect()
+  test.assert(probe["app"] == nil, "App is finalized once nothing references it")
+end
+
+-- P1D-3 (2) and (4).
+function test_close_guards(_: test.Context)
+  const window = create_app("close")
+  settle(window, 2, label_body)
+  const ui = window:ui()
+  off.expect_error("context.borrowed", function () ui:begin_frame() end)
+  off.expect_error("context.borrowed", function () ui:end_frame() end)
+  off.expect_error("context.borrowed", function () ui:set_viewport(10, 10) end)
+  off.expect_error("context.borrowed", function () ui:render_rgba() end)
+  off.expect_error("context.borrowed", function () ui:close() end)
+  window:close()
+  window:close()
+  test.assert(window:is_closed(), "closed")
+  off.expect_error("app.closed", function () window:frame() end)
+  off.expect_error("app.closed", function () window:request_redraw() end)
+  off.expect_error("app.closed", function () window:screenshot() end)
+  off.expect_error("app.closed", function () window:size() end)
+  off.expect_error("context.closed", function () controls.label(ui, "after close") end)
+  off.expect_error("context.closed", function () ui:request_redraw() end)
+end
+
+-- P1D-3 (3): a closed App never reaches cui_app_* with NULL (which would address the current app).
+function test_closed_app_does_not_touch_another(_: test.Context)
+  const a = create_app("a")
+  const b = create_app("b")
+  defer b:close()
+  settle(a, 1, label_body)
+  settle(b, 1, label_body)
+  a:close()
+  off.expect_error("app.closed", function () a:request_redraw() end)
+  off.expect_error("app.closed", function () a:set_title("hijack") end)
+  off.expect_error("app.closed", function () a:quit() end)
+  settle(b, 3, label_body)
+  test.assert(not b:is_closed(), "the other App keeps running")
+end
+
+-- P1D-5: screenshot dimensions follow the current viewport and scale.
+function test_screenshot_matches_viewport(_: test.Context)
+  const window = create_app("shot", 360, 240)
+  defer window:close()
+  settle(window, 5, label_body)
+  const size = window:size()
+  const scale = window:ui():dpi_scale()
+  const shot? = window:screenshot()
+  test.assert(shot ~= nil, "screenshot of a settled frame")
+  if shot ~= nil then
+    test.assert(#shot.rgba == shot.width * shot.height * 4, "screenshot bytes")
+    test.assert(shot.width == (size.x * scale + 0.5) // 1 and shot.height == (size.y * scale + 0.5) // 1,
+      "screenshot size " .. shot.width .. "x" .. shot.height .. " matches the viewport")
+    test.assert(count_content(shot) > 100, "screenshot shows content")
+    test.assert(shot:checksum() == shot:checksum(), "checksum is stable")
+  end
+  -- After a successful screenshot the frame has ended: widgets refuse until the next frame.
+  off.expect_error("frame.closed", function () controls.label(window:ui(), "after the screenshot") end)
+  test.assert(window:frame(), "the next frame opens normally")
+end
+
+-- P1D-4: App entry points invoked inside a paint closure raise and do not corrupt the frame.
+function test_app_reentry_inside_paint(_: test.Context)
+  const window = create_app("reentry")
+  defer window:close()
+  settle(window, 2, label_body)
+  const results: {string} = {}
+  const attempt = function (action: function ())
+    local got = "no error"
+    do action() catch got = error is cui.Error and (error as cui.Error).operation or describe(error) end
+    results[#results + 1] = got
+  end
+  const painted_body = function (ui: cui.Context)
+    draw.canvas(ui, "c", cui.px(120.0), cui.px(80.0), function (d: draw.DrawList, w: float, h: float)
+      d:rect(0.0, 0.0, w, h, cui.COLOR_DANGER)
+    end)
+  end
+  test.assert(window:frame(), "frame for the reentry attempts")
+  draw.canvas(window:ui(), "c", cui.px(120.0), cui.px(80.0), function (d: draw.DrawList, w: float, h: float)
+    attempt(function () window:close() end)
+    attempt(function () window:frame() end)
+    attempt(function () window:screenshot() end)
+    attempt(function () window:set_title("x") end)
+    attempt(function () window:quit() end)
+    d:rect(0.0, 0.0, w, h, cui.COLOR_DANGER)
+  end)
+  test.assert(#results == 5, "five attempts")
+  for i = 1, #results do
+    test.assert(results[i] == "draw.reentry", "attempt " .. i .. " raised draw.reentry, got " .. results[i])
+  end
+  test.assert(not window:is_closed(), "the App survived the attempts")
+  settle(window, 3, painted_body)
+  const shot? = window:screenshot()
+  test.assert(shot ~= nil and count_content(shot) > 100, "the following frames render normally")
+end
+
+-- P1D-8: idle frames are bounded by async_idle_ms (no indefinite platform wait inside a Task).
+function test_idle_cap_bounds_frames(_: test.Context)
+  const window = create_app("idle", 320, 240, 100)
+  defer window:close()
+  theme.set_reduced_motion(window:ui(), true)
+  settle(window, 5, label_body)
+  const frames = run_for(window, 1000, label_body)
+  test.assert(frames >= 6 and frames <= 20, "idle frames in 1 s with a 100 ms cap, got " .. frames)
+end
+
+-- P1D-8: a ready-only producer progresses right after a successful screenshot on a settled scene.
+function test_ready_only_producer_after_screenshot(_: test.Context)
+  const window = create_app("producer")
+  defer window:close()
+  theme.set_reduced_motion(window:ui(), true)
+  settle(window, 5, label_body)
+  const shot? = window:screenshot()                -- ends the frame: App is IDLE now
+  test.assert(shot ~= nil, "settled screenshot")
+
+  local resumed = 0
+  local waiting: async.ResumeToken? = nil
+  local stop = false
+  const resumer = async.run(function (): integer
+    while not stop do
+      const token = async.ResumeToken("producer")
+      waiting = token
+      async.suspend(token)
+      resumed = resumed + 1
+    end
+    return 0
+  end)
+  local yields = 0
+  const yielder = async.run(function (): integer
+    while not stop do
+      yields = yields + 1
+      async.yield()
+    end
+    return 0
+  end)
+  const frames = run_for(window, 1000, function (ui: cui.Context)
+    label_body(ui)
+    const token? = waiting
+    if token ~= nil then
+      waiting = nil
+      resumer:resume(token)
+    end
+  end)
+  stop = true
+  const token? = waiting
+  if token ~= nil then
+    waiting = nil
+    resumer:resume(token)
+  end
+  async.join(resumer)
+  async.join(yielder)
+  test.assert(frames >= 8, "frames kept coming, got " .. frames)
+  test.assert(resumed >= 8, "the resume-driven producer progressed, got " .. resumed)
+  test.assert(yields >= 8, "the yield-driven producer progressed, got " .. yields)
+end
+
+-- A timer Task wakes the loop within its deadline (plus the cap).
+function test_timer_producer_wakes_loop(_: test.Context)
+  const window = create_app("timer")
+  defer window:close()
+  theme.set_reduced_motion(window:ui(), true)
+  settle(window, 5, label_body)
+  local fired_at = 0
+  local seen_at = 0
+  const start = now_ms()
+  const sleeper = async.run(function (): integer
+    timer.sleep(150)
+    fired_at = now_ms()
+    window:request_redraw()
+    return 0
+  end)
+  while window:frame() do
+    label_body(window:ui())
+    if fired_at > 0 and seen_at == 0 then seen_at = now_ms() end
+    if seen_at > 0 or now_ms() - start > 2000 then window:quit() end
+  end
+  async.join(sleeper)
+  test.assert(seen_at > 0, "the loop observed the timer Task")
+  const latency = seen_at - start
+  test.assert(latency >= 140 and latency <= 400, "observed after " .. latency .. " ms (deadline 150 ms)")
+end
+
+-- Layout inside a real window, for the visual proof.
+function test_window_layout_renders(_: test.Context)
+  const window = create_app("layout", 400, 300)
+  defer window:close()
+  settle(window, 4, function (ui: cui.Context)
+    layout.column { ui = ui, pad = 16.0, gap = 8.0, width = cui.FILL, body = function ()
+      controls.heading(ui, "Window", 2)
+      controls.button { ui = ui, label = "Primary", variant = cui.BUTTON_PRIMARY }
+    end }
+  end)
+  test.assert(window:backend() ~= "", "backend name: " .. window:backend())
+  const shot? = window:screenshot()
+  test.assert(shot ~= nil and count_content(shot) > 200, "window content captured")
+end

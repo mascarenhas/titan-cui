@@ -1,0 +1,130 @@
+--- Offscreen software-renderer pixels: determinism, token probes, structure, opt-in goldens.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local files = import "cui.files"
+local fs = import "fs"
+local icons = import "cui.icons"
+local layout = import "cui.layout"
+local math = import "math"
+local os = import "os"
+local strings = import "string"
+local test = import "test"
+local theme = import "cui.theme"
+local off = import "support.offscreen"
+
+--- Swatch rectangles recorded while building the scene.
+local record Swatches
+  accent: cui.Rect
+  danger: cui.Rect
+end
+
+-- A scene like hello-cui plus a 60x60 swatch of each probed token.
+local function scene(s: Swatches): function(cui.Context)
+  return function (u: cui.Context)
+    layout.column { ui = u, pad = 32.0, gap = 16.0, width = cui.FILL, body = function ()
+      controls.heading(u, "Hello, CUI", 2)
+      controls.secondary(u, "A native window, a few components and no dependencies.")
+      controls.switch(u, "Notifications", true)
+      layout.row { ui = u, gap = 8.0, body = function ()
+        controls.button { ui = u, label = "Click me", variant = cui.BUTTON_PRIMARY, icon = icons.PLUS }
+        controls.text(u, "Clicked 3 times")
+      end }
+      layout.row { ui = u, gap = 20.0, body = function ()
+        s.accent = u:rect_of(layout.box { ui = u, id = "accent", width = cui.px(60.0), height = cui.px(60.0),
+                                          bg = cui.COLOR_ACCENT, body = function () end })
+        s.danger = u:rect_of(layout.box { ui = u, id = "danger", width = cui.px(60.0), height = cui.px(60.0),
+                                          bg = cui.COLOR_DANGER, body = function () end })
+      end }
+    end }
+  end
+end
+
+local function empty_swatches(): Swatches
+  const zero = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  return Swatches(zero, zero)
+end
+
+local function render(mode: cui.ThemeMode, s: Swatches): (string, cui.Context)
+  const ui = off.context()
+  if mode ~= cui.THEME_LIGHT then
+    theme.set_reduced_motion(ui, true)
+    theme.set_mode(ui, mode)
+  end
+  off.frames(ui, 4, scene(s))
+  return ui:render_rgba(), ui
+end
+
+local function center(r: cui.Rect): (integer, integer)
+  const x? = math.tointeger(math.floor(r.x + r.w / 2.0))
+  const y? = math.tointeger(math.floor(r.y + r.h / 2.0))
+  return x or 0, y or 0
+end
+
+function test_render_is_deterministic(_: test.Context)
+  const a, ua = render(cui.THEME_LIGHT, empty_swatches())
+  ua:close()
+  const b, ub = render(cui.THEME_LIGHT, empty_swatches())
+  ub:close()
+  test.assert(#a == 480 * 360 * 4, "frame size")
+  test.assert(a == b, "two fresh contexts render identical bytes")
+end
+
+local function probe(mode: cui.ThemeMode): (cui.Color, cui.Color)
+  const s = empty_swatches()
+  const rgba, ui = render(mode, s)
+  defer ui:close()
+  const ax, ay = center(s.accent)
+  const dx, dy = center(s.danger)
+  const bg = theme.resolve(ui, cui.COLOR_BACKGROUND)
+  test.assert(off.near(off.pixel(rgba, 480, 2, 2), bg, 2), "background pixel is COLOR_BACKGROUND")
+  test.assert(off.near(off.pixel(rgba, 480, ax, ay), theme.resolve(ui, cui.COLOR_ACCENT), 2),
+    "accent swatch is COLOR_ACCENT")
+  test.assert(off.near(off.pixel(rgba, 480, dx, dy), theme.resolve(ui, cui.COLOR_DANGER), 2),
+    "danger swatch is COLOR_DANGER")
+  return bg, off.pixel(rgba, 480, ax, ay)
+end
+
+function test_semantic_token_probes(_: test.Context)
+  const light_bg, light_accent = probe(cui.THEME_LIGHT)
+  const dark_bg, dark_accent = probe(cui.THEME_DARK)
+  test.assert(light_bg ~= dark_bg, "dark mode changes the background")
+  test.assert(light_accent ~= dark_accent, "the accent token follows the mode")
+end
+
+-- Structural band: robust across compilers and build profiles.
+local const FOREGROUND_BASELINE: integer = 0   -- recorded on linux x86_64; 0 = report only
+
+function test_structural_band(context: test.Context)
+  const rgba, ui = render(cui.THEME_LIGHT, empty_swatches())
+  defer ui:close()
+  const count = off.count_foreground(rgba, theme.resolve(ui, cui.COLOR_BACKGROUND), 2)
+  context:log("non-background pixels: " .. count)
+  test.assert(count > 2000 and count < 480 * 360 // 2, "a plausible amount of content, got " .. count)
+  if FOREGROUND_BASELINE > 0 then
+    const low = FOREGROUND_BASELINE * 95 // 100
+    const high = FOREGROUND_BASELINE * 105 // 100
+    test.assert(count >= low and count <= high, "within 5% of the baseline " .. FOREGROUND_BASELINE)
+  end
+end
+
+-- Opt-in exact golden (CUI_GOLDEN=<file>, CUI_GOLDEN_UPDATE=1 rewrites) and evidence PNG (CUI_SHOTS=<dir>).
+function test_golden_and_evidence(context: test.Context)
+  const rgba, ui = render(cui.THEME_LIGHT, empty_swatches())
+  defer ui:close()
+  const hash = strings.format("%016x", off.fnv1a(rgba))
+  context:log("fnv1a64: " .. hash)
+  const shots? = os.getenv("CUI_SHOTS")
+  if shots ~= nil then
+    const path = shots .. "/offscreen-hello.png"
+    test.assert(files.save_png(path, rgba, 480, 360), "evidence PNG written to " .. path)
+  end
+  const golden? = os.getenv("CUI_GOLDEN")
+  if golden == nil then return end
+  if os.getenv("CUI_GOLDEN_UPDATE") == "1" then
+    fs.write_file(golden, hash .. "\n")
+    return
+  end
+  const want = fs.read_file(golden)
+  test.assert(want == hash .. "\n", "golden " .. golden .. " expects " .. want .. " got " .. hash)
+end

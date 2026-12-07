@@ -1,0 +1,113 @@
+--- cui.overlay: dialogs (cell and value forms), footers, sheets, popovers, menus, toasts.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local layout = import "cui.layout"
+local overlay = import "cui.overlay"
+local test = import "test"
+local off = import "support.offscreen"
+
+function test_dialog_cell_form_closes_on_escape(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const open = cui.Bool(true)
+  local shown_frames = 0
+  local footer_built = false
+  const body = function (u: cui.Context)
+    if overlay.begin_dialog { ui = u, title = "Confirm", open_cell = open, width = 320.0 } then
+      defer overlay.end_dialog(u)
+      shown_frames = shown_frames + 1
+      controls.secondary(u, "Are you sure?")
+      overlay.dialog_footer(u, function ()
+        footer_built = true
+        controls.button(u, "OK")
+      end)
+    end
+  end
+  off.frames(ui, 3, body)
+  test.assert(shown_frames == 3 and footer_built, "open dialog builds its body and footer")
+  off.key(ui, cui.KEY_ESCAPE, body)
+  off.frames(ui, 30, body)               -- let the closing animation finish
+  test.assert(not open:get(), "Escape closes the dialog through the cell")
+  const before = shown_frames
+  off.frames(ui, 2, body)
+  test.assert(shown_frames == before, "closed dialog no longer builds its body")
+end
+
+function test_dialog_value_form_and_closure(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local open = true
+  local built = 0
+  off.frames(ui, 2, function (u: cui.Context)
+    const _, still = overlay.dialog { ui = u, title = "Value", open = open, body = function () built = built + 1 end }
+    open = still
+  end)
+  test.assert(open and built == 2, "value-form dialog stays open and runs its body")
+  local closed_built = 0
+  off.frames(ui, 2, function (u: cui.Context)
+    overlay.dialog { ui = u, title = "Closed", open = false, body = function () closed_built = closed_built + 1 end }
+  end)
+  test.assert(closed_built == 0, "a closed SCOPE_IF closure never runs its body")
+  off.expect_error("overlay.dialog", function ()      -- validation names the CUI call shared by both forms
+    ui:frame(function (u: cui.Context)
+      overlay.begin_dialog { ui = u, title = "Both", open = true, open_cell = cui.Bool(true) }
+    end)
+  end)
+end
+
+function test_sheet_popover_toast(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local handle = 0
+  local popover_open = false
+  local popover_built = false
+  off.frames(ui, 3, function (u: cui.Context)
+    overlay.sheet { ui = u, title = "Sheet", open = true, side = cui.SIDE_RIGHT, body = function ()
+      controls.label(u, "in the sheet")
+    end }
+    controls.button(u, "Anchor")
+    if u:frame_count() == 1 then overlay.popover_open(u, "pop") end
+    if overlay.popover { ui = u, id = "pop", width = 200.0, body = function () popover_built = true end } then
+      popover_open = overlay.popover_is_open(u, "pop")
+    end
+    if handle == 0 then handle = overlay.toast { ui = u, title = "Saved", tone = cui.TONE_SUCCESS } end
+    controls.button(u, "Hover me")
+    overlay.tooltip(u, "A tooltip " .. u:frame_count())
+  end)
+  test.assert(handle ~= 0, "toast returns a handle")
+  test.assert(popover_built and popover_open, "opened popover builds its body")
+  ui:frame(function (u: cui.Context)
+    overlay.popover_close(u, "pop")
+    test.assert(not overlay.toast_action_clicked(u, handle), "no action clicked")
+    overlay.toast_dismiss(u, handle)
+  end)
+end
+
+function test_menu_item_keyboard_pick(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local trigger = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  local open_frames = 0
+  local chosen = 0
+  const body = function (u: cui.Context)
+    layout.column { ui = u, pad = 20.0, body = function ()
+      if overlay.begin_menu { ui = u, label = "File" } then
+        defer overlay.end_menu(u)
+        open_frames = open_frames + 1
+        if overlay.menu_item { ui = u, label = "Open", shortcut = "Ctrl O" } then chosen = chosen + 1 end
+        overlay.menu_separator(u)
+        overlay.menu_label(u, "Recent")
+      else
+        trigger = u:last_rect()
+      end
+    end }
+  end
+  off.frames(ui, 3, body)
+  off.click_rect(ui, trigger, body)          -- opens the menu
+  off.frames(ui, 15, body)
+  test.assert(open_frames > 0, "menu opened")
+  off.key(ui, cui.KEY_DOWN, body)            -- highlight the first item
+  off.key(ui, cui.KEY_ENTER, body)           -- choose it
+  test.assert(chosen == 1, "choosing the item reports it once, got " .. chosen)
+end

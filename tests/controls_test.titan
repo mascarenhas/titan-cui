@@ -1,0 +1,169 @@
+--- cui.controls: clicks, value/cell forms, 1-based indexes, and input validation (P1D-6/P1D-7).
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local icons = import "cui.icons"
+local layout = import "cui.layout"
+local test = import "test"
+local off = import "support.offscreen"
+
+function test_button_clicks_once(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local clicks = 0
+  local disabled_clicks = 0
+  local go = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  local off_rect = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  const body = function (u: cui.Context)
+    layout.column { ui = u, pad = 20.0, gap = 8.0, body = function ()
+      if controls.button(u, "Go") then clicks = clicks + 1 end
+      go = u:last_rect()
+      if controls.button { ui = u, label = "Off", disabled = true } then disabled_clicks = disabled_clicks + 1 end
+      off_rect = u:last_rect()
+    end }
+  end
+  off.frames(ui, 3, body)
+  off.click_rect(ui, go, body)
+  off.click_rect(ui, off_rect, body)
+  off.frames(ui, 2, body)
+  test.assert(clicks == 1, "enabled button reports exactly one click, got " .. clicks)
+  test.assert(disabled_clicks == 0, "disabled button never reports a click")
+end
+
+function test_checkbox_and_switch_forms(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local checked = false
+  const cell = cui.Bool(false)
+  local cell_returned = false
+  local check_rect = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  local switch_rect = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  const body = function (u: cui.Context)
+    layout.column { ui = u, pad = 20.0, gap = 12.0, body = function ()
+      const changed, value = controls.checkbox(u, "Value form", checked)
+      if changed then checked = value end
+      check_rect = u:last_rect()
+      const _, now = controls.switch { ui = u, label = "Cell form", value_cell = cell }
+      cell_returned = now
+      switch_rect = u:last_rect()
+    end }
+  end
+  off.frames(ui, 3, body)
+  off.click_rect(ui, check_rect, body)
+  off.click_rect(ui, switch_rect, body)
+  test.assert(checked, "value form toggled by a click")
+  test.assert(cell:get() and cell_returned, "cell form toggled and returned the cell value")
+  off.expect_error("controls.checkbox", function ()
+    ui:frame(function (u: cui.Context)
+      controls.checkbox { ui = u, label = "both", value = true, value_cell = cell }
+    end)
+  end)
+end
+
+function test_segmented_index_is_one_based(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local index = 1
+  local rect = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  const items: {string} = { "Alpha", "Bravo", "Delta" }
+  const body = function (u: cui.Context)
+    layout.column { ui = u, pad = 20.0, width = cui.FILL, body = function ()
+      const changed, i = controls.segmented { ui = u, id = "seg", items = items, index = index, full_width = true }
+      if changed then index = i end
+      rect = u:last_rect()
+    end }
+  end
+  off.frames(ui, 3, body)
+  off.click(ui, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, body)
+  test.assert(index == 2, "clicking the middle segment selects index 2, got " .. index)
+end
+
+function test_slider_value_and_cell(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local value = 25.0
+  const cell = cui.Float(75.0)
+  local returned = 0.0
+  off.frames(ui, 2, function (u: cui.Context)
+    const _, v = controls.slider { ui = u, label = "Volume", min = 0.0, max = 100.0, value = value,
+                                   show_value = true, format = "%.1f kg" }
+    value = v
+    const _, c = controls.slider { ui = u, label = "Cell", min = 0.0, max = 100.0, value_cell = cell }
+    returned = c
+  end)
+  test.assert(value == 25.0, "untouched value form keeps its value")
+  test.assert(returned == 75.0, "cell form returns the cell value")
+end
+
+-- P1D-6: printf-style options must be a single-double format.
+function test_slider_rejects_unsafe_formats(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const bad: {string} = { "%s", "%d", "%n", "%f %f", "%*f", "%.1f%", "%lld", string_of_length(65) }
+  for i = 1, #bad do
+    const fmt = bad[i]
+    off.expect_error("controls.slider", function ()
+      ui:frame(function (u: cui.Context)
+        controls.slider { ui = u, label = "x", min = 0.0, max = 1.0, value = 0.5, show_value = true, format = fmt }
+      end)
+    end)
+  end
+  -- Accepted shapes.
+  const good: {string} = { "%.0f", "%5.2f%%", "%+e", "%G units", "%lf" }
+  for i = 1, #good do
+    const fmt = good[i]
+    ui:frame(function (u: cui.Context)
+      controls.slider { ui = u, label = "x", min = 0.0, max = 1.0, value = 0.5, show_value = true, format = fmt }
+    end)
+  end
+end
+
+local function string_of_length(n: integer): string
+  local s = "%f"
+  while #s < n do s = s .. "x" end
+  return s
+end
+
+-- P1D-6: optional icon arrays must match the item count; "" means no icon.
+function test_segmented_icons_validation(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const items: {string} = { "One", "Two", "Three" }
+  off.expect_error("controls.segmented", function ()
+    ui:frame(function (u: cui.Context)
+      controls.segmented { ui = u, id = "short", items = items, index = 1, icons = { icons.CHECK } }
+    end)
+  end)
+  off.expect_error("controls.segmented", function ()
+    ui:frame(function (u: cui.Context)
+      controls.segmented { ui = u, id = "long", items = items, index = 1, icons = { "", "", "", "" } }
+    end)
+  end)
+  ui:frame(function (u: cui.Context)
+    controls.segmented { ui = u, id = "ok", items = items, index = 1, icons = { "", icons.CHECK, "" } }
+  end)
+end
+
+-- P1D-7: icon_button's mandatory icon does not collide with the button options.
+function test_icon_button_and_feedback(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  off.frames(ui, 2, function (u: cui.Context)
+    controls.icon_button(u, icons.X)
+    controls.icon_button { ui = u, icon = icons.TRASH_2, variant = cui.BUTTON_GHOST, tooltip = "Delete" }
+    controls.heading(u, "Heading", 3)
+    controls.text { ui = u, text = "Body", color = cui.COLOR_TEXT_SECONDARY, nowrap = true }
+    controls.label(u, "Label")
+    controls.secondary(u, "Secondary")
+    controls.muted(u, "Muted")
+    controls.code(u, "x = 1")
+    controls.kbd(u, "Ctrl K")
+    controls.link(u, "A link")
+    controls.icon(u, icons.CHECK, 16.0, cui.COLOR_SUCCESS)
+    controls.progress { ui = u, value = 0.5, label = "Upload", show_value = true }
+    controls.spinner { ui = u, size = 20.0, style = cui.SPINNER_COMET }
+    controls.badge { ui = u, text = "New", tone = cui.TONE_SUCCESS, dot = true }
+    controls.alert { ui = u, title = "Heads up", description = "Something happened", tone = cui.TONE_INFO }
+  end)
+  test.assert(#ui:render_rgba() == 480 * 360 * 4, "frame with every bootstrap control rendered")
+end

@@ -1,0 +1,119 @@
+--- cui.inputs: TextBuffer editing, submit flags, frame-arena placeholders, select (P1D-6).
+
+local cui = import "cui"
+local gc = import "gc"
+local icons = import "cui.icons"
+local inputs = import "cui.inputs"
+local layout = import "cui.layout"
+local test = import "test"
+local off = import "support.offscreen"
+
+function test_input_typing_and_submit(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const buffer = cui.TextBuffer()
+  local seen = 0
+  local rect = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  local n = 0
+  const body = function (u: cui.Context)
+    n = n + 1
+    layout.column { ui = u, pad = 20.0, width = cui.FILL, body = function ()
+      -- The placeholder is a temporary string: CUI keeps the pointer until paint (cui_textedit.c:997).
+      seen = seen | inputs.input { ui = u, id = "name", buffer = buffer, placeholder = "Type " .. n,
+                                   width = cui.FILL }
+      rect = u:last_rect()
+      gc.collect()
+    end }
+  end
+  off.frames(ui, 3, body)
+  off.click_rect(ui, rect, body)
+  ui:input_text("hello")
+  ui:frame(body)
+  test.assert((seen & cui.CHANGED) ~= 0, "typing reports CHANGED")
+  test.assert(buffer:text() == "hello", "buffer holds the typed text, got '" .. buffer:text() .. "'")
+  seen = 0
+  off.key(ui, cui.KEY_ENTER, body)
+  test.assert((seen & cui.SUBMITTED) ~= 0, "Enter reports SUBMITTED")
+  test.assert(#ui:render_rgba() == 480 * 360 * 4, "placeholder painted after collection")
+end
+
+function test_textarea_search_number(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const notes = cui.TextBuffer("line one\nline two")
+  const query = cui.TextBuffer()
+  local amount = 2.5
+  const cell = cui.Double(7.0)
+  local from_cell = 0.0
+  off.frames(ui, 2, function (u: cui.Context)
+    inputs.textarea { ui = u, id = "notes", buffer = notes, height = 80.0 }
+    inputs.search { ui = u, id = "q", buffer = query, placeholder = "Search" }
+    const _, v = inputs.number { ui = u, id = "amount", min = 0.0, max = 10.0, value = amount, step = 0.5, decimals = 1 }
+    amount = v
+    const _, c = inputs.number { ui = u, id = "cell", min = 0.0, max = 10.0, value_cell = cell }
+    from_cell = c
+  end)
+  test.assert(amount == 2.5, "untouched number keeps its value")
+  test.assert(from_cell == 7.0, "number cell form returns the cell value")
+  test.assert(notes:text() == "line one\nline two", "textarea keeps its text")
+end
+
+function test_select_keyboard_pick_is_one_based(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local index = 1
+  local rect = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  const items: {string} = { "Apple", "Banana", "Cherry" }
+  const body = function (u: cui.Context)
+    layout.column { ui = u, pad = 20.0, width = cui.FILL, body = function ()
+      const changed, i = inputs.select { ui = u, id = "fruit", items = items, index = index, width = cui.px(200.0) }
+      if changed then index = i end
+      rect = u:last_rect()
+    end }
+  end
+  off.frames(ui, 3, body)
+  off.click_rect(ui, rect, body)                  -- opens the list
+  off.key(ui, cui.KEY_DOWN, body)
+  off.key(ui, cui.KEY_ENTER, body)
+  test.assert(index == 2, "keyboard pick moves to the second item (1-based), got " .. index)
+end
+
+-- P1D-6: required label arrays keep "" as a real (non-NULL) string; the searchable list
+-- filters every label with cui__contains_ci (cui_overlay.c:435-442).
+function test_searchable_select_with_empty_label(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local index = 0
+  local rect = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  const items: {string} = { "Apple", "", "Cherry" }
+  const body = function (u: cui.Context)
+    layout.column { ui = u, pad = 20.0, width = cui.FILL, body = function ()
+      const changed, i = inputs.select { ui = u, id = "s", items = items, index = index, searchable = true,
+                                         placeholder = "Pick", width = cui.px(200.0) }
+      if changed then index = i end
+      rect = u:last_rect()
+    end }
+  end
+  off.frames(ui, 3, body)
+  off.click_rect(ui, rect, body)
+  ui:input_text("ch")
+  off.frames(ui, 2, body)
+  off.key(ui, cui.KEY_DOWN, body)                 -- highlight the first filtered match
+  off.key(ui, cui.KEY_ENTER, body)
+  test.assert(index == 3, "filtering past an empty label picks Cherry (index 3), got " .. index)
+end
+
+-- P1D-6: optional icons are a separate array: "" entries become NULL, lengths must match.
+function test_select_icons(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const items: {string} = { "One", "Two", "Three" }
+  ui:frame(function (u: cui.Context)
+    inputs.select { ui = u, id = "icons", items = items, index = 1, icons = { "", icons.CHECK, "" } }
+  end)
+  off.expect_error("inputs.select", function ()
+    ui:frame(function (u: cui.Context)
+      inputs.select { ui = u, id = "bad", items = items, index = 1, icons = { icons.CHECK, icons.X } }
+    end)
+  end)
+end

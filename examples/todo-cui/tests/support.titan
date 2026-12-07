@@ -1,0 +1,33 @@
+--- Shared fixtures for the todo-cui tests.
+-- @module tests.support
+
+local fs = import "fs"
+local test = import "test"
+local timer = import "timer"
+local writer = import "writer"
+
+local function remove_quietly(path: string)
+  do fs.unlink(path) catch end
+end
+
+--- A fresh temporary database path (OS temp dir), removed after the test.
+-- @param context Test context owning the cleanup.
+-- @return File path (an empty file SQLite opens as a new database).
+function temp_db(context: test.Context): string
+  const path = fs.tmpname()
+  context:cleanup(function ()
+    remove_quietly(path)
+    remove_quietly(path .. "-journal")
+  end)
+  return path
+end
+
+--- Wait (bounded) until the writer has no pending intents.
+-- @param w Writer.
+function drain(w: writer.Writer)
+  for _ = 1, 5000 do
+    if w:pending() == 0 then return end
+    timer.sleep(1)
+  end
+  raise "writer did not drain"
+end

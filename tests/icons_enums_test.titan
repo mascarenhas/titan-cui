@@ -1,0 +1,25 @@
+--- Generated icon strings and enum constants agree with the vendored C headers.
+
+local cui = import "cui.titan"
+local icons = import "cui.icons"
+local test = import "test"
+
+function test_icons_match_header_bytes(_: test.Context)
+  test.assert(icons.CHECK == "\xee\x81\xac", "CHECK")
+  test.assert(icons.X == "\xee\x86\xb2", "X")
+  test.assert(icons.PLUS == "\xee\x84\xbd", "PLUS")
+  test.assert(icons.TRASH_2 == "\xee\x86\x8e", "TRASH_2")
+  test.assert(icons.AUDIO_LINES == "\xee\x95\x9a", "AUDIO_LINES")
+  test.assert(icons.PLUS .. " New" == "\xee\x84\xbd New", "icons concatenate as strings")
+end
+
+function test_enums_match_c(_: test.Context)
+  test.assert(cui.BUTTON_PRIMARY == ffi.CUI_BUTTON_PRIMARY, "BUTTON_PRIMARY")
+  test.assert(cui.TONE_SUCCESS == ffi.CUI_TONE_SUCCESS, "TONE_SUCCESS")
+  test.assert(cui.KEY_K == ffi.CUI_KEY_K, "KEY_K")
+  test.assert(cui.MOD_PRIMARY == ffi.CUI_MOD_PRIMARY, "MOD_PRIMARY")
+  test.assert(cui.CHANGED == 1 and cui.SUBMITTED == 2, "input flags")
+  test.assert(cui.THEME_DARK == 1, "THEME_DARK")
+  test.assert(cui.FONT_MONO == ffi.CUI_FONT_MONO, "FONT_MONO")
+  test.assert(cui.COLOR_SCRIM == ((cui.TOKEN_SCRIM << 24) | 0xC51D00), "COLOR_SCRIM")
+end

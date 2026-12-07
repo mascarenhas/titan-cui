@@ -1,0 +1,139 @@
+--- Helpers shared by the titan-cui provider tests (offscreen contexts, input, pixels).
+-- @module support.offscreen
+
+local cui = import "cui"
+local strings = import "string"
+local test = import "test"
+
+--- Deterministic offscreen context: light theme, neutral accent, scale 1.
+-- @param width Viewport width (default 480).
+-- @param height Viewport height (default 360).
+-- @return The context (close it with `defer ui:close()`).
+function context(width: integer?, height: integer?): cui.Context
+  return cui.Context.offscreen(width or 480, height or 360, 1.0, cui.THEME_LIGHT, cui.ACCENT_NEUTRAL)
+end
+
+--- Run `n` frames of `body`.
+-- @param ui Offscreen context.
+-- @param n Frame count.
+-- @param body Frame builder.
+function frames(ui: cui.Context, n: integer, body: function(cui.Context))
+  for _ = 1, n do ui:frame(body) end
+end
+
+--- Click at a point: move, press, release, one frame each, then one settle frame.
+-- @param ui Offscreen context.
+-- @param x Window x in points.
+-- @param y Window y in points.
+-- @param body Frame builder.
+function click(ui: cui.Context, x: float, y: float, body: function(cui.Context))
+  ui:input_mouse_move(x, y)
+  ui:frame(body)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  ui:frame(body)
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  ui:frame(body)
+  ui:frame(body)
+end
+
+--- Click the center of a rectangle.
+-- @param ui Offscreen context.
+-- @param r Rectangle in window points.
+-- @param body Frame builder.
+function click_rect(ui: cui.Context, r: cui.Rect, body: function(cui.Context))
+  click(ui, r.x + r.w / 2.0, r.y + r.h / 2.0, body)
+end
+
+--- Press and release a key, one frame each.
+-- @param ui Offscreen context.
+-- @param key `cui.KEY_*`.
+-- @param body Frame builder.
+function key(ui: cui.Context, k: cui.Key, body: function(cui.Context))
+  ui:input_key(k, true, 0)
+  ui:frame(body)
+  ui:input_key(k, false, 0)
+  ui:frame(body)
+end
+
+--- Channels of a packed color.
+-- @param c Color (0xRRGGBBAA).
+-- @return r, g, b, a.
+function channels(c: cui.Color): (integer, integer, integer, integer)
+  return (c >> 24) & 0xff, (c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff
+end
+
+--- Pixel at (x, y) of an RGBA buffer.
+-- @param rgba Pixel bytes.
+-- @param width Row width in pixels.
+-- @param x Column.
+-- @param y Row.
+-- @return Packed color 0xRRGGBBAA.
+function pixel(rgba: string, width: integer, x: integer, y: integer): cui.Color
+  const i = (y * width + x) * 4 + 1
+  const r, g, b, a = strings.byte(rgba, i, i + 3)
+  return (r << 24) | (g << 16) | (b << 8) | a
+end
+
+--- Whether two colors match within a per-channel tolerance (alpha included).
+-- @param a First color.
+-- @param b Second color.
+-- @param tolerance Allowed difference per channel.
+-- @return True when every channel is within tolerance.
+function near(a: cui.Color, b: cui.Color, tolerance: integer): boolean
+  const ar, ag, ab, aa = channels(a)
+  const br, bg, bb, ba = channels(b)
+  return math_abs(ar - br) <= tolerance and math_abs(ag - bg) <= tolerance
+    and math_abs(ab - bb) <= tolerance and math_abs(aa - ba) <= tolerance
+end
+
+--- Absolute value of an integer.
+-- @param n Integer.
+-- @return |n|.
+function math_abs(n: integer): integer
+  if n < 0 then return -n end
+  return n
+end
+
+--- Number of pixels that differ from `background` by more than `tolerance`.
+-- @param rgba Pixel bytes.
+-- @param background Packed background color.
+-- @param tolerance Per-channel tolerance.
+-- @return Count of differing pixels.
+function count_foreground(rgba: string, background: cui.Color, tolerance: integer): integer
+  local count = 0
+  const n = #rgba // 4
+  for p = 0, n - 1 do
+    const i = p * 4 + 1
+    const r, g, b, a = strings.byte(rgba, i, i + 3)
+    if not near((r << 24) | (g << 16) | (b << 8) | a, background, tolerance) then count = count + 1 end
+  end
+  return count
+end
+
+--- FNV-1a 64 hash of a byte string (golden checksums).
+-- @param bytes Data.
+-- @return Hash as a (wrapping) 64-bit integer.
+function fnv1a(bytes: string): integer
+  local h = -3750763034362895579          -- 0xcbf29ce484222325
+  for i = 1, #bytes do
+    h = (h ~ strings.byte(bytes, i)) * 1099511628211
+  end
+  return h
+end
+
+--- Run `action` and require a `cui.Error` with the given operation.
+-- @param operation Expected `cui.Error.operation`.
+-- @param action Code expected to raise.
+function expect_error(operation: string, action: function())
+  local got = "<no error>"
+  do
+    action()
+  catch
+    if error is cui.Error then
+      got = (error as cui.Error).operation
+    else
+      got = "non-cui error: " .. strings.tostring(error)
+    end
+  end
+  test.assert(got == operation, "expected cui.Error " .. operation .. ", got " .. got)
+end

@@ -1,0 +1,33 @@
+--- hello-cui driven offscreen: keyboard focus, the switch, and the counter button.
+
+local cui = import "cui"
+local test = import "test"
+local hello = import "main"
+
+local function key(ui: cui.Context, k: cui.Key, s: hello.State)
+  const body = function (u: cui.Context) hello.build(u, s) end
+  ui:input_key(k, true, 0)
+  ui:frame(body)
+  ui:input_key(k, false, 0)
+  ui:frame(body)
+end
+
+function test_switch_and_counter(_: test.Context)
+  const ui = cui.Context.offscreen(480, 360)
+  defer ui:close()
+  const s = hello.new_state()
+  for _ = 1, 3 do ui:frame(function (u: cui.Context) hello.build(u, s) end) end
+  -- Tab to the first focusable control (the switch) and toggle it with Space.
+  for _ = 1, 4 do
+    key(ui, cui.KEY_TAB, s)
+    key(ui, cui.KEY_SPACE, s)
+    if s.notify then break end
+  end
+  test.assert(s.notify, "Space toggles the focused switch")
+  test.assert(s.clicks == 0, "no click yet")
+  -- The next control is the button.
+  key(ui, cui.KEY_TAB, s)
+  key(ui, cui.KEY_SPACE, s)
+  test.assert(s.clicks == 1, "Space activates the focused button once, clicks = " .. s.clicks)
+  test.assert(#ui:render_rgba() == 480 * 360 * 4, "the frame renders")
+end

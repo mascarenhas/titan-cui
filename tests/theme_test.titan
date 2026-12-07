@@ -1,0 +1,76 @@
+--- cui.theme: modes, accents, token resolution, color math, the editable Theme view, fonts.
+
+local cui = import "cui.titan"
+local controls = import "cui.controls"
+local theme = import "cui.theme"
+local test = import "test"
+local off = import "support.offscreen"
+
+function test_mode_switch_resolves_tokens(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  theme.set_reduced_motion(ui, true)        -- snap instead of animating
+  const body = function (u: cui.Context) controls.label(u, "theme") end
+  off.frames(ui, 2, body)
+  const light = theme.resolve(ui, cui.COLOR_BACKGROUND)
+  test.assert(theme.mode(ui) == cui.THEME_LIGHT, "starts light")
+  test.assert(not cui.is_token(light), "resolve returns a concrete color")
+  theme.set_mode(ui, cui.THEME_DARK)
+  off.frames(ui, 60, body)
+  test.assert(theme.mode(ui) == cui.THEME_DARK, "now dark")
+  test.assert(theme.resolve(ui, cui.COLOR_BACKGROUND) ~= light, "background changes with the mode")
+  test.assert(theme.token_color(ui, cui.TOKEN_BACKGROUND) == theme.resolve(ui, cui.COLOR_BACKGROUND),
+    "token_color agrees with resolve")
+  test.assert(theme.resolve(ui, cui.rgb(0x123456)) == cui.rgb(0x123456), "plain colors resolve to themselves")
+end
+
+function test_accent(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  theme.set_accent(ui, cui.ACCENT_VIOLET)
+  test.assert(theme.accent(ui) == cui.ACCENT_VIOLET, "accent set")
+  test.assert(theme.accent_name(cui.ACCENT_VIOLET) == "violet", "accent name")
+end
+
+function test_color_math_matches_c(_: test.Context)
+  const mine = theme.oklch(0.52, 0.20, 305.0)
+  const c = cui.color_of_c(ffi.cui_oklch(0.52, 0.20, 305.0, 1.0))
+  test.assert(mine == c, "oklch packs exactly like cui_oklch")
+  test.assert(theme.alpha(cui.rgb(0xff0000), 0.5) & 0xff == 0x80 or theme.alpha(cui.rgb(0xff0000), 0.5) & 0xff == 0x7f,
+    "alpha halves the alpha channel")
+  const m = theme.mix(cui.rgb(0x000000), cui.rgb(0xffffff), 0.0)
+  test.assert(m == cui.rgb(0x000000), "mix at 0 keeps the first color")
+end
+
+function test_theme_view_round_trip(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const t = theme.get(ui)
+  t:set_radius_control(4.0)
+  test.assert(t:radius_control() == 4.0, "radius_control")
+  t:set_radius_panel(6.0)
+  t:set_radius_surface(8.0)
+  test.assert(t:radius_panel() == 6.0 and t:radius_surface() == 8.0, "panel and surface radii")
+  t:set_control_height(cui.SIZE_LG, 50.0)
+  test.assert(t:control_height(cui.SIZE_LG) == 50.0, "control height")
+  t:set_text_size(3, 14.0)
+  test.assert(t:text_size(3) == 14.0, "body text size")
+  t:set_heading_size(1, 40.0)
+  test.assert(t:heading_size(1) == 40.0, "h1 size")
+  t:set_font_scale(1.25)
+  test.assert(t:font_scale() == 1.25, "font scale")
+  t:set_motion(0.0)
+  test.assert(t:motion() == 0.0, "motion")
+  t:set_color(cui.TOKEN_ACCENT, cui.rgb(0x00ff00))
+  test.assert(t:color(cui.TOKEN_ACCENT) == cui.rgb(0x00ff00), "token color")
+end
+
+function test_measure_text(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const m = theme.measure_text(ui, "Hello, CUI")
+  test.assert(m.width > 0.0 and m.height > 0.0 and m.line_height > 0.0, "text metrics are positive")
+  const bigger = theme.measure_text(ui, "Hello, CUI", 26.0)
+  test.assert(bigger.width > m.width, "larger size measures wider")
+  test.assert(theme.load_font(ui, "not a font") == nil, "invalid font bytes return nil")
+end

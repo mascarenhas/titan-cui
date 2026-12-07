@@ -1,0 +1,74 @@
+--- todo-cui driven offscreen: edits typed into the UI reach the SQLite file through the
+-- shared writer service, and survive closing and reopening the database.
+
+local cui = import "cui"
+local test = import "test"
+local store = import "store"
+local writer = import "writer"
+local view = import "view"
+local support = import "tests.support"
+
+local function key(ui: cui.Context, k: cui.Key, m: view.Model)
+  const body = function (u: cui.Context) view.build(u, m) end
+  ui:input_key(k, true, 0)
+  ui:frame(body)
+  ui:input_key(k, false, 0)
+  ui:frame(body)
+end
+
+-- Tab until a text field has keyboard focus (the "Add a task" input).
+local function focus_input(ui: cui.Context, m: view.Model)
+  for _ = 1, 8 do
+    if ui:wants_keyboard() then return end
+    key(ui, cui.KEY_TAB, m)
+  end
+  test.assert(ui:wants_keyboard(), "Tab reaches the task input")
+end
+
+function test_ui_edits_reach_disk(context: test.Context)
+  const path = support.temp_db(context)
+  do
+    const db = store.open(path)
+    defer db:close()
+    const out = writer.start(db)
+    defer out:stop()
+    const m = view.new_model(db:load(), out)
+    const ui = cui.Context.offscreen(520, 640)
+    defer ui:close()
+    const body = function (u: cui.Context) view.build(u, m) end
+    for _ = 1, 3 do ui:frame(body) end
+    focus_input(ui, m)
+    ui:input_text("Buy milk")
+    ui:frame(body)
+    key(ui, cui.KEY_ENTER, m)                     -- SUBMITTED adds the task
+    test.assert(#m.items == 1 and m.items[1].title == "Buy milk", "the typed task is in the model")
+    test.assert(m.draft:is_empty(), "the input is cleared after adding")
+    view.set_done(m, m.items[1].id, true)
+    for _ = 1, 3 do ui:frame(body) end
+    test.assert(view.active_count(m) == 0, "the model counts the task as done")
+    support.drain(out)
+    const status = out:stop()
+    const ok, _ = status:has_succeeded()
+    test.assert(ok and out:failure() == nil, "the writer finished cleanly")
+  end
+  const db = store.open(path)
+  defer db:close()
+  const items = db:load()
+  test.assert(#items == 1, "one row on disk, got " .. #items)
+  test.assert(items[1].title == "Buy milk" and items[1].done, "the row survived close and reopen")
+end
+
+function test_blank_draft_is_ignored(context: test.Context)
+  const db = store.open(support.temp_db(context))
+  defer db:close()
+  const out = writer.start(db)
+  defer out:stop()
+  const m = view.new_model({}, out)
+  m.draft:set("   ")
+  view.add_draft(m)
+  test.assert(#m.items == 0, "blank drafts add nothing")
+  m.draft:set("Ship it")
+  view.add_draft(m)
+  view.remove(m, m.items[1].id)
+  test.assert(#m.items == 0, "remove drops the item")
+end

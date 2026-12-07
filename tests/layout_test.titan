@@ -1,0 +1,143 @@
+--- Layout containers: pair vs closure forms, scroll, split (retained ratio), virtual list.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local gc = import "gc"
+local layout = import "cui.layout"
+local test = import "test"
+local off = import "support.offscreen"
+
+local function render_hash(body: function(cui.Context)): integer
+  const ui = off.context()
+  defer ui:close()
+  off.frames(ui, 3, body)
+  return off.fnv1a(ui:render_rgba())
+end
+
+function test_pair_and_closure_forms_match(_: test.Context)
+  const closure = render_hash(function (u: cui.Context)
+    layout.column { ui = u, pad = 16.0, gap = 8.0, width = cui.FILL, body = function ()
+      controls.label(u, "first")
+      layout.row { ui = u, gap = 4.0, body = function ()
+        controls.label(u, "a")
+        controls.label(u, "b")
+      end }
+      layout.card { ui = u, pad = 12.0, body = function () controls.label(u, "card") end }
+    end }
+  end)
+  const pairs = render_hash(function (u: cui.Context)
+    layout.begin_column { ui = u, pad = 16.0, gap = 8.0, width = cui.FILL }
+    controls.label(u, "first")
+    layout.begin_row { ui = u, gap = 4.0 }
+    controls.label(u, "a")
+    controls.label(u, "b")
+    layout.end_row(u)
+    layout.begin_card { ui = u, pad = 12.0 }
+    controls.label(u, "card")
+    layout.end_card(u)
+    layout.end_column(u)
+  end)
+  test.assert(closure == pairs, "closure and begin/end forms render identically")
+end
+
+function test_scroll_and_spacing(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  off.frames(ui, 2, function (u: cui.Context)
+    layout.scroll { ui = u, id = "list", width = cui.FILL, height = cui.px(120.0), gap = 2.0, body = function ()
+      for i = 1, 40 do controls.label(u, "row " .. i) end
+    end }
+    layout.gap(u, 8.0)
+    layout.separator(u)
+    layout.spacer(u)
+    layout.scroll_to(u, "list", 0.0)
+  end)
+  test.assert(#ui:render_rgba() > 0, "scroll frame rendered")
+end
+
+function test_virtual_list_range(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local first = 0
+  local last = 0
+  local rows = 0
+  off.frames(ui, 3, function (u: cui.Context)
+    first, last = layout.begin_virtual_list(u, "v", 1000, 20.0, cui.px(200.0))
+    layout.end_virtual_list(u)
+    rows = 0
+    layout.virtual_list(u, "w", 1000, 20.0, cui.px(200.0), function (i: integer)
+      rows = rows + 1
+      controls.label(u, "row " .. i)
+    end)
+  end)
+  test.assert(first == 1, "1-based first visible row, got " .. first)
+  test.assert(last >= 10 and last <= 1000, "inclusive last visible row, got " .. last)
+  test.assert(rows >= 10 and rows <= 30, "closure form builds only visible rows, got " .. rows)
+end
+
+-- P1D-2: CUI keeps the ratio pointer from begin_split until split_next/end_split.
+local function split_widths(use_cell: boolean): (float, float)
+  const ui = off.context()
+  defer ui:close()
+  local w1 = 0.0
+  local w2 = 0.0
+  off.frames(ui, 3, function (u: cui.Context)
+    if use_cell then
+      layout.begin_split { ui = u, id = "s", ratio_cell = cui.Float(0.4), width = cui.FILL, height = cui.px(100.0) }
+    else
+      layout.begin_split { ui = u, id = "s", ratio = 0.4, width = cui.FILL, height = cui.px(100.0) }
+    end
+    gc.collect()                      -- a temporary cell must survive until split_next reads it
+    const left = layout.box { ui = u, id = "left", width = cui.FILL, height = cui.FILL, body = function () controls.label(u, "left") end }
+    w1 = u:rect_of(left).w
+    layout.split_next(u)
+    const right = layout.box { ui = u, id = "right", width = cui.FILL, height = cui.FILL, body = function () controls.label(u, "right") end }
+    w2 = u:rect_of(right).w
+    layout.end_split(u)
+  end)
+  return w1, w2
+end
+
+function test_split_retained_ratio(_: test.Context)
+  const a1, a2 = split_widths(false)
+  const ratio_value = a1 / (a1 + a2)
+  test.assert(ratio_value > 0.35 and ratio_value < 0.45, "value form ratio, got " .. ratio_value)
+  const b1, b2 = split_widths(true)
+  const ratio_cell = b1 / (b1 + b2)
+  test.assert(ratio_cell > 0.35 and ratio_cell < 0.45, "temporary cell ratio, got " .. ratio_cell)
+end
+
+function test_split_drag_updates_ratio(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local ratio = 0.4
+  const cell = cui.Float(0.4)
+  local left = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  const body = function (u: cui.Context)
+    ratio = layout.split { ui = u, id = "drag", ratio = ratio, width = cui.FILL, height = cui.px(100.0),
+      body_first = function ()
+        const id = layout.box { ui = u, id = "pane", width = cui.FILL, height = cui.FILL, body = function () end }
+        left = u:rect_of(id)
+      end,
+      body_second = function ()
+        layout.box { ui = u, width = cui.FILL, height = cui.FILL, body = function () end }
+      end }
+    layout.split { ui = u, id = "drag-cell", ratio_cell = cell, width = cui.FILL, height = cui.px(60.0),
+      body_first = function () end, body_second = function () end }
+  end
+  off.frames(ui, 3, body)
+  const x = left.x + left.w + 0.5          -- the 1-point divider between the panes
+  const y = left.y + left.h / 2.0
+  ui:input_mouse_move(x, y)
+  ui:frame(body)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  ui:frame(body)
+  for step = 1, 3 do
+    ui:input_mouse_move(x + 16.0 * step, y)
+    ui:frame(body)
+  end
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  ui:frame(body)
+  test.assert(ratio > 0.45, "dragging the divider right grows the first pane, ratio " .. ratio)
+  test.assert(cell:get() > 0.39 and cell:get() < 0.41, "untouched cell split keeps its ratio")
+end

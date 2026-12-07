@@ -1,0 +1,47 @@
+--- Restart persistence of the todo-cui SQLite store.
+
+local test = import "test"
+local store = import "store"
+local support = import "tests.support"
+
+local function summary(items: {store.Item}): string
+  local out = ""
+  for i = 1, #items do
+    const item = items[i]
+    out = out .. item.id .. ":" .. item.title .. ":" .. (item.done and "done" or "open") .. ";"
+  end
+  return out
+end
+
+function test_restart_persistence(context: test.Context)
+  const path = support.temp_db(context)
+  do
+    const db = store.open(path)
+    defer db:close()
+    db:insert(1, "a")
+    db:insert(2, "b")
+    db:insert(3, "c")
+    db:set_done(2, true)
+    db:remove(3)
+  end
+  do
+    const db = store.open(path)
+    defer db:close()
+    const items = db:load()
+    test.assert(summary(items) == "1:a:open;2:b:done;", "after reopen: " .. summary(items))
+    test.assert(db:remove_done() == 1, "remove_done should delete one row")
+  end
+  do
+    const db = store.open(path)
+    defer db:close()
+    const items = db:load()
+    test.assert(summary(items) == "1:a:open;", "after second reopen: " .. summary(items))
+  end
+end
+
+function test_close_is_idempotent(context: test.Context)
+  const db = store.open(support.temp_db(context))
+  db:close()
+  db:close()
+  test.assert(db:is_closed(), "store reports closed")
+end

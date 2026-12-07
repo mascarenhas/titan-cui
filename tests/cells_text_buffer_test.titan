@@ -1,0 +1,50 @@
+--- State cells and TextBuffer.
+
+local cui = import "cui.titan"
+local strings = import "string"
+local test = import "test"
+
+function test_cells(_: test.Context)
+  const b = cui.Bool(true)
+  test.assert(b:get(), "Bool initial")
+  test.assert(not b:toggle() and not b:get(), "Bool toggle")
+  b:set(true)
+  test.assert(b:get(), "Bool set")
+  test.assert(not cui.Bool():get(), "Bool default false")
+  const i = cui.Int(41)
+  i:set(i:get() + 1)
+  test.assert(i:get() == 42, "Int")
+  const f = cui.Float(0.25)
+  test.assert(f:get() == 0.25, "Float")
+  const d = cui.Double(1.0 / 3.0)
+  test.assert(d:get() == 1.0 / 3.0, "Double keeps double precision")
+end
+
+function test_text_buffer_basics(_: test.Context)
+  const t = cui.TextBuffer("hello")
+  test.assert(t:text() == "hello" and t:len() == 5 and not t:is_empty(), "initial text")
+  test.assert(t:capacity() >= 256, "default capacity")
+  t:set("world!")
+  test.assert(t:text() == "world!", "set")
+  t:clear()
+  test.assert(t:is_empty() and t:text() == "", "clear")
+end
+
+function test_text_buffer_growth_and_truncation(_: test.Context)
+  const t = cui.TextBuffer(nil, 8, 32)
+  t:set("0123456789")
+  test.assert(t:text() == "0123456789", "grows to fit within max_capacity")
+  test.assert(t:capacity() <= 32, "never beyond max_capacity")
+  -- 40 bytes of two-byte characters: must stop at a UTF-8 boundary below 32 bytes.
+  t:set(strings.rep("é", 20))
+  const s = t:text()
+  test.assert(#s < 32 and #s % 2 == 0, "truncated at a UTF-8 boundary, got " .. #s .. " bytes")
+end
+
+function test_text_buffer_after_edit_growth(_: test.Context)
+  const t = cui.TextBuffer("abcdefghi", 16, 1024)   -- 9 of 16 bytes used: more than half full
+  const before = t:capacity()
+  t:after_edit()
+  test.assert(t:capacity() > before, "after_edit doubles a buffer more than half full")
+  test.assert(t:text() == "abcdefghi", "contents survive growth")
+end

@@ -1,0 +1,94 @@
+--- Offscreen Context lifetime, frame states, queries, and scopes.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local test = import "test"
+local off = import "support.offscreen"
+
+function test_close_is_idempotent(_: test.Context)
+  const ui = off.context()
+  test.assert(not ui:is_closed(), "fresh context is open")
+  ui:close()
+  ui:close()
+  test.assert(ui:is_closed(), "closed")
+  off.expect_error("context.closed", function () ui:begin_frame() end)
+  off.expect_error("context.closed", function () ui:request_redraw() end)
+end
+
+function test_frame_states(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  -- Between frames: widgets refuse, queries, requests and input are allowed.
+  off.expect_error("frame.closed", function () controls.label(ui, "outside a frame") end)
+  ui:input_mouse_move(10.0, 10.0)
+  ui:request_redraw()
+  ui:request_wakeup(0.5)
+  off.expect_error("frame.none", function () ui:render_rgba() end)
+  ui:begin_frame()
+  const size = ui:viewport_size()                 -- the viewport is applied by begin_frame
+  test.assert(size.x == 480.0 and size.y == 360.0, "viewport size")
+  off.expect_error("frame.open", function () ui:begin_frame() end)
+  controls.label(ui, "inside a frame")
+  ui:end_frame()
+  off.expect_error("frame.closed", function () ui:end_frame() end)
+  const w, h = ui:render_size()
+  test.assert(w == 480 and h == 360, "render size " .. w .. "x" .. h)
+  test.assert(#ui:render_rgba() == 480 * 360 * 4, "rgba size")
+end
+
+function test_frame_counter_and_time(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const start = ui:frame_count()
+  off.frames(ui, 3, function (u: cui.Context) controls.label(u, "tick") end)
+  test.assert(ui:frame_count() == start + 3, "frame_count advances per frame")
+  test.assert(ui:time() > 0.0, "time advances")
+  test.assert(ui:dpi_scale() == 1.0, "scale 1")
+end
+
+function test_set_viewport_and_scale(_: test.Context)
+  const ui = off.context(200, 100)
+  defer ui:close()
+  ui:set_viewport(300, 150, 2.0)
+  ui:frame(function (u: cui.Context) controls.label(u, "scaled") end)
+  const w, h = ui:render_size()
+  test.assert(w == 600 and h == 300, "pixel size follows scale, got " .. w .. "x" .. h)
+end
+
+function test_frame_ends_on_raise(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local caught = false
+  do
+    ui:frame(function (u: cui.Context)
+      controls.label(u, "before raise")
+      raise "boom"
+    end)
+  catch
+    caught = error == "boom"
+  end
+  test.assert(caught, "frame body error propagates")
+  ui:frame(function (u: cui.Context) controls.label(u, "next frame") end)
+end
+
+function test_id_and_disabled_scopes(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local inner_disabled = false
+  local outer_disabled = true
+  local same_ids = false
+  ui:frame(function (u: cui.Context)
+    u:disabled_scope(true, function () inner_disabled = u:is_disabled() end)
+    outer_disabled = u:is_disabled()
+    local a = 0
+    local b = 0
+    u:id_scope("left", function () a = u:make_id("x") end)
+    u:id_scope("right", function () b = u:make_id("x") end)
+    same_ids = a == b
+    u:push_id_int(7)
+    u:pop_id()
+  end)
+  test.assert(inner_disabled, "disabled inside the scope")
+  test.assert(not outer_disabled, "enabled after the scope")
+  test.assert(not same_ids, "id scopes separate identical ids")
+end

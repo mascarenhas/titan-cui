@@ -1,0 +1,40 @@
+--- Packed colors, semantic tokens, and layout sizes.
+
+local cui = import "cui.titan"
+local test = import "test"
+
+function test_packed_colors(_: test.Context)
+  test.assert(cui.rgb(0x3b82f6) == 0x3b82f6ff, "rgb appends opaque alpha")
+  test.assert(cui.rgba(0x3b82f680) == 0x3b82f680, "rgba keeps alpha")
+  test.assert(cui.TRANSPARENT == 0, "transparent is zero")
+  test.assert(cui.COLOR_ACCENT == ((cui.TOKEN_ACCENT << 24) | 0xC51D00), "token sentinel layout")
+  test.assert(cui.token(cui.TOKEN_ACCENT) == cui.COLOR_ACCENT, "token() matches COLOR_*")
+  test.assert(cui.series(0) == cui.token(cui.TOKEN_SERIES_1), "series wraps from SERIES_1")
+  test.assert(cui.series(6) == cui.series(0), "series has six colors")
+  test.assert(cui.is_token(cui.COLOR_SURFACE), "COLOR_SURFACE is a token")
+  test.assert(not cui.is_token(cui.rgb(0x112233)), "rgb is not a token")
+end
+
+function test_color_round_trip(_: test.Context)
+  const samples: {cui.Color} = { cui.rgb(0x010203), cui.rgba(0xfffefd7f), cui.COLOR_DANGER, cui.TRANSPARENT }
+  for i = 1, #samples do
+    const c = samples[i]
+    test.assert(cui.color_of_c(cui.c_color(c)) == c, "round trip of color " .. i)
+  end
+end
+
+function test_sizes(_: test.Context)
+  const a = cui.px(16.0)
+  const b = cui.px(16.0)
+  test.assert(a == b, "integral px sizes are cached (same object)")
+  test.assert(cui.px(16.5) ~= cui.px(16.5), "fractional px sizes are fresh")
+  test.assert(cui.grow(1.0) == cui.FILL, "grow(1) is FILL")
+  case cui.pct(50.0)
+  when pct(p) then test.assert(p == 50.0, "pct payload")
+  else test.assert(false, "pct variant")
+  end
+  case cui.FIT
+  when fit() then test.assert(true, "FIT is fit()")
+  else test.assert(false, "FIT variant")
+  end
+end

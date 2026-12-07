@@ -1,0 +1,223 @@
+--- cui.draw: record-and-replay canvas, revocable DrawList (P1D-4), shapes (P1D-6), images (P1D-5).
+
+local cui = import "cui"
+local draw = import "cui.draw"
+local layout = import "cui.layout"
+local strings = import "string"
+local test = import "test"
+local off = import "support.offscreen"
+
+const RED: integer = 0xff0000ff
+const BLUE: integer = 0x0000ffff
+
+local function red_square(): string
+  local s = ""
+  for _ = 1, 4 do s = s .. "\xff\x00\x00\xff" end
+  return s
+end
+
+-- A 100x100 canvas at the top-left corner (no padding), filled with `color` by `paint`.
+local function fill_canvas(color: integer): function(cui.Context)
+  return function (u: cui.Context)
+    draw.canvas(u, "c", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
+      d:rect(0.0, 0.0, w, h, color)
+    end)
+  end
+end
+
+function test_canvas_replays_at_final_rect(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  off.frames(ui, 2, fill_canvas(RED))
+  const rgba = ui:render_rgba()
+  test.assert(off.near(off.pixel(rgba, 480, 50, 50), RED, 2), "canvas interior is red")
+  test.assert(not off.near(off.pixel(rgba, 480, 150, 150), RED, 2), "outside the canvas is not red")
+end
+
+function test_fill_canvas_size_settles(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const sizes: {float} = {}
+  off.frames(ui, 3, function (u: cui.Context)
+    layout.column { ui = u, width = cui.FILL, height = cui.FILL, body = function ()
+      draw.canvas(u, "fill", cui.FILL, cui.px(80.0), function (_: draw.DrawList, w: float, _h: float)
+        sizes[#sizes + 1] = w
+      end)
+    end }
+  end)
+  test.assert(#sizes == 3, "paint ran every frame")
+  test.assert(sizes[1] == 0.0, "first frame has no previous rectangle")
+  test.assert(sizes[3] > 400.0, "later frames see the laid-out width, got " .. sizes[3])
+  test.assert(ui:needs_redraw() or sizes[2] == sizes[3], "a size change requested another frame")
+end
+
+function test_all_primitives_and_many_ops(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const image = draw.create_image(ui, 2, 2, red_square())
+  defer image:close()
+  off.frames(ui, 2, function (u: cui.Context)
+    const r = draw.canvas { ui = u, id = "all", width = cui.px(300.0), height = cui.px(200.0),
+      paint = function (d: draw.DrawList, w: float, h: float)
+        d:push_clip(0.0, 0.0, w, h)
+        d:rect(0.0, 0.0, w, h, cui.COLOR_SURFACE, 8.0)
+        d:rect_border(10.0, 10.0, 50.0, 30.0, cui.COLOR_SURFACE_MUTED, cui.COLOR_BORDER, 1.0, 4.0)
+        d:rect_gradient(70.0, 10.0, 50.0, 30.0, cui.rgb(0xff0000), cui.rgb(0x0000ff))
+        d:shadow(130.0, 10.0, 50.0, 30.0, 8.0, 0.0, 0.0, 2.0, cui.rgba(0x00000040), 4.0)
+        d:line(0.0, 0.0, w, h, 2.0, cui.COLOR_ACCENT)
+        d:polyline({ 10.0, 60.0, 60.0, 90.0, 110.0, 60.0 }, 2.0, cui.COLOR_INFO, false)
+        d:polygon({ 150.0, 60.0, 190.0, 60.0, 170.0, 100.0 }, cui.COLOR_WARNING)
+        d:circle(240.0, 80.0, 20.0, cui.COLOR_DANGER)
+        d:arc(240.0, 140.0, 20.0, 0.0, 3.14, 3.0, cui.COLOR_SUCCESS)
+        d:text(10.0, 120.0, "Canvas text \0 after a NUL", cui.COLOR_FOREGROUND, 14.0)
+        d:icon("\u{E06C}", 10.0, 150.0, 20.0, 20.0, 16.0, cui.COLOR_FOREGROUND)
+        d:emoji("🙂", 40.0, 150.0, 20.0, 20.0)
+        d:image(image, 70.0, 150.0, 20.0, 20.0)
+        for i = 1, 1000 do d:rect(i % 300, 190.0, 1.0, 1.0, cui.COLOR_ACCENT) end
+        d:pop_clip()
+      end }
+    test.assert(r.w >= 0.0, "canvas result")
+  end)
+  test.assert(#ui:render_rgba() == 480 * 360 * 4, "frame with every primitive rendered")
+end
+
+function test_invalid_points_raise(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local odd = "none"
+  local short = "none"
+  ui:frame(function (u: cui.Context)
+    draw.canvas(u, "pts", cui.px(50.0), cui.px(50.0), function (d: draw.DrawList, _w: float, _h: float)
+      do d:polyline({ 1.0, 2.0, 3.0 }, 1.0, BLUE, false) catch odd = (error as cui.Error).operation end
+      do d:polygon({ 1.0, 2.0, 3.0, 4.0 }, BLUE) catch short = (error as cui.Error).operation end
+    end)
+  end)
+  test.assert(odd == "draw.points", "odd point list raises draw.points, got " .. odd)
+  test.assert(short == "draw.points", "two-point polygon raises draw.points, got " .. short)
+end
+
+-- P1D-4: a DrawList is valid only during the paint call that received it.
+function test_escaped_drawlist_expires_during_next_paint(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local escaped: draw.DrawList? = nil
+  local expired = "none"
+  ui:frame(function (u: cui.Context)
+    draw.canvas(u, "c", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, _w: float, _h: float)
+      escaped = d
+    end)
+  end)
+  ui:frame(function (u: cui.Context)
+    draw.canvas(u, "c", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
+      const old? = escaped
+      if old ~= nil then
+        old:rect(0.0, 0.0, w, h, BLUE)
+      catch
+        expired = (error as cui.Error).operation
+      end
+      d:rect(0.0, 0.0, w, h, RED)
+    end)
+  end)
+  test.assert(expired == "draw.expired", "escaped handle raises draw.expired, got " .. expired)
+  test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 50), RED, 2), "the live handle still draws")
+end
+
+-- P1D-4: nothing that could invalidate the frame or the arena may run inside paint.
+function test_reentry_inside_paint_raises(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const results: {string} = {}
+  local after_ok = false
+  const attempt = function (action: function ())
+    local got = "no error"
+    do action() catch got = error is cui.Error and (error as cui.Error).operation or "other" end
+    results[#results + 1] = got
+  end
+  ui:frame(function (u: cui.Context)
+    draw.canvas(u, "c", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
+      attempt(function () layout.column { ui = u, body = function () end } end)
+      attempt(function () draw.canvas(u, "nested", cui.px(10.0), cui.px(10.0), nil) end)
+      attempt(function () u:end_frame() end)
+      attempt(function () u:close() end)
+      attempt(function () u:time() end)
+      d:rect(0.0, 0.0, w, h, RED)
+    end)
+    layout.column { ui = u, body = function () after_ok = true end }   -- state back to OPEN
+  end)
+  test.assert(#results == 5, "five attempts")
+  for i = 1, #results do
+    test.assert(results[i] == "draw.reentry", "attempt " .. i .. " raised draw.reentry, got " .. results[i])
+  end
+  test.assert(after_ok, "widgets work again after paint returns")
+  test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 50), RED, 2), "the canvas still painted")
+end
+
+function test_raising_paint_draws_nothing_then_recovers(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local caught = false
+  ui:frame(function (u: cui.Context)
+    draw.canvas(u, "c", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
+      d:rect(0.0, 0.0, w, h, BLUE)
+      raise "paint failed"
+    end)
+  catch
+    caught = error == "paint failed"
+  end)
+  test.assert(caught, "paint error propagates out of draw.canvas")
+  test.assert(not off.near(off.pixel(ui:render_rgba(), 480, 50, 50), BLUE, 2), "the failed paint drew nothing")
+  ui:frame(fill_canvas(RED))
+  test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 50), RED, 2), "the next frame paints normally")
+end
+
+-- P1D-5: textures closed during a frame live until nothing reads that frame's draw data.
+function test_image_retirement_barriers(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const image = draw.create_image(ui, 2, 2, red_square())
+  test.assert(image.width == 2 and image.height == 2, "image size")
+  ui:frame(function (u: cui.Context)
+    draw.canvas(u, "img", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
+      d:image(image, 0.0, 0.0, w, h)
+    end)
+    image:close()
+  end)
+  const first = ui:render_rgba()
+  const second = ui:render_rgba()
+  test.assert(first == second, "repeated renders of the same frame are identical")
+  test.assert(off.near(off.pixel(first, 480, 50, 50), RED, 4), "image closed mid-frame is still drawn")
+  test.assert(image:is_closed(), "image reports closed")
+  off.expect_error("image.closed", function ()
+    ui:frame(function (u: cui.Context)
+      draw.canvas(u, "img", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
+        d:image(image, 0.0, 0.0, w, h)
+      end)
+    end)
+  end)
+  off.expect_error("image.closed", function () image:update(0, 0, 1, 1, "\0\0\0\0") end)
+end
+
+function test_image_validation(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const other = off.context()
+  defer other:close()
+  off.expect_error("image.size", function () draw.create_image(ui, 2, 2, "short") end)
+  off.expect_error("image.size", function () draw.create_image(ui, 0, 2, "") end)
+  off.expect_error("image.size", function () draw.create_image(ui, 100000, 100000, "") end)
+  const image = draw.create_image(ui, 2, 2, red_square())
+  defer image:close()
+  off.expect_error("image.bounds", function () image:update(1, 1, 2, 2, red_square()) end)
+  off.expect_error("image.size", function () image:update(0, 0, 2, 2, "abc") end)
+  image:update(0, 0, 1, 1, "\0\0\xff\xff")
+  const foreign_image = draw.create_image(other, 2, 2, red_square())
+  defer foreign_image:close()
+  off.expect_error("image.context", function ()
+    ui:frame(function (u: cui.Context)
+      draw.canvas(u, "x", cui.px(10.0), cui.px(10.0), function (d: draw.DrawList, w: float, h: float)
+        d:image(foreign_image, 0.0, 0.0, w, h)
+      end)
+    end)
+  end)
+  test.assert(strings.len(red_square()) == 16, "fixture size")
+end

@@ -1,0 +1,90 @@
+--- The vendored "titan"/"lua" syntax colors (patch 0002) are compiled into the provider.
+-- Renders CUI code blocks offscreen through the raw C API (tests may use `foreign import`;
+-- applications never do) and looks for the keyword/type/constant colors in the draw data.
+
+foreign import "cui/cui.h"
+
+local cui = import "cui.titan"
+local test = import "test"
+local theme = import "cui.theme"
+local off = import "support.offscreen"
+
+-- Light-theme syntax colors (cui__syntax_colors in vendor/cui/src/cui_code.c).
+local const KEYWORD: integer = 1
+local const TYPE: integer = 2
+local const CONSTANT: integer = 3
+
+local function color_of(kind: integer): cui.Color
+  if kind == KEYWORD then return theme.oklch(0.52, 0.20, 305.0) end
+  if kind == TYPE then return theme.oklch(0.52, 0.11, 200.0) end
+  return theme.oklch(0.58, 0.16, 50.0)
+end
+
+--- Does `source`, highlighted as `lang`, draw anything in the color of `kind`?
+local function code_has(lang: string, source: string, kind: integer): boolean
+  const ui = off.context(640, 240)
+  defer ui:close()
+  for _ = 1, 2 do
+    ui:frame(function (u: cui.Context)
+      const raw = cui.raw_of(u)
+      local opts = foreign cui_code_opts.new()
+      opts.lang = cui.cstr(raw, lang)
+      opts.no_header = 1
+      ffi.cui_code_block_ex(raw, cui.cstr(raw, "code"), cui.cstr(raw, source), opts)
+    end)
+  end
+  const want = color_of(kind)
+  const raw = cui.raw_live(ui)
+  const dd = ffi.cui_get_draw_data(raw)
+  const count: integer = dd.vertex_count
+  for i = 0, count - 1 do
+    const c = cui.color_of_c(dd.vertices[i].color)
+    if c == want then return true end
+  end
+  return false
+end
+
+local function expect(lang: string, source: string, kind: integer, present: boolean)
+  test.assert(code_has(lang, source, kind) == present,
+    lang .. " " .. (present and "should" or "should not") .. " color " .. kind .. " in: " .. source)
+end
+
+function test_control_languages(_: test.Context)
+  expect("c", "if x", KEYWORD, true)
+  expect("text", "local x", KEYWORD, false)
+end
+
+function test_titan_words(_: test.Context)
+  expect("titan", "local x", KEYWORD, true)
+  expect("titan", "record Point", KEYWORD, true)
+  expect("titan", "x = y finally", KEYWORD, true)
+  expect("titan", "foreign import", KEYWORD, true)
+  expect("titan", "x: integer", TYPE, true)
+  expect("titan", "x = nil", CONSTANT, true)
+  expect("titan", "-- local x", KEYWORD, false)
+end
+
+function test_lua_words(_: test.Context)
+  expect("lua", "local function f()", KEYWORD, true)
+  expect("lua", "global x", KEYWORD, true)
+  expect("lua", "record x", KEYWORD, false)
+  expect("lua", "x = nil", CONSTANT, true)
+  expect("lua", "s = [[local]]", KEYWORD, false)
+end
+
+-- P1D-13: long brackets carry their equals level across lines.
+function test_multiline_long_comments(_: test.Context)
+  expect("titan", "--[[ a\nlocal ]] x", KEYWORD, false)
+  expect("titan", "--[[ a ]] local", KEYWORD, true)
+  expect("titan", "--[==[ a\nlocal ]] b\n]==] x", KEYWORD, false)       -- ]] does not close level 2
+  expect("titan", "--[==[ a\nlocal ]] b\n]==] local", KEYWORD, true)    -- valid close, then code
+  expect("lua", "--[=[ a\nif ]==] b\n]=] x", KEYWORD, false)
+  expect("lua", "--[=[ a\nif ]==] b\n]=] if", KEYWORD, true)
+end
+
+function test_multiline_long_strings(_: test.Context)
+  expect("titan", "s = [==[ a\nlocal ]=] b\n]==] x", KEYWORD, false)    -- ]=] inside [==[ is content
+  expect("titan", "s = [==[ a\nlocal ]=] b\n]==] if x then", KEYWORD, true)
+  expect("lua", "s = [=[\nlocal ]]\n]=] x", KEYWORD, false)
+  expect("lua", "s = [=[\nx\n]=] if", KEYWORD, true)
+end

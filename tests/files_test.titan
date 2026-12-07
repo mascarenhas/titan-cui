@@ -1,0 +1,55 @@
+--- cui.files: native path-based helpers (PNG round trip, fonts, validation).
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local files = import "cui.files"
+local fs = import "fs"
+local os = import "os"
+local test = import "test"
+local off = import "support.offscreen"
+
+local function temp_path(context: test.Context, suffix: string): string
+  const base = fs.tmpname()
+  const path = base .. suffix
+  context:cleanup(function ()
+    do fs.unlink(base) catch end
+    do fs.unlink(path) catch end
+  end)
+  return path
+end
+
+function test_png_round_trip(context: test.Context)
+  const ui = off.context(64, 48)
+  defer ui:close()
+  ui:frame(function (u: cui.Context) controls.label(u, "png") end)
+  const w, h = ui:render_size()
+  const path = temp_path(context, ".png")
+  test.assert(files.save_png(path, ui:render_rgba(), w, h), "save_png writes the file")
+  const image? = files.load_image(ui, path)
+  test.assert(image ~= nil, "load_image reads it back")
+  if image ~= nil then
+    test.assert(image.width == 64 and image.height == 48, "dimensions survive the round trip")
+    image:close()
+  end
+end
+
+function test_validation_and_missing_files(context: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  off.expect_error("files.size", function () files.save_png(temp_path(context, ".png"), "abc", 2, 2) end)
+  off.expect_error("files.size", function () files.save_png(temp_path(context, ".png"), "", 0, 0) end)
+  test.assert(files.load_image(ui, "/nonexistent/titan-cui.png") == nil, "missing image is nil")
+  test.assert(files.load_font(ui, "/nonexistent/titan-cui.ttf") == nil, "missing font is nil")
+end
+
+function test_load_font_file(_: test.Context)
+  const root = os.getenv("CUI_TEST_ROOT") or "."
+  const path = root .. "/vendor/cui/assets/fonts/Inter-Regular.ttf"
+  if fs.stat(path) == nil then
+    test.skip("vendored font asset not found at " .. path)
+  end
+  const ui = off.context()
+  defer ui:close()
+  const font? = files.load_font(ui, path)
+  test.assert(font ~= nil and font >= 0, "vendored TTF loads")
+end
