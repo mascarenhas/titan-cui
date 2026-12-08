@@ -15,6 +15,12 @@
 --   check-sources      compare scripts/cui_sources.lua with vendor/cui/CMakeLists.txt
 --   print-static-libs  the link flags a Unix --static consumer needs on Titan 0.6.4
 --   print-out          the output directory these options select
+--   self-test          check flag splitting and response-file quoting (and the archiver)
+--
+-- tests, test, examples, screenshot and lint first bring libcui and the
+-- provider up to date with the current sources (titanc --incremental: a no-op
+-- when nothing changed). Invocations sharing an output directory (`make -j`)
+-- take turns through the lock <out>/.build_cui.lock.
 --
 -- Options:
 --   --titanc PATH      compiler driver ($TITANC, else titanc)
@@ -28,7 +34,9 @@
 --
 -- Environment: TITAN_BUILD_PROFILE (production|validation), CC, AR, RANLIB,
 -- CUI_<P>_CFLAGS / CUI_<P>_LIBS (X11, WAYLAND) to bypass pkg-config,
--- PKG_CONFIG / PKG_CONFIG_PATH.
+-- PKG_CONFIG / PKG_CONFIG_PATH. Override and pkg-config flags are split into
+-- words as a POSIX shell splits them (quotes, backslash escapes), and an
+-- option keeps its operand whether joined or separate (-L/p or -L /p).
 
 local function script_root()
    local dir = (arg and arg[0] or ""):match("^(.*)[/\\]scripts[/\\][^/\\]*$")
@@ -44,19 +52,41 @@ local VERBOSE = false
 -- Process and file helpers
 ---------------------------------------------------------------------------
 
+local release_lock   -- the output lock's release (below); fail() always releases it
+
 local function fail(msg)
    io.stderr:write("build_cui: ", msg, "\n")
+   if release_lock then release_lock() end
    os.exit(1)
 end
 
-local function quote(s)
+-- One argument for cmd.exe / the Windows C runtime (CommandLineToArgvW rules).
+local function quote_windows(s)
    s = tostring(s)
-   if WINDOWS then
-      if s:match('^[%w%-%._/\\:=,+@]+$') then return s end
-      return '"' .. s:gsub('(\\*)"', '%1%1\\"'):gsub('(\\+)$', '%1%1') .. '"'
-   end
+   if s:match('^[%w%-%._/\\:=,+@]+$') then return s end
+   return '"' .. s:gsub('(\\*)"', '%1%1\\"'):gsub('(\\+)$', '%1%1') .. '"'
+end
+
+-- One argument for a POSIX shell.
+local function quote_posix(s)
+   s = tostring(s)
    if s:match("^[%w%-%._/:=,+@]+$") then return s end
    return "'" .. s:gsub("'", "'\\''") .. "'"
+end
+
+local quote = WINDOWS and quote_windows or quote_posix
+
+-- One word of a GNU-style response file (GNU ar, llvm-ar outside Windows):
+-- every character but a few safe ones backslash-escaped.
+local function gnu_word(s)
+   return (s:gsub("[^%w%-%._/:=,+]", "\\%0"))
+end
+
+-- One word of an archiver response file (@FILE) as the archiver on this host
+-- reads it: Windows quoting for llvm-ar on Windows, GNU words elsewhere.
+local function response_word(s)
+   if WINDOWS then return quote_windows(s) end
+   return gnu_word(s)
 end
 
 local function cmdline(argv)
@@ -65,13 +95,14 @@ local function cmdline(argv)
    return table.concat(parts, " ")
 end
 
--- env: list of "NAME=value" prefixes (POSIX only; Windows uses `set` chains)
+-- env: list of "NAME=value" prefixes (`env` on POSIX, `set "NAME=value" &&`
+-- chains under cmd.exe, whose unquoted form would keep the blank before &&)
 local function with_env(env, line)
    if not env or #env == 0 then return line end
    local pre = {}
    for _, kv in ipairs(env) do
       if WINDOWS then
-         pre[#pre + 1] = "set " .. quote(kv) .. " &&"
+         pre[#pre + 1] = 'set "' .. kv .. '" &&'
       else
          pre[#pre + 1] = quote(kv)
       end
@@ -83,7 +114,6 @@ end
 local function run(argv, opts)
    opts = opts or {}
    local line = with_env(opts.env, cmdline(argv))
-   if opts.cwd then line = "cd " .. quote(opts.cwd) .. (WINDOWS and " && " or " && ") .. line end
    if VERBOSE then io.stderr:write("+ ", line, "\n") end
    local ok, _, code = os.execute(line)
    if not ok and not opts.allow_fail then
@@ -140,6 +170,12 @@ local function read_file(path)
    return s
 end
 
+local function write_file(path, s)
+   local f = io.open(path, "wb") or fail("cannot write " .. path)
+   f:write(s)
+   f:close()
+end
+
 local function have(prog)
    if WINDOWS then
       return os.execute("where " .. quote(prog) .. " >NUL 2>NUL") == true
@@ -151,6 +187,54 @@ local function split_words(s)
    local t = {}
    for w in (s or ""):gmatch("%S+") do t[#t + 1] = w end
    return t
+end
+
+-- Splits a flag string into words the way a POSIX shell does, without
+-- expansions: blanks separate words, '...' is literal, "..." keeps blanks and
+-- unescapes only \" \\ \$ \`, and a backslash outside quotes escapes the next
+-- character (pkg-config spells a blank in a path `\ `). nil, message for an
+-- unterminated quote.
+local function shell_words(s)
+   local words, buf, open = {}, {}, false
+   local i, n = 1, #s
+   while i <= n do
+      local c = s:sub(i, i)
+      if c:match("%s") then
+         if open then words[#words + 1] = table.concat(buf); buf = {}; open = false end
+      elseif c == "'" then
+         local j = s:find("'", i + 1, true)
+         if not j then return nil, "unterminated ' in: " .. s end
+         buf[#buf + 1] = s:sub(i + 1, j - 1)
+         open = true
+         i = j
+      elseif c == '"' then
+         i = i + 1
+         while true do
+            if i > n then return nil, 'unterminated " in: ' .. s end
+            local d = s:sub(i, i)
+            if d == '"' then break end
+            if d == "\\" and s:sub(i + 1, i + 1):match('^["\\$`\n]$') then
+               i = i + 1
+               d = s:sub(i, i) == "\n" and "" or s:sub(i, i)
+            end
+            buf[#buf + 1] = d
+            i = i + 1
+         end
+         open = true
+      elseif c == "\\" and i < n then
+         i = i + 1
+         if s:sub(i, i) ~= "\n" then   -- backslash-newline joins lines
+            buf[#buf + 1] = s:sub(i, i)
+            open = true
+         end
+      else
+         buf[#buf + 1] = c
+         open = true
+      end
+      i = i + 1
+   end
+   if open then words[#words + 1] = table.concat(buf) end
+   return words
 end
 
 local function append(dst, src)
@@ -177,12 +261,18 @@ end
 -- Host, platform, profile
 ---------------------------------------------------------------------------
 
+-- The hosts titan-cui builds on, by `uname -s`; any other host is refused
+-- rather than guessed.
+local UNIX_HOSTS = {
+   Linux = "linux", Darwin = "darwin",
+   FreeBSD = "bsd", NetBSD = "bsd", OpenBSD = "bsd", DragonFly = "bsd",
+}
+
 local function host_os()
    if WINDOWS then return "windows" end
    local u = (capture({ "uname", "-s" }, { allow_fail = true }) or ""):gsub("%s+$", "")
-   if u == "Darwin" then return "darwin" end
-   if u:match("BSD$") or u == "DragonFly" then return "bsd" end
-   return "linux"
+   return UNIX_HOSTS[u] or fail(("unsupported host %q: titan-cui builds on Linux, FreeBSD, NetBSD, "
+      .. "OpenBSD, DragonFly BSD, macOS and Windows (native Lua)"):format(u))
 end
 
 local function default_platform(os_name)
@@ -253,37 +343,82 @@ end
 -- System flags (pkg-config or CUI_<P>_CFLAGS / CUI_<P>_LIBS)
 ---------------------------------------------------------------------------
 
--- Splits compiler/linker words into titanc options.
+-- Compiler options whose operand may be the next word; -I and -D become titanc's
+-- own options, the rest stay together through --cflag.
+local CFLAG_OPERAND = {
+   ["-isystem"] = true, ["-idirafter"] = true, ["-iquote"] = true,
+   ["-include"] = true, ["-imacros"] = true, ["-U"] = true,
+}
+
+-- Linker options whose operand is the next word (besides -L and -l).
+local LDFLAG_OPERAND = { ["-framework"] = true, ["-weak_framework"] = true, ["-Xlinker"] = true }
+
+local function operand(words, i, kind)
+   return words[i + 1] or fail(kind .. " flag " .. words[i] .. " needs a value")
+end
+
+-- Compiler words (an argument sequence) -> titanc arguments. An option keeps
+-- its operand, joined (-I/p, -DX) or separate (-I /p, -D X).
 local function cflags_to_titanc(words)
    local t = {}
    local i = 1
    while i <= #words do
       local w = words[i]
-      if w == "-I" or w == "-D" then
-         t[#t + 1] = w; t[#t + 1] = words[i + 1]; i = i + 1
-      elseif w:sub(1, 2) == "-I" then t[#t + 1] = "-I"; t[#t + 1] = w:sub(3)
-      elseif w:sub(1, 2) == "-D" then t[#t + 1] = "-D"; t[#t + 1] = w:sub(3)
-      else t[#t + 1] = "--cflag=" .. w
+      local flag, value = w:match("^(%-[ID])(.*)$")
+      if flag then
+         if value == "" then value = operand(words, i, "compiler"); i = i + 1 end
+         append(t, { flag, value })
+      elseif CFLAG_OPERAND[w] then
+         append(t, { "--cflag=" .. w, "--cflag=" .. operand(words, i, "compiler") })
+         i = i + 1
+      else
+         t[#t + 1] = "--cflag=" .. w
       end
       i = i + 1
    end
    return t
 end
 
+-- Linker words (an argument sequence) -> titanc arguments, and the set of
+-- libraries they name with -l. An option keeps its operand, joined (-L/p,
+-- -lX11) or separate (-L /p, -l X11, -framework Cocoa).
 local function libs_to_titanc(words)
-   local t = {}
+   local t, named = {}, {}
    local i = 1
    while i <= #words do
       local w = words[i]
-      if w == "-L" or w == "-l" then
-         t[#t + 1] = w; t[#t + 1] = words[i + 1]; i = i + 1
-      elseif w:sub(1, 2) == "-L" then t[#t + 1] = "-L"; t[#t + 1] = w:sub(3)
-      elseif w:sub(1, 2) == "-l" then t[#t + 1] = "-l"; t[#t + 1] = w:sub(3)
-      else t[#t + 1] = "--ldflag=" .. w
+      local flag, value = w:match("^(%-[Ll])(.*)$")
+      if flag then
+         if value == "" then value = operand(words, i, "linker"); i = i + 1 end
+         append(t, { flag, value })
+         if flag == "-l" then named[value] = true end
+      elseif LDFLAG_OPERAND[w] then
+         append(t, { "--ldflag=" .. w, "--ldflag=" .. operand(words, i, "linker") })
+         i = i + 1
+      else
+         t[#t + 1] = "--ldflag=" .. w
       end
       i = i + 1
    end
-   return t
+   return t, named
+end
+
+-- A platform's flags from compiler and linker flag strings (pkg-config output
+-- or the CUI_<P>_* overrides): { cflags = titanc args, raw_cflags = compiler
+-- words, libs = titanc args }. The platform's own libraries follow, unless
+-- already named; pkg-config's come first since they may carry -L.
+local function platform_flags(p, cf, lf, origin)
+   local cwords, cerr = shell_words(cf)
+   local lwords, lerr = shell_words(lf)
+   if not cwords or not lwords then fail("cannot split " .. origin .. ": " .. (cerr or lerr)) end
+   local libs, named = libs_to_titanc(lwords)
+   for _, lib in ipairs(p.libs or {}) do
+      if not named[lib] then append(libs, { "-l", lib }) end
+   end
+   for _, fw in ipairs(p.frameworks or {}) do
+      append(libs, { "--ldflag=-framework", "--ldflag=" .. fw })
+   end
+   return { cflags = cflags_to_titanc(cwords), raw_cflags = cwords, libs = libs }
 end
 
 local function pkg_config(args)
@@ -294,22 +429,25 @@ local function pkg_config(args)
    return capture(argv, { allow_fail = true, quiet_stderr = true })
 end
 
--- { cflags = {...titanc args}, libs = {...titanc args}, raw_libs = {...linker words} }
 local system_flags_cache
 local function system_flags(o)
    if system_flags_cache then return system_flags_cache end
    local p = SOURCES.platforms[o.platform]
-   local r = { cflags = {}, libs = {}, raw_libs = {} }
-   if not p then system_flags_cache = r return r end
+   if not p then
+      system_flags_cache = { cflags = {}, raw_cflags = {}, libs = {} }
+      return system_flags_cache
+   end
+   local cf, lf, origin = "", "", "the platform flags"
    if p.pkg_config then
       local envc = os.getenv("CUI_" .. p.env .. "_CFLAGS")
       local envl = os.getenv("CUI_" .. p.env .. "_LIBS")
-      local cf, lf
       if envc or envl then
          cf, lf = envc or "", envl or ""
+         origin = "CUI_" .. p.env .. "_CFLAGS / CUI_" .. p.env .. "_LIBS"
       else
          cf = pkg_config({ "--cflags", table.unpack(split_words(p.pkg_config)) })
          lf = pkg_config({ "--libs", table.unpack(split_words(p.pkg_config)) })
+         origin = "the output of pkg-config " .. p.pkg_config
          if not cf or not lf then
             if o.platform == "wayland" then
                fail("Wayland windows need pkg-config with wayland-client, wayland-egl, wayland-cursor and xkbcommon "
@@ -321,35 +459,9 @@ local function system_flags(o)
             cf, lf = "", ""   -- fall back to the bare library list (headers in the default paths)
          end
       end
-      append(r.cflags, cflags_to_titanc(split_words(cf)))
-      local lwords = split_words(lf)
-      append(r.raw_libs, lwords)
    end
-   -- every library the platform needs, after pkg-config's (which may carry -L)
-   local seen = {}
-   for _, w in ipairs(r.raw_libs) do if w:sub(1, 2) == "-l" then seen[w:sub(3)] = true end end
-   for _, lib in ipairs(p.libs or {}) do
-      if not seen[lib] then r.raw_libs[#r.raw_libs + 1] = "-l" .. lib end
-   end
-   for _, fw in ipairs(p.frameworks or {}) do
-      r.raw_libs[#r.raw_libs + 1] = "-framework"
-      r.raw_libs[#r.raw_libs + 1] = fw
-   end
-   -- titanc spelling: -framework X must travel as two --ldflag words
-   local i = 1
-   while i <= #r.raw_libs do
-      local w = r.raw_libs[i]
-      if w == "-framework" then
-         r.libs[#r.libs + 1] = "--ldflag=-framework"
-         r.libs[#r.libs + 1] = "--ldflag=" .. r.raw_libs[i + 1]
-         i = i + 1
-      else
-         append(r.libs, libs_to_titanc({ w }))
-      end
-      i = i + 1
-   end
-   system_flags_cache = r
-   return r
+   system_flags_cache = platform_flags(p, cf, lf, origin)
+   return system_flags_cache
 end
 
 ---------------------------------------------------------------------------
@@ -375,6 +487,102 @@ local function abspath(path)
    end
    if path:sub(1, 1) == "/" then return path end
    return (capture({ "pwd" }) or ""):gsub("%s+$", "") .. "/" .. path
+end
+
+---------------------------------------------------------------------------
+-- One invocation at a time per output directory
+---------------------------------------------------------------------------
+
+-- This process's id (POSIX: the parent of the shell io.popen starts).
+local function process_id()
+   local p = io.popen("echo $PPID", "r")
+   local pid = p and tonumber((p:read("a") or ""):match("%d+"))
+   if p then p:close() end
+   return pid or fail("cannot determine this process's id")
+end
+
+-- A name part no other invocation uses, for temporary files.
+local token_cache
+local function invocation_token()
+   if not token_cache then
+      local rand = ("%08x%08x"):format(math.random(0, 0x7fffffff), math.random(0, 0x7fffffff))
+      token_cache = WINDOWS and rand or (process_id() .. "-" .. rand)
+   end
+   return token_cache
+end
+
+local function make_dir(path)   -- atomic; false when the directory already exists
+   if WINDOWS then return os.execute('mkdir "' .. path:gsub("/", "\\") .. '" 2>NUL') == true end
+   return os.execute("mkdir " .. quote(path) .. " 2>/dev/null") == true
+end
+
+local function remove_dir(path)   -- only when empty
+   if WINDOWS then os.execute('rmdir "' .. path:gsub("/", "\\") .. '" 2>NUL')
+   else os.execute("rmdir " .. quote(path) .. " 2>/dev/null") end
+end
+
+-- Invocations sharing an output directory (`make -j build test examples`)
+-- update its archive and provider one at a time. The lock is the directory
+-- <out>/.build_cui.lock, created atomically; its `owner` file names the
+-- holder. A lock left by a killed holder is broken: on POSIX the recorded
+-- process must still exist (`kill -0`); on Windows the holder keeps `owner`
+-- open, and Windows refuses to delete an open file. The holder releases it on
+-- success, on fail() and on a Lua error (see the end of this file).
+local lock = { depth = 0 }
+
+local function lock_holder_alive(dir)   -- true, false (gone), nil (not recorded yet)
+   local owner = dir .. "/owner"
+   if WINDOWS then
+      if not exists(owner) then return nil end
+      return not os.remove(owner)
+   end
+   local pid = tonumber((read_file(owner) or ""):match("^(%d+)"))
+   if not pid then return nil end
+   return os.execute("kill -0 " .. pid .. " 2>/dev/null") == true
+end
+
+release_lock = function()
+   if not lock.dir then return end
+   if lock.file then lock.file:close(); lock.file = nil end
+   os.remove(lock.dir .. "/owner")
+   remove_dir(lock.dir)
+   lock.dir, lock.depth = nil, 0
+end
+
+local function with_output_lock(o, fn)
+   lock.depth = lock.depth + 1
+   if lock.depth == 1 then
+      mkdir_p(o.out)
+      local dir = o.out .. "/.build_cui.lock"
+      local waited, told = 0, false
+      while not make_dir(dir) do
+         local alive = lock_holder_alive(dir)
+         if alive == false or (alive == nil and waited >= 10) then
+            os.remove(dir .. "/owner")
+            remove_dir(dir)
+         else
+            if waited >= 2 and not told then
+               io.stderr:write("build_cui: waiting for another build_cui using ", o.out,
+                  " (if none is running, remove ", dir, ")\n")
+               told = true
+            end
+            if WINDOWS then os.execute("ping -n 2 127.0.0.1 >NUL") else os.execute("sleep 0.2") end
+            waited = waited + (WINDOWS and 1 or 0.2)
+         end
+      end
+      lock.dir = dir
+      if WINDOWS then
+         lock.file = io.open(dir .. "/owner", "w") or fail("cannot write " .. dir .. "/owner")
+         lock.file:write(invocation_token(), "\n")
+         lock.file:flush()
+      else
+         write_file(dir .. "/owner", process_id() .. "\n")
+      end
+   end
+   local result = fn()
+   lock.depth = lock.depth - 1
+   if lock.depth == 0 then release_lock() end
+   return result
 end
 
 ---------------------------------------------------------------------------
@@ -444,21 +652,53 @@ local function archive_tools(o)
    return os.getenv("AR") or "ar", os.getenv("RANLIB") or "ranlib"
 end
 
+-- Whether the archiver reads @FILE response files: GNU ar and llvm-ar do.
+-- Apple's and the BSDs' ar do not; they get the objects as arguments, which
+-- only cmd.exe would limit (8191 characters).
+local response_files = {}
+local function reads_response_files(ar)
+   if response_files[ar] == nil then
+      local v = capture({ ar, "--version" }, { allow_fail = true, quiet_stderr = true }) or ""
+      response_files[ar] = v:match("GNU ar") ~= nil or v:match("LLVM") ~= nil
+   end
+   return response_files[ar]
+end
+
+-- `ar <flags> <archive> <members...>`, the members through a response file
+-- next to the archive when the archiver reads them (each path quoted for it).
+local function run_archiver(ar, flags, archive, members, env)
+   local argv = { ar, flags, archive }
+   if not reads_response_files(ar) then
+      append(argv, members)
+      run(argv, { env = env })
+      return
+   end
+   local rsp = archive .. ".rsp"
+   local words = {}
+   for i, m in ipairs(members) do words[i] = response_word(m) end
+   write_file(rsp, table.concat(words, "\n") .. "\n")
+   argv[#argv + 1] = "@" .. rsp
+   local ok, code = run(argv, { env = env, allow_fail = true })
+   os.remove(rsp)
+   if not ok then fail(("%s failed (exit %s) archiving %d members into %s"):format(ar, tostring(code), #members, archive)) end
+end
+
 -- Builds a fresh archive next to `final` from exactly `objs` (in order) and
 -- replaces `final` only when the bytes differ, so an unchanged rebuild keeps
 -- the archive (and its timestamp) and any changed object, source or header
 -- (titanc recompiles it) changes the bytes. ar's D mode (ZERO_AR_DATE on
--- macOS) makes identical inputs produce identical archives.
+-- macOS) makes identical inputs produce identical archives. Runs under the
+-- output lock, with a temporary name of its own.
 local function publish_archive(o, objs, final)
-   local tmp = final .. ".tmp"
-   os.remove(tmp)
+   local dir, base = final:match("^(.*)/([^/]+)$")
+   -- leftovers of an interrupted invocation (none is running: the lock is held)
+   for _, name in ipairs(list_dir(dir, "^" .. base:gsub("%p", "%%%0") .. "%..+%.tmp")) do
+      os.remove(dir .. "/" .. name)
+   end
+   local tmp = final .. "." .. invocation_token() .. ".tmp"
    local ar, ranlib = archive_tools(o)
    local env = o.os == "darwin" and { "ZERO_AR_DATE=1" } or nil
-   local flags = o.os == "darwin" and "qc" or "qDc"
-   -- the object list can be long: feed it through an @file where the tool supports it
-   local argv = { ar, flags, tmp }
-   append(argv, objs)
-   run(argv, { env = env })
+   run_archiver(ar, o.os == "darwin" and "qc" or "qDc", tmp, objs, env)
    if ranlib then
       run(o.os == "darwin" and { ranlib, tmp } or { ranlib, "-D", tmp }, { env = env })
    end
@@ -478,54 +718,52 @@ local function publish_archive(o, objs, final)
    return true
 end
 
+-- Compiles vendor/cui (titanc --incremental recompiles only what changed) and
+-- publishes <out>/libcui-<platform>.a; at most once per invocation.
 local function cmd_libcui(o)
+   if o.archive then return o.archive end
    local vend = ROOT .. "/vendor/cui"
    if not exists(vend .. "/include/cui/cui.h") then fail("vendor/cui is missing; run scripts/vendor_cui.lua") end
-   mkdir_p(o.out)
-   local objdir = o.out .. "/cui-c"
-   mkdir_p(objdir)
-   local sys = system_flags(o)
-   local p = SOURCES.platforms[o.platform]
-   local argv = { o.titanc, "-q", "-c", "-j", tostring(o.jobs), "-o", objdir }
-   if o.target == "browser" then append(argv, { "-T", "browser" }) end
-   append(argv, { "-I", vend .. "/include", "-I", vend .. "/src" })
-   local extra_c = {}
-   if p and p.wayland_protocols then
-      local gen, srcs = wayland_protocols(o, p)
-      append(argv, { "-I", gen })
-      extra_c = srcs
-   end
-   append(argv, sys.cflags)
-   for _, d in ipairs(p and p.defines or {}) do append(argv, { "-D", d }) end
-   append(argv, { "--cflag=-std=gnu99", "--cflag=-ffunction-sections", "--cflag=-fdata-sections" })
-   if o.target ~= "browser" and o.os ~= "windows" then argv[#argv + 1] = "--cflag=-fvisibility=hidden" end
-   append(argv, { "--cflag=-Wno-unused-parameter", "--cflag=-Wno-missing-field-initializers" })
-   local srcs = {}
-   for _, rel in ipairs(c_sources(o)) do srcs[#srcs + 1] = vend .. "/" .. rel end
-   append(srcs, extra_c)
-   for _, s in ipairs(srcs) do append(argv, { "--c-source", s }) end
-   argv[#argv + 1] = "--print-c-objects"
-   local out = capture(argv)
-   local objs = {}
-   for line in out:gmatch("[^\r\n]+") do
-      local path = line:match("^%s*(.-)%s*$")
-      if path ~= "" then objs[#objs + 1] = path end
-   end
-   if #objs ~= #srcs then
-      fail(("titanc printed %d objects for %d C sources"):format(#objs, #srcs))
-   end
-   if p and p.objc then
-      local cocoa_extra = {}
-      for k = 1, #sys.cflags do
-         local w = sys.cflags[k]
-         if w:sub(1, 8) == "--cflag=" then cocoa_extra[#cocoa_extra + 1] = w:sub(9) end
+   return with_output_lock(o, function()
+      local objdir = o.out .. "/cui-c"
+      mkdir_p(objdir)
+      local sys = system_flags(o)
+      local p = SOURCES.platforms[o.platform]
+      local argv = { o.titanc, "-q", "-c", "--incremental", "-j", tostring(o.jobs), "-o", objdir }
+      if o.target == "browser" then append(argv, { "-T", "browser" }) end
+      append(argv, { "-I", vend .. "/include", "-I", vend .. "/src" })
+      local extra_c = {}
+      if p and p.wayland_protocols then
+         local gen, srcs = wayland_protocols(o, p)
+         append(argv, { "-I", gen })
+         extra_c = srcs
       end
-      append(objs, compile_cocoa(o, objdir, cocoa_extra))
-   end
-   local final = o.out .. "/libcui-" .. o.platform .. ".a"
-   local changed = publish_archive(o, objs, final)
-   io.write(("libcui: %s (%d objects, %s)\n"):format(final, #objs, changed and "updated" or "unchanged"))
-   return final
+      append(argv, sys.cflags)
+      for _, d in ipairs(p and p.defines or {}) do append(argv, { "-D", d }) end
+      append(argv, { "--cflag=-std=gnu99", "--cflag=-ffunction-sections", "--cflag=-fdata-sections" })
+      if o.target ~= "browser" and o.os ~= "windows" then argv[#argv + 1] = "--cflag=-fvisibility=hidden" end
+      append(argv, { "--cflag=-Wno-unused-parameter", "--cflag=-Wno-missing-field-initializers" })
+      local srcs = {}
+      for _, rel in ipairs(c_sources(o)) do srcs[#srcs + 1] = vend .. "/" .. rel end
+      append(srcs, extra_c)
+      for _, s in ipairs(srcs) do append(argv, { "--c-source", s }) end
+      argv[#argv + 1] = "--print-c-objects"
+      local out = capture(argv)
+      local objs = {}
+      for line in out:gmatch("[^\r\n]+") do
+         local path = line:match("^%s*(.-)%s*$")
+         if path ~= "" then objs[#objs + 1] = path end
+      end
+      if #objs ~= #srcs then
+         fail(("titanc printed %d objects for %d C sources"):format(#objs, #srcs))
+      end
+      if p and p.objc then append(objs, compile_cocoa(o, objdir, sys.raw_cflags)) end
+      local final = o.out .. "/libcui-" .. o.platform .. ".a"
+      local changed = publish_archive(o, objs, final)
+      io.write(("libcui: %s (%d objects, %s)\n"):format(final, #objs, changed and "updated" or "unchanged"))
+      o.archive = final
+      return final
+   end)
 end
 
 ---------------------------------------------------------------------------
@@ -536,16 +774,23 @@ local function provider_flags()
    return { "-I", ROOT .. "/vendor/cui/include", "-I", ROOT .. "/src" }
 end
 
+-- libcui, then the provider (titanc --incremental), brought up to date with
+-- the current sources at most once per invocation. Every command that uses
+-- the archive or the provider calls this first.
 local function cmd_build(o)
-   local archive = cmd_libcui(o)
-   local argv = { o.titanc, "--incremental", "-j", tostring(o.jobs), "--tree", ROOT .. "/src", "-o", o.out }
-   if o.target == "browser" then append(argv, { "-T", "browser" }) end
-   append(argv, provider_flags(o))
-   append(argv, { "-X", archive })
-   if o.target ~= "browser" then append(argv, system_flags(o).libs) end
-   append(argv, o.roots)
-   run(argv)
-   io.write("provider: ", o.out, WINDOWS and "/cui.dll\n" or "/cui.so, cui.a\n")
+   if o.provider_fresh then return end
+   with_output_lock(o, function()
+      local archive = cmd_libcui(o)
+      local argv = { o.titanc, "--incremental", "-j", tostring(o.jobs), "--tree", ROOT .. "/src", "-o", o.out }
+      if o.target == "browser" then append(argv, { "-T", "browser" }) end
+      append(argv, provider_flags(o))
+      append(argv, { "-X", archive })
+      if o.target ~= "browser" then append(argv, system_flags(o).libs) end
+      append(argv, o.roots)
+      run(argv)
+      io.write("provider: ", o.out, WINDOWS and "/cui.dll\n" or "/cui.so, cui.a\n")
+      o.provider_fresh = true
+   end)
 end
 
 ---------------------------------------------------------------------------
@@ -590,9 +835,7 @@ local function cmd_lint(o)
       run(argv)
    end
    local exs = examples()
-   if #exs > 0 and not exists(o.out .. (WINDOWS and "/cui.dll" or "/cui.a")) then
-      fail("examples are linted against the built provider: run `build` first (" .. o.out .. ")")
-   end
+   if #exs > 0 then cmd_build(o) end   -- examples are linted against the current provider
    for _, ex in ipairs(exs) do
       local dir = ROOT .. "/examples/" .. ex
       argv = { o.titanc }
@@ -641,19 +884,17 @@ local function test_executables(o)
 end
 
 local function cmd_tests(o)
-   local archive = o.out .. "/libcui-" .. o.platform .. ".a"
-   if not exists(archive) then archive = cmd_libcui(o) end
+   cmd_build(o)   -- the archive for the provider tests, the provider for the examples'
    if is_dir(ROOT .. "/tests") then
       local argv = { o.titanc, "--incremental", "-j", tostring(o.jobs), "--test",
                      "--tree", ROOT .. "/src;" .. ROOT .. "/tests", "--test-dir", ROOT .. "/tests" }
       append(argv, provider_flags(o))
-      append(argv, { "-X", archive })
+      append(argv, { "-X", o.archive })
       append(argv, system_flags(o).libs)
       append(argv, { "-o", o.out .. "/tests", "--exe", o.out .. "/cui-tests" })
       run(argv)
    end
    local exs = examples()
-   if #exs > 0 and not exists(o.out .. (WINDOWS and "/cui.dll" or "/cui.a")) then cmd_build(o) end
    for _, ex in ipairs(exs) do
       local dir = ROOT .. "/examples/" .. ex
       if is_dir(dir .. "/tests") then
@@ -702,7 +943,7 @@ local function cmd_test(o)
 end
 
 local function cmd_examples(o)
-   if not exists(o.out .. (WINDOWS and "/cui.dll" or "/cui.a")) then cmd_build(o) end
+   cmd_build(o)
    local sys = system_flags(o)
    for _, ex in ipairs(examples()) do
       local dir = ROOT .. "/examples/" .. ex
@@ -818,6 +1059,120 @@ local function cmd_print_static_libs(o)
 end
 
 ---------------------------------------------------------------------------
+-- self-test: flag splitting, option operands, response-file quoting
+---------------------------------------------------------------------------
+
+-- How the Windows C runtime splits a command line (CommandLineToArgvW), which
+-- is how llvm-ar reads a response file on Windows.
+local function windows_words(s)
+   local words, buf, open, quoted = {}, {}, false, false
+   local i, n = 1, #s
+   while i <= n do
+      local c = s:sub(i, i)
+      if c == "\\" then
+         local j = i
+         while s:sub(j, j) == "\\" do j = j + 1 end
+         local count = j - i
+         if s:sub(j, j) == '"' then
+            buf[#buf + 1] = ("\\"):rep(count // 2)
+            if count % 2 == 1 then buf[#buf + 1] = '"'; j = j + 1 end   -- an escaped quote
+         else
+            buf[#buf + 1] = ("\\"):rep(count)
+         end
+         open, i = true, j
+      elseif c == '"' then
+         quoted, open, i = not quoted, true, i + 1
+      elseif c:match("%s") and not quoted then
+         if open then words[#words + 1] = table.concat(buf); buf = {}; open = false end
+         i = i + 1
+      else
+         buf[#buf + 1] = c
+         open, i = true, i + 1
+      end
+   end
+   if open then words[#words + 1] = table.concat(buf) end
+   return words
+end
+
+local function cmd_self_test(o)
+   local checks, failures = 0, 0
+   local function same(got, want, what)
+      checks = checks + 1
+      local ok = #got == #want
+      for i = 1, math.max(#got, #want) do if got[i] ~= want[i] then ok = false end end
+      if not ok then
+         failures = failures + 1
+         io.stderr:write("self-test: ", what, "\n  got:  ", cmdline(got), "\n  want: ", cmdline(want), "\n")
+      end
+   end
+   local function words(s) return assert(shell_words(s)) end
+   local function map(t, f) local r = {} for i, v in ipairs(t) do r[i] = f(v) end return r end
+
+   -- flag strings split like shell words
+   same(words([[-I/opt/my\ x11/include  -DX=1]]), { "-I/opt/my x11/include", "-DX=1" }, "pkg-config's escaped blanks")
+   same(words([[ -L "/opt/my x11/lib"	-l X11 ]]), { "-L", "/opt/my x11/lib", "-l", "X11" }, "double quotes, tabs")
+   same(words([['-L/opt/a b'"/c d" e\\f "g\"h" '' x\$y]]), { "-L/opt/a b/c d", "e\\f", 'g"h', "", "x$y" },
+      "adjacent quoting, escapes, an empty word")
+   same({ shell_words("-I'/opt/open") == nil and "refused" or "split" }, { "refused" }, "an unterminated quote")
+
+   -- an option keeps its operand, joined or separate, with blanks in the prefix
+   local x11 = SOURCES.platforms.x11
+   local want_c = { "-I", "/opt/my x11/include", "-D", "XTHREADS" }
+   local want_l = { "-L", "/opt/my x11/lib", "-l", "X11", "-l", "m", "-l", "dl", "-l", "pthread" }
+   local joined = platform_flags(x11, [[-I/opt/my\ x11/include -DXTHREADS]], [[-L/opt/my\ x11/lib -lX11]], "self-test")
+   local separate = platform_flags(x11, [[-I '/opt/my x11/include' -D XTHREADS]], [[-L "/opt/my x11/lib" -l X11]], "self-test")
+   same(joined.cflags, want_c, "joined -I/-D")
+   same(separate.cflags, want_c, "separate -I/-D")
+   same(joined.libs, want_l, "joined -L/-l (X11 named once)")
+   same(separate.libs, want_l, "separate -L/-l (X11 named once)")
+   same(separate.raw_cflags, { "-I", "/opt/my x11/include", "-D", "XTHREADS" }, "compiler words as written")
+   local cocoa = platform_flags(SOURCES.platforms.cocoa, [[-isystem /opt/s\ p -pthread]],
+      [[-framework Metal -Xlinker -rpath -Xlinker '/opt/r p' -Wl,-z,now -lm]], "self-test")
+   same(cocoa.cflags, { "--cflag=-isystem", "--cflag=/opt/s p", "--cflag=-pthread" }, "other compiler operands")
+   same(cocoa.libs, { "--ldflag=-framework", "--ldflag=Metal", "--ldflag=-Xlinker", "--ldflag=-rpath",
+      "--ldflag=-Xlinker", "--ldflag=/opt/r p", "--ldflag=-Wl,-z,now", "-l", "m",
+      "--ldflag=-framework", "--ldflag=Cocoa", "--ldflag=-framework", "--ldflag=QuartzCore",
+      "--ldflag=-framework", "--ldflag=OpenGL" }, "other linker operands")
+
+   -- quoted words read back as written: POSIX shell (print-static-libs),
+   -- GNU response files, Windows response files and command lines
+   local paths = { "/tmp/my dir/a.o", "/tmp/it's/b$c.o", [[/tmp/back\slash/"q".o]], "/plain/d.o", "@x" }
+   local posix = append(map(paths, tostring), { "" })
+   same(words(table.concat(map(posix, quote_posix), " ")), posix, "POSIX shell quoting")
+   same(words(table.concat(map(paths, gnu_word), "\n")), paths, "GNU response-file words")
+   local win = { [[C:\my dir\a.o]], [[C:\plain\b.o]], [[C:\trailing dir\]], [[C:\q"uote\c.o]], [[\\server\share\d.o]] }
+   same(windows_words(table.concat(map(win, quote_windows), "\r\n")), win, "Windows response-file words")
+
+   -- every archiver this build may use reads the response files this host writes
+   local ars = { (archive_tools(o)) }
+   local wasi = os.getenv("WASI_SDK_PATH")
+   if wasi and wasi ~= "" and exists(wasi .. "/bin/llvm-ar") then ars[#ars + 1] = wasi .. "/bin/llvm-ar" end
+   for _, ar in ipairs(ars) do
+      if not have(ar) then
+         io.write("self-test: ", ar, " not found; its response-file check is skipped\n")
+      elseif reads_response_files(ar) then
+         local dir = o.out .. "/self-test/a dir with spaces"
+         mkdir_p(dir)
+         local names = { "one member.o", "it's $two.o" }
+         local members = map(names, function(name) return dir .. "/" .. name end)
+         for _, m in ipairs(members) do write_file(m, "self-test\n") end
+         local archive = dir .. "/both.a"
+         os.remove(archive)
+         run_archiver(ar, "qc", archive, members)
+         local listed = {}
+         for name in (capture({ ar, "t", archive }) or ""):gmatch("[^\r\n]+") do listed[#listed + 1] = name end
+         same(listed, names, ar .. " reads the response file")
+         for _, m in ipairs(members) do os.remove(m) end
+         os.remove(archive)
+      else
+         io.write("self-test: ", ar, " takes no response files; it gets the objects as arguments\n")
+      end
+   end
+   if failures > 0 then fail(("self-test: %d of %d checks failed"):format(failures, checks)) end
+   io.write(("self-test: %d checks passed\n"):format(checks))
+end
+
+---------------------------------------------------------------------------
 
 local COMMANDS = {
    libcui = cmd_libcui,
@@ -831,8 +1186,14 @@ local COMMANDS = {
    ["check-sources"] = cmd_check_sources,
    ["print-static-libs"] = cmd_print_static_libs,
    ["print-out"] = function(o) io.write(o.out, "\n") end,
+   ["self-test"] = cmd_self_test,
 }
 
 local o = parse_args(arg)
 local fn = COMMANDS[o.command] or fail("unknown command " .. o.command)
-fn(o)
+local ok, err = xpcall(fn, debug.traceback, o)
+release_lock()
+if not ok then
+   io.stderr:write("build_cui: ", tostring(err), "\n")
+   os.exit(1)
+end

@@ -6,9 +6,13 @@
 #   make examples                build the examples, dynamic and (Unix) --static
 #   make screenshot              CUI_SCREENSHOT proof for every example
 #   make check-sources gen-check vendored source list / generated bindings up to date
+#   make self-test               build script and package-smoke preflight checks (no SDK needed)
 #
 # Outputs go to $(BUILD)/<platform>-<profile>/ (or exactly $(OUTPUT) when set),
-# so platforms, profiles and concurrent work never share build products.
+# so platforms, profiles and concurrent work never share build products. Every
+# target that consumes the cui archive or provider brings them up to date with
+# the current sources first, and invocations sharing an output directory take
+# turns, so `make -j build test examples` is safe.
 
 LUA ?= lua
 TITANC ?= titanc
@@ -25,15 +29,22 @@ BUILD_CUI = $(LUA) scripts/build_cui.lua --titanc "$(TITANC)" --jobs $(TITAN_JOB
 	$(if $(ROOTS),--roots $(ROOTS))
 
 .PHONY: all build libcui lint lint-browser tests test examples screenshot check-sources \
-	print-static-libs print-out gen gen-check vendor vendor-verify package-smoke clean
+	print-static-libs print-out self-test gen gen-check vendor vendor-verify package-smoke clean
 
 all: build
+
+# The provider first, once, in one make run; each target still refreshes what it uses.
+lint tests test examples screenshot: build
 
 build libcui lint lint-browser tests examples screenshot check-sources print-static-libs print-out:
 	+$(BUILD_CUI) $@
 
 test:
 	+$(BUILD_CUI) test $(if $(TEST_ARGS),-- $(TEST_ARGS))
+
+self-test:
+	$(BUILD_CUI) self-test
+	bash .github/scripts/package-smoke-selftest.sh
 
 gen:
 	$(LUA) tools/gen_cui_bindings.lua
