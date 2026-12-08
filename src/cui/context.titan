@@ -6,6 +6,7 @@ record Context
   local sw: foreign *cui_sw_renderer
   local const owns: boolean
   local owner: value
+  local waker: (function())?          -- a borrowed context's owner wake (I1); nil offscreen
   local state: integer
   local width: integer
   local height: integer
@@ -39,8 +40,8 @@ end
 local function new_context(owns: boolean): Context
   const dispatch: owned *cui_titan_dispatch = foreign cui_titan_dispatch.new()
   dispatch.serial = new_serial()
-  return { raw = nil, sw = nil, owns = owns, owner = nil, state = STATE_CLOSED, width = 0, height = 0, scale = 1.0,
-           ended_once = false, roots = {}, textures = {}, scopes = 0, frame_gen = 0, dispatch = dispatch,
+  return { raw = nil, sw = nil, owns = owns, owner = nil, waker = nil, state = STATE_CLOSED, width = 0, height = 0,
+           scale = 1.0, ended_once = false, roots = {}, textures = {}, scopes = 0, frame_gen = 0, dispatch = dispatch,
            callback = CALLBACK_NONE, cb_failed = false, cb_error = nil, cb_trace = nil, hook = nil, route = nil,
            paints = {}, labels = {}, file_lists = {}, tree_labels = {}, tree_drops = {} }
 end
@@ -54,6 +55,13 @@ end
 --- Bind a borrowed context to its owner (traced edge: keeps the owner alive while the context is reachable).
 local function set_owner(ui: Context, owner: value)
   ui.owner = owner
+end
+
+--- I1: the owner's wake, called after `request_redraw`/`request_wakeup` on a borrowed context
+-- updated CUI, so an owner parked in its frame wait re-plans to the earliest deadline. The waker
+-- must neither wait nor raise. Offscreen contexts have none (they never start Tasks).
+local function set_owner_waker(ui: Context, waker: (function())?)
+  ui.waker = waker
 end
 
 -- Arrays are cleared in place: Titan Arrays never shrink their storage, so clearing
@@ -158,6 +166,7 @@ local function release_detached(ui: Context)
   clear_frame_callbacks(ui)
   ui.hook = nil
   ui.route = nil
+  ui.waker = nil
 end
 
 -- Teardown of an offscreen context (explicit close and GC finalizer): idempotent, allocation-free,
@@ -475,14 +484,20 @@ function Context:next_wakeup(): float
   return ffi.cui_next_wakeup(raw_live(self))
 end
 
---- Ask for another frame as soon as possible.
+--- Ask for another frame as soon as possible (from any Task on the UI thread: a window
+-- waiting for input wakes up).
 function Context:request_redraw()
   ffi.cui_request_redraw(raw_live(self))
+  const wake? = self.waker
+  if wake ~= nil then wake() end
 end
 
---- Ask for a frame within `seconds` even without input.
+--- Ask for a frame within `seconds` even without input (from any Task on the UI thread: a
+-- waiting window re-plans to the earliest deadline).
 function Context:request_wakeup(seconds: float)
   ffi.cui_request_wakeup(raw_live(self), seconds)
+  const wake? = self.waker
+  if wake ~= nil then wake() end
 end
 
 --- Key pressed this frame (with repeat).

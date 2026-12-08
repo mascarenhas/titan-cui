@@ -64,6 +64,7 @@ local record Waiter
   local on_poll: function(uv.poll_t, integer, integer)
   local on_timer: function(uv.timer_t)
   local cancel: function()
+  local reap: function(uv.timer_t)
 end
 
 local function fail_wait(what: string, status: integer)
@@ -106,33 +107,52 @@ local function uv_events(bits: integer): integer
   return events
 end
 
--- Created on the owner's first embedded wait (inside its Task); closed by explicit close.
-local function new_waiter(): Waiter
-  const loop = async.current_loop()
-  const tm = uv.timer_t()
-  const tm_view = tm:as_handle_t()
-  const st = uv.timer_init(loop, tm)
-  if st < 0 then
-    if tm_view:is_initialized() then uv.close(tm_view, nil) end
-    fail_wait("timer_init", st)
-  end
-  const poll = uv.poll_t()
-  const w: Waiter = { poll = poll, poll_view = poll:as_handle_t(), poll_fd = FD_NONE, timer = tm, timer_view = tm_view,
-                      token = async.ResumeToken("cui.app"), task = nil, fired = 0, closed = false,
-                      on_poll = ignore_poll, on_timer = ignore_timer, cancel = ignore }
-  w.on_poll = function (_: uv.poll_t, status: integer, events: integer) win(w, cui_bits(status, events)) end
-  w.on_timer = function (_: uv.timer_t) win(w, 0) end
-  w.cancel = function () disarm(w) end
-  return w
-end
-
--- Close the waiter's handles (explicit close only, V-N3): no Titan allocation, never raises.
+-- Close the waiter's handles (explicit close, or its own reap timer after abandonment; V-N3):
+-- no Titan allocation, never raises.
 local function close_waiter(w: Waiter)
   if w.closed then return end
   disarm(w)
   w.closed = true
-  if w.poll_fd >= 0 then uv.close(w.poll_view, nil) end
-  uv.close(w.timer_view, nil)
+  if w.poll_fd >= 0 and w.poll_view:is_initialized() and not uv.is_closing(w.poll_view) then
+    uv.close(w.poll_view, nil)
+  end
+  if w.timer_view:is_initialized() and not uv.is_closing(w.timer_view) then uv.close(w.timer_view, nil) end
+end
+
+-- An abandoned App's waiter (from the App's GC finalizer, P2C-5): the loop roots its uv handles,
+-- so collecting the App cannot release them. The finalizer only starts the waiter's own timer
+-- (allocation-free); its `reap` callback then closes both handles on the owner loop at the next
+-- loop turn, whatever the display does. If the loop no longer runs (the Runtime is retiring), its
+-- shutdown closes them.
+local function abandon_waiter(w: Waiter)
+  if w.closed then return end
+  disarm(w)
+  if not w.timer_view:is_initialized() or uv.is_closing(w.timer_view) then return end
+  uv.timer_start(w.timer, w.reap, 0, 0)
+end
+
+-- Created on the owner's first embedded wait (inside its Task). Every Titan object (the
+-- handle owners, the Waiter, its token and callbacks) exists before the first uv handle is
+-- initialized, so no later allocation failure can strand an initialized handle (P2C-5).
+local function new_waiter(): Waiter
+  const loop = async.current_loop()
+  const tm = uv.timer_t()
+  const poll = uv.poll_t()
+  const w: Waiter = { poll = poll, poll_view = poll:as_handle_t(), poll_fd = FD_NONE, timer = tm,
+                      timer_view = tm:as_handle_t(), token = async.ResumeToken("cui.app"), task = nil, fired = 0,
+                      closed = false, on_poll = ignore_poll, on_timer = ignore_timer, cancel = ignore,
+                      reap = ignore_timer }
+  w.on_poll = function (_: uv.poll_t, status: integer, events: integer) win(w, cui_bits(status, events)) end
+  w.on_timer = function (_: uv.timer_t) win(w, 0) end
+  w.cancel = function () disarm(w) end
+  w.reap = function (_: uv.timer_t) close_waiter(w) end
+  const st = uv.timer_init(loop, tm)
+  if st < 0 then
+    w.closed = true
+    if w.timer_view:is_initialized() then uv.close(w.timer_view, nil) end
+    fail_wait("timer_init", st)
+  end
+  return w
 end
 
 --- A window and its UI context.
@@ -164,13 +184,14 @@ local function App:wake()
 end
 
 -- The only teardown path (explicit close and GC finalizer): allocation-free, never raises.
--- Order: wake a parked owner (its frame() returns false) and, on explicit close, close the
--- waiter's uv handles; detach the borrowed Context (no Titan use of the native context from
--- here); destroy the native App while the frame roots are still alive (cui_app_destroy ends
--- an open frame itself, cui_app.c:185); then release the roots in place. Destroying the App
--- also clears CUI's current app, which is what admits the next `create` (Decision 23). The
--- finalizer leaves the (inactive) uv handles to their owners: it never runs while the owner
--- Task is parked, because the parked frame() holds the App.
+-- Order: wake a parked owner (its frame() returns false) and retire the waiter's uv handles
+-- (closed now on explicit close; from the waiter's own timer at the next loop turn after
+-- abandonment, P2C-5: the finalizer never runs while the owner is parked, because the parked
+-- frame() holds the App); detach the borrowed Context (no Titan use of the native context from
+-- here, and no owner waker); destroy the native App while the frame roots are still alive
+-- (cui_app_destroy ends an open frame itself, cui_app.c:185); then release the roots in place.
+-- Destroying the App also clears CUI's current app, which is what admits the next `create`
+-- (Decision 23).
 local function retire_app(app: App, explicit: boolean)
   if app.phase == PHASE_CLOSING or app.phase == PHASE_CLOSED then return end
   app.phase = PHASE_CLOSING
@@ -181,7 +202,7 @@ local function retire_app(app: App, explicit: boolean)
   const w? = app.waiter
   if w ~= nil then
     win(w, 0)
-    if explicit then close_waiter(w) end
+    if explicit then close_waiter(w) else abandon_waiter(w) end
   end
   cui.detach(app.ctx)
   if raw ~= nil then ffi.cui_app_destroy(raw) end
@@ -272,6 +293,9 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
                      idle_ms = idle_ms, app_id = app_id, backend_name = backend, holds_slot = false, embed = false,
                      waiter = nil }
   cui.set_owner(ctx, app)
+  -- I1 (P2C-2): `request_redraw`/`request_wakeup` on the borrowed Context, from any Task, wake
+  -- an owner parked in its embedded wait, which re-plans to the earliest deadline.
+  cui.set_owner_waker(ctx, function () app:wake() end)
   gc.finalizable<|value|>(app, finalize_app)
   local desc = foreign cui_app_desc.new()
   if title ~= nil then desc.title = title end
@@ -329,7 +353,8 @@ end
 
 -- N1 (design §9.2, §16.3): bound every in-Task platform wait; uv.loop_alive does not
 -- see Tasks queued in the scheduler's current batch, so the idle cap always applies.
-local function service_async(self: App)
+-- Returns the cap in seconds for cui_app_frame_wait.
+local function service_async(self: App): float
   -- Pass 1 runs Tasks already queued. Pass 2 waits on a zero-length libuv timer, so
   -- completions of earlier-due timers queue their Tasks ahead of this one and run
   -- before the platform wait instead of after it.
@@ -338,7 +363,7 @@ local function service_async(self: App)
   local ms = self.idle_ms
   local passes = 2
   while true do
-    if self.raw == nil then return end
+    if self.raw == nil then break end
     const loop = async.current_loop()
     if not uv.loop_alive(loop) then break end
     const t = uv.backend_timeout(loop)
@@ -351,7 +376,7 @@ local function service_async(self: App)
       break
     end
   end
-  ffi.cui_request_wakeup(ffi.cui_app_ui(self.raw), ms / 1000.0)
+  return ms / 1000.0
 end
 
 local function App:waiter_of(): Waiter
@@ -366,16 +391,11 @@ local const KEEPALIVE_S: float = 3600.0
 
 -- Park the owner until the descriptor reports `events` (CUI bits), `timeout` seconds pass
 -- (< 0: no deadline) or a wake; returns the CUI bits that fired (0: deadline or wake). Every
--- exit stops both watches; an exit by raise (cancellation, a failed watch) also cancels CUI's
--- prepared wait, so a cancelled preparation never reaches a read.
+-- exit, normal or by raise (cancellation, a failed watch), stops both watches. CUI's prepared
+-- wait is not this function's: embedded_frame owns it.
 local function App:park(w: Waiter, fd: integer, events: integer, timeout: float): integer
   const task = async.running()
-  local done = false
-  defer do
-    disarm(w)
-    const raw = self.raw
-    if not done and raw ~= nil then ffi.cui_app_poll_cancel(raw) end
-  end
+  defer disarm(w)
   w.fired = 0
   if fd >= 0 then
     if w.poll_fd == FD_NONE then
@@ -409,16 +429,12 @@ local function App:park(w: Waiter, fd: integer, events: integer, timeout: float)
   end
   w.task = task
   async.suspend(w.token, w.cancel)
-  done = true
   return w.fired
 end
 
--- Embedded frame (X11, Wayland, headless, from the owner Task; design §5.4): present, then
--- prepare / park / dispatch until CUI says the next frame begins, then begin. While idle
--- the UI Task never blocks in C (presenting with vsync and modal dialogs still do). There is
--- no Titan-side redraw latch: request_redraw sets CUI's own flag, which the next prepare or
--- dispatch reads, and wakes the parked owner; CUI anchors every deadline once per frame.
-local function App:embedded_frame(): boolean
+-- Present the open frame (paint runs here, published) and end it; a stored paint or upload
+-- failure is raised now, before any wait. Returns false once the window closed or quit.
+local function App:present(): boolean
   const ctx = self.ctx
   const raw = self.raw
   local running = false
@@ -429,38 +445,13 @@ local function App:embedded_frame(): boolean
     self:enter_phase(PHASE_IDLE)
   end
   cui.rethrow(ctx)
-  if not running then return false end
-  const w = self:waiter_of()
-  local waited = false
-  local st = POLL_WAIT
-  while st ~= POLL_BEGIN do
-    local p = foreign cui_app_poll.new()
-    st = ffi.cui_app_poll_prepare(raw, p)                       -- never runs app code
-    if st == POLL_STOPPED then return false end
-    local fired = 0
-    if st == POLL_WAIT then
-      const fd: integer = p.fd
-      const events: integer = p.events
-      const timeout: float = p.timeout
-      fired = self:park(w, fd, events, timeout)
-      waited = true
-      if self.raw == nil then return false end                   -- closed while parked
-    end
-    cui.host_begin(ctx)
-    cui.publish(ctx, function ()                                 -- input hooks run here
-      const prev = cui.enter_callback(ctx, cui.CALLBACK_WAIT)
-      defer cui.leave_callback(ctx, prev)
-      st = ffi.cui_app_poll_dispatch(raw, fired)
-    end)
-    cui.rethrow(ctx)
-    if st == POLL_STOPPED then return false end
-  end
-  if not waited then
-    -- Binding addendum §3: a frame due at once (animation at the display rate, queued input)
-    -- still lets ready Tasks, due timers and I/O run before it begins.
-    self:park(w, FD_NONE, 0, 0.0)
-    if self.raw == nil then return false end
-  end
+  return running
+end
+
+-- Begin the next frame: the deferred-destroy barrier, then cui_app_frame_begin (published).
+local function App:begin(): boolean
+  const ctx = self.ctx
+  const raw = self.raw
   cui.host_begin(ctx)
   cui.publish(ctx, function ()
     cui.destroy_textures(ctx)
@@ -471,37 +462,99 @@ local function App:embedded_frame(): boolean
   return true
 end
 
+-- Embedded frame (X11, Wayland, headless, from the owner Task; design §5.4): present, then
+-- prepare / park / dispatch until CUI says the next frame begins, then begin. While idle
+-- the UI Task never blocks in C (presenting with vsync and modal dialogs still do). There is
+-- no Titan-side redraw latch: request_redraw sets CUI's own flag, which the next prepare or
+-- dispatch reads, and wakes the parked owner; CUI anchors every deadline once per frame.
+local function App:embedded_frame(): boolean
+  if not self:present() then return false end
+  const ctx = self.ctx
+  const raw = self.raw
+  const w = self:waiter_of()
+  local p = foreign cui_app_poll.new()
+  local st = POLL_WAIT
+  local fired = 0
+  local armed = false                                -- a prepared wait not yet handed to dispatch
+  -- Allocated before the first prepare: nothing between a prepare and its dispatch allocates.
+  const dispatch = function ()                       -- input hooks run here
+    const prev = cui.enter_callback(ctx, cui.CALLBACK_WAIT)
+    defer cui.leave_callback(ctx, prev)
+    armed = false
+    st = ffi.cui_app_poll_dispatch(raw, fired)
+  end
+  -- The single owner of CUI's prepared wait (P2C-4): every exit that did not hand it to
+  -- dispatch (a raise from the park, cancellation, a refused publication) ends it here, unless
+  -- the App was destroyed meanwhile (cui_app_destroy ends it).
+  defer if armed and self.raw ~= nil then ffi.cui_app_poll_cancel(raw) end
+  local waited = false
+  while true do
+    st = ffi.cui_app_poll_prepare(raw, p)            -- never runs app code
+    armed = st == POLL_WAIT
+    if st == POLL_STOPPED then return false end
+    if st == POLL_BEGIN then
+      if waited then break end
+      -- Binding addendum §3: a frame due at once (animation at the display rate, queued input)
+      -- still lets ready Tasks, due timers and I/O run before it begins. They may quit or close
+      -- the App: the next prepare (or the check below) sees it.
+      self:park(w, FD_NONE, 0, 0.0)
+      waited = true
+      if self.raw == nil then return false end
+    else
+      const fd: integer = p.fd
+      const events: integer = p.events
+      const timeout: float = p.timeout
+      fired = self:park(w, fd, events, timeout)
+      waited = true
+      if self.raw == nil then return false end       -- closed while parked
+      cui.host_begin(ctx)
+      cui.publish(ctx, dispatch)
+      cui.rethrow(ctx)
+      if st == POLL_STOPPED then return false end
+      if st == POLL_BEGIN then break end
+    end
+  end
+  return self:begin()
+end
+
+-- Bounded frame (N1 on Windows and macOS, or an App outside any Task): the same split phases,
+-- so a paint failure raises before the wait; from a Task, ready Tasks run first and the wait
+-- is capped (design §9.2).
+local function App:bounded_frame(task: value): boolean
+  if not self:present() then return false end
+  local cap = -1.0
+  if task ~= nil then
+    cap = service_async(self)
+    if self.raw == nil then return false end
+  end
+  const ctx = self.ctx
+  const raw = self.raw
+  local running = false
+  cui.host_begin(ctx)
+  cui.publish(ctx, function ()                       -- input hooks run here
+    const prev = cui.enter_callback(ctx, cui.CALLBACK_WAIT)
+    defer cui.leave_callback(ctx, prev)
+    running = ffi.cui_app_frame_wait(raw, cap)
+  end)
+  cui.rethrow(ctx)
+  if not running or self.raw == nil then return false end
+  return self:begin()
+end
+
 --- Present the previous frame, wait for input or work, and begin the next frame. A paint
--- or input hook error is raised from here after the frame transition completed.
+-- error is raised from here after the present, before any wait; an input hook error after
+-- the wait, before the next frame begins.
 -- @return False once the window was closed or `quit` was called.
 -- @cui_origin include/cui/cui_app.h::cui_app_frame
 function App:frame(): boolean
   self:host("App:frame")
-  const ctx = self.ctx
-  cui.check_no_scope(ctx, "App:frame")
+  cui.check_no_scope(self.ctx, "App:frame")
   const task = current_task()
   if self.owner_task ~= nil and task ~= self.owner_task then
     raise cui.Error { operation = "app.owner", message = "App:frame called from a Task that does not own the App" }
   end
   if task ~= nil and self.owner_task ~= nil and self.embed then return self:embedded_frame() end
-  if task ~= nil then
-    service_async(self)
-    if self.raw == nil then return false end
-  end
-  const raw = self.raw
-  local running = false
-  cui.host_begin(ctx)
-  -- Present (paint), the platform wait (input hooks), begin; then the deferred-destroy barrier.
-  cui.publish(ctx, function()
-    const prev = cui.enter_callback(ctx, cui.CALLBACK_WAIT)
-    defer cui.leave_callback(ctx, prev)
-    running = ffi.cui_app_frame(raw)
-    cui.destroy_textures(ctx)
-  end)
-  cui.frame_ended(ctx)
-  if running then self:enter_phase(PHASE_OPEN) else self:enter_phase(PHASE_IDLE) end
-  cui.rethrow(ctx)
-  return running
+  return self:bounded_frame(task)
 end
 
 --- How `frame()` waits when called from the owner Task: "embedded" (inside the async

@@ -1,0 +1,34 @@
+--- Running test code outside any Task: on the loop's main thread, inside a uv timer callback
+-- (no current Task there, so `cui.app` sees wake mode "blocking", and main-thread-only uv
+-- calls such as `uv.walk` are allowed).
+-- @module support.outside
+local async = import "async"
+local uv = import "uv"
+
+--- Run `body` from a uv timer callback and wait for it; re-raises its error with its traceback.
+-- @param body The code to run (must not wait: it runs below the event loop).
+function run(body: function())
+  const loop = async.current_loop()
+  const timer = uv.timer_t()
+  const st = uv.timer_init(loop, timer)
+  if st < 0 then raise "support.outside: timer_init failed: " .. uv.err_name(st) end
+  defer uv.close(timer:as_handle_t(), nil)
+  const task = async.running()
+  const token = async.ResumeToken("support.outside")
+  local failed = false
+  local err: value = nil
+  local trace = ""
+  const started = uv.timer_start(timer, function (_: uv.timer_t)
+    do
+      body()
+    catch
+      failed = true
+      err = error
+      trace = traceback
+    end
+    task:resume(token)
+  end, 0, 0)
+  if started < 0 then raise "support.outside: timer_start failed: " .. uv.err_name(started) end
+  async.suspend(token)
+  if failed then raise err, trace end
+end

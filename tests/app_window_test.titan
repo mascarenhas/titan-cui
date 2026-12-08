@@ -16,6 +16,7 @@ local theme = import "cui.theme"
 local thread = import "thread"
 local timer = import "timer"
 local off = import "support.offscreen"
+local outside = import "support.outside"
 
 local function describe(err: value): string
   if err is cui.Error then return (err as cui.Error):text() end
@@ -25,10 +26,10 @@ end
 -- Test windows animate continuously unless `still`: an embedded frame() (X11, Wayland, headless)
 -- returns only on input, a redraw request or a deadline, so a static scene would park forever.
 local function create_app(title: string, width: integer?, height: integer?, idle_ms: integer?,
-                          min_side: integer?, still: boolean?): app.App
+                          min_side: integer?, still: boolean?, poll_ms: integer?): app.App
   do
     return app.create { title = title, width = width or 320, height = height or 240, hidden = true,
-                        async_idle_ms = idle_ms, min_width = min_side, min_height = min_side,
+                        async_idle_ms = idle_ms, async_poll_ms = poll_ms, min_width = min_side, min_height = min_side,
                         continuous = not still }
   catch
     if os.getenv("CUI_REQUIRE_APP") == "1" then
@@ -184,7 +185,10 @@ function test_resize_and_failed_capture(_: test.Context)
   settle(window, 3, label_body)
   window:set_size(240, 180)
   local resized = false
-  for _ = 1, 120 do
+  -- Bounded by time, not frame count: a continuous window can take many quick frames before
+  -- the window system reports the new size.
+  const give_up = now_ms() + 3000
+  while now_ms() < give_up do
     test.assert(window:frame(), "frame while resizing")
     label_body(window:ui())
     const vs = window:ui():viewport_size()
@@ -456,4 +460,67 @@ function test_window_layout_renders(_: test.Context)
   test.assert(window:backend() ~= "", "backend name: " .. window:backend())
   const shot? = window:screenshot()
   test.assert(shot ~= nil and count_content(shot) > 200, "window content captured")
+end
+
+-- P2C-4: a paint failure raises from frame() right after the present, before any wait. The
+-- window is still and idle with 5 s caps, so waiting first would take seconds (N1) or forever
+-- (embedded).
+function test_paint_failure_raises_before_waiting(_: test.Context)
+  const window = create_app("paint-fail", nil, nil, 5000, nil, true, 5000)
+  defer window:close()
+  settle(window, 2, label_body)
+  draw.canvas(window:ui(), "boom", cui.px(10.0), cui.px(10.0), function (_: draw.DrawList, _w: float, _h: float)
+    raise "paint failed"
+  end)
+  const t0 = now_ms()
+  local got = "<no error>"
+  do window:frame() catch got = describe(error) end
+  const elapsed = now_ms() - t0
+  test.assert(got == "paint failed", "the paint failure propagates, got " .. got)
+  test.assert(elapsed < 1000, "raised " .. elapsed .. " ms after the present, before the wait (" .. window:wake_mode() .. ")")
+  window:request_redraw()
+  test.assert(window:frame(), "the next frame opens")
+end
+
+-- P2C-4: the same for an App outside any Task (wake mode "blocking": here created and driven from
+-- a uv callback), whose idle wait has no cap at all: waiting first would never return.
+function test_paint_failure_raises_before_waiting_without_a_task(_: test.Context)
+  local mode = ""
+  local create_error: value = nil
+  local got = "<no error>"
+  local elapsed = -1
+  local reopened = false
+  outside.run(function ()
+    local opened: app.App? = nil
+    do
+      opened = app.create { title = "blocking", width = 160, height = 120, hidden = true }
+    catch
+      create_error = error
+      return
+    end
+    const window = opened as app.App
+    defer window:close()
+    mode = window:wake_mode()
+    if mode ~= "blocking" then return end
+    window:request_redraw()
+    test.assert(window:frame(), "the first blocking frame")
+    draw.canvas(window:ui(), "boom", cui.px(10.0), cui.px(10.0), function (_: draw.DrawList, _w: float, _h: float)
+      raise "paint failed"
+    end)
+    const t0 = now_ms()
+    do window:frame() catch got = describe(error) end
+    elapsed = now_ms() - t0
+    window:request_redraw()
+    reopened = window:frame()
+  end)
+  if create_error ~= nil then
+    if os.getenv("CUI_REQUIRE_APP") == "1" then
+      raise "app.create failed in a required cell: " .. describe(create_error)
+    end
+    test.skip("no window backend available: " .. describe(create_error))
+  end
+  test.assert(mode == "blocking", "an App made outside any Task waits blocking, got " .. mode)
+  test.assert(got == "paint failed", "the paint failure propagates, got " .. got)
+  test.assert(elapsed >= 0 and elapsed < 1000, "raised " .. elapsed .. " ms after the present, before the wait")
+  test.assert(reopened, "the next blocking frame opens")
 end
