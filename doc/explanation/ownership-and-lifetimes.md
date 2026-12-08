@@ -31,8 +31,12 @@ Strings, item arrays and drawing commands you pass to CUI are copied into CUI's 
 
 ## Images
 
-`draw.create_image` and `files.load_image` return an `Image` owned by one context's renderer. `image:close()` is deferred until nothing reads the frame that may draw it: for an offscreen context, until the next `begin_frame`, so repeated `render_rgba` calls still see it; for a window, until the frame has been presented. Closing the context or window discards pending images with it. Drawing a closed image raises `image.closed`; drawing an image in another context raises `image.context`.
+`draw.create_image` and `files.load_image` return an `Image` owned by one context's renderer. `image:close()` is deferred until nothing reads the frame that may draw it: the paint functions of the frame in which you close it still draw it, and its texture is destroyed when the next frame begins (`begin_frame`, or `app:frame()` after presenting), so repeated `render_rgba` calls still see it. `Context:close()` destroys pending images; closing a window discards them with its renderer. Drawing an image closed in an earlier frame raises `image.closed`; drawing an image of another context raises `image.context`.
 
 ## Drawing handles
 
-The `DrawList` a paint function receives is valid only during that call. Keeping it and using it later, even during another paint, raises `draw.expired`. If a paint function raises, that canvas draws nothing for the frame and the error propagates.
+The `DrawList` a paint function receives is valid only during that call. Keeping it and using it later, even during another paint, raises `draw.expired`. If a paint function raises, what it drew before the error stays, the clips it pushed are popped, and the error is raised from the call that ended the frame.
+
+## Callbacks
+
+Paint functions, input hooks and routes are kept only as long as CUI may call them: a paint function for the frame that registered it, an input hook until you replace it or close the context. CUI never receives a pointer into Titan memory that outlives the call it was given to; text passed to a callback (`InputEvent.text`) is a copy. See [callbacks](callbacks.md).

@@ -1,0 +1,135 @@
+# `cui.web` reference
+
+Browser only (rock `titan-cui-browser`). A CUI overlay drawn into a WebGL2 context the page owns: a HUD over a game, a map or a 3D scene. Everything else in the browser goes through the target-neutral [`cui.app`](cui-app.md); see [build and host a browser app](../how-to/browser.md) and [the browser presenter](../explanation/browser-presenter.md).
+
+```titan
+local web = import "cui.web"
+```
+
+The page drives the HUD: it owns the canvas, its events, and the frame timing. The `Hud` registers no listeners and requests no animation frames. Forward input with the `input_*` methods of `hud:ui()` between frames.
+
+```titan
+local hud = web.attach_hud(gl)          -- gl: the page's WebGL2RenderingContext, as a browser handle
+defer hud:close()
+-- every page frame:
+hud:begin_frame(css_width, css_height, dpr, dt)
+local ui = hud:ui()
+controls.button(ui, "Pause")
+hud:end_frame()
+-- after every scene redraw, until the next begin_frame:
+hud:render(0, 0, width_px, height_px)
+```
+
+The page grants the context's methods by composing `cui.bindings.mjs` (its `WebGL2RenderingContext` members) and passes the context itself as a custom binding, for example `bindings.hudgl = gl`, read with `browser.binding("hudgl")`.
+
+## Declarations
+
+### `Hud`
+
+```titan
+record Hud
+end
+```
+
+A CUI context drawing into a host WebGL2 context.
+
+### `attach_hud`
+
+```titan
+function attach_hud(gl: browser.BrowserHandle, theme: cui.ThemeMode?, accent: cui.Accent?): Hud
+```
+
+Attach a CUI overlay to the host's WebGL2 context `gl`. The Hud borrows `gl`: it never closes the handle, and the page must keep the context alive until `close`. Builds the Hud's program, vertex array and buffers in `gl`.
+
+Parameters: `gl`, a WebGL2RenderingContext handle; `theme`, `cui.THEME_LIGHT` (default) or `cui.THEME_DARK`; `accent`, `cui.ACCENT_*`.
+
+Returns: the Hud; close it with `defer hud:close()`.
+
+Raises: `cui.Error` `hud.create` when the WebGL2 setup or the CUI context fails.
+
+### `Hud:ui`
+
+```titan
+function Hud:ui(): cui.Context
+```
+
+The Hud's UI context: widgets between `begin_frame` and `end_frame`, input between frames.
+
+### `Hud:begin_frame`
+
+```titan
+function Hud:begin_frame(css_width: float, css_height: float, dpr: float, dt: float)
+```
+
+Begin a frame of `css_width` x `css_height` points at `dpr` device pixels per point. `dt` is the time since the previous frame in seconds (values outside (0, 3600) count as 1/60).
+
+Raises: `hud.begin_frame` when a side is outside 1..16384 points or its physical size outside 1..16384 pixels; `frame.open` when a frame is already open; `callback.reentry` inside a CUI callback; `hud.closed` after `close`.
+
+### `Hud:end_frame`
+
+```titan
+function Hud:end_frame()
+```
+
+End the frame: layout, paint callbacks and texture uploads run here.
+
+Raises: `frame.closed` without an open frame; `frame.scope` inside a closure scope body; `callback.reentry` inside a CUI callback; the first failure of a callback that ran during the frame, with its original trace.
+
+### `Hud:render`
+
+```titan
+function Hud:render(x: integer, y: integer, w: integer, h: integer)
+```
+
+Draw the last ended frame into the default framebuffer at the viewport (`x`, `y`, `w`, `h`), in pixels with a lower-left origin. `w` and `h` must equal the frame's pixel size (`floor(css_width * dpr + 0.5)` and the same for the height). One pass, no clear. Repeat it after every scene redraw until the next `begin_frame`.
+
+Raises: `frame.none` before the first `end_frame` or while a frame is open; `hud.render` when `w` x `h` is not the frame's pixel size.
+
+### `Hud:object_count`
+
+```titan
+function Hud:object_count(): integer
+```
+
+GL objects the Hud currently owns: its program, vertex array, two buffers, and one texture per live CUI texture.
+
+### `Hud:close`
+
+```titan
+function Hud:close()
+```
+
+Close the Hud (idempotent). Destroys the queued textures, then the CUI context, then deletes exactly the GL objects the Hud created. Host objects are never touched.
+
+Raises: `frame.scope` inside a closure scope body; `callback.reentry` inside a CUI callback.
+
+### `Hud:is_closed`
+
+```titan
+function Hud:is_closed(): boolean
+```
+
+Whether `close` ran.
+
+## GL state contract
+
+`render` reads no host state. On entry it sets everything it uses:
+
+- the default draw framebuffer (`bindFramebuffer(DRAW_FRAMEBUFFER, null)`);
+- viewport and scissor box on the given rectangle;
+- `BLEND` on with `blendEquation(FUNC_ADD)` and `blendFuncSeparate(ONE, ONE_MINUS_SRC_ALPHA, ONE, ONE_MINUS_SRC_ALPHA)` (premultiplied alpha);
+- `DEPTH_TEST`, `CULL_FACE`, `STENCIL_TEST` and `RASTERIZER_DISCARD` off, color mask all true;
+- its program and vertex array, texture unit 0;
+- `UNPACK_ALIGNMENT` 1, `UNPACK_ROW_LENGTH` and the `UNPACK_SKIP_*` values 0, no Y flip or premultiplication, no `PIXEL_UNPACK_BUFFER`.
+
+On exit, including an exit by raise, it leaves:
+
+- no program, vertex array, `ARRAY_BUFFER` or 2D texture bound;
+- `BLEND` and `SCISSOR_TEST` off;
+- texture unit 0, no unpack buffer, and the unpack pixel-store values above.
+
+Texture uploads CUI makes at other times (`begin_frame`, `end_frame`, image calls) change only the active texture unit (to 0), the 2D texture binding (to none), the unpack buffer (to none) and the unpack pixel-store values above. Re-establish the scene's own state after any Hud call. The Hud never clears and never reads pixels back; it has no screenshot.
+
+## Lifetime
+
+A Hud dropped without `close` is retired by its finalizer: the CUI context is destroyed, but no GL call runs from a finalizer, so the Hud's GL objects stay in the context until the page discards it. `close` is the supported path.

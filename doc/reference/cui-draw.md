@@ -1,6 +1,6 @@
 # `cui.draw` reference
 
-Custom painting with `draw.canvas` and textures with `Image`. On Titan 0.6.4 the paint function runs immediately, before layout, with the predicted canvas size, and its commands are replayed at the final position during the frame end; it must only draw (any other `cui` call inside it raises `draw.reentry`).
+Custom painting with `draw.canvas` and textures with `Image`. The paint function runs while the frame ends (`Context:end_frame`, `app:frame()`, `app:screenshot()`), after layout, with the canvas's final rectangle; it must only draw: widgets, frame operations, closing and image creation raise `callback.reentry` inside it (see [callbacks](../explanation/callbacks.md)). Its error is raised from the call that ended the frame.
 
 ```titan
 local draw = import "cui.draw"
@@ -55,13 +55,23 @@ function Image:is_closed(): boolean
 
 Whether the image was closed (or its context was).
 
+### `Image:is_lost`
+
+```titan
+function Image:is_lost(): boolean
+```
+
+True after the browser's WebGL context was lost and restored: the image's pixels are gone,
+and `update` and `close` no longer reach the GPU. Create a new image (texture ids are never
+reused). Always false natively and after `close`.
+
 ### `Image:close`
 
 ```titan
 function Image:close()
 ```
 
-Release the texture (idempotent). It is destroyed once no frame can draw it any more.
+Release the texture (idempotent). It is destroyed once no frame can draw it any more: an image closed during a frame is still drawn by that frame's paint functions, and destroyed when the next frame begins (or the context closes).
 
 ### `CanvasResult`
 
@@ -99,7 +109,7 @@ function canvas(ui: cui.Context, id: string, width: cui.Size, height: cui.Size,
                 component_input: boolean): CanvasResult
 ```
 
-A canvas you paint yourself; `paint(d, w, h)` records drawing in canvas-local points.
+A canvas you paint yourself; `paint(d, w, h)` draws in canvas-local points when the frame ends, with the canvas's final size.
 
 - `id`: Identity (keeps hover/press state).
 - `width`: Canvas width.
@@ -222,7 +232,7 @@ function DrawList:image(image: Image, x: float, y: float, w: float, h: float, u0
                         v1: float?, tint: cui.Color?, radius: float?)
 ```
 
-Image (or a part of it, in UV coordinates 0..1) into a rectangle.
+Image (or a part of it, in UV coordinates 0..1) into a rectangle. An image closed in an earlier frame raises `image.closed`; one of another context raises `image.context`.
 
 - `tint`: Multiplied color (default opaque white).
 - `radius`: Corner radius.
@@ -233,7 +243,7 @@ Image (or a part of it, in UV coordinates 0..1) into a rectangle.
 function DrawList:push_clip(x: float, y: float, w: float, h: float)
 ```
 
-Clip the following drawing to a rectangle (pair with `pop_clip`).
+Clip the following drawing to a rectangle (pair with `pop_clip`). Clips still pushed when the paint function returns or raises are popped.
 
 ### `DrawList:pop_clip`
 
@@ -241,5 +251,5 @@ Clip the following drawing to a rectangle (pair with `pop_clip`).
 function DrawList:pop_clip()
 ```
 
-End the latest `push_clip`.
+End the latest `push_clip` of this paint call; without one it raises `draw.clip`.
 

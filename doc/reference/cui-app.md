@@ -1,6 +1,6 @@
 # `cui.app` reference
 
-Windows and the frame loop. The same signatures will be implemented by the browser target in Phase 2 (parameters without meaning on a target are accepted and ignored). See [frame loop and async](../explanation/frame-loop-and-async.md).
+Windows and the frame loop. The browser target (`titan-cui-browser`) implements the same signatures; parameters without meaning on a target are accepted and ignored. See [frame loop and async](../explanation/frame-loop-and-async.md) and [callbacks](../explanation/callbacks.md).
 
 ```titan
 local app = import "cui.app"
@@ -46,7 +46,8 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
                 fixed_size: boolean, continuous: boolean, no_vsync: boolean, hidden: boolean,
                 renderer: RendererKind?, theme: cui.ThemeMode?, accent: cui.Accent?, follow_system_theme: boolean,
                 app_id: string?, custom_title_bar: boolean, backdrop: WindowBackdrop?, backdrop_opacity: integer?,
-                mount: string?, overlay: boolean, async_poll_ms: integer?, async_idle_ms: integer?): App
+                mount: string?, overlay: boolean, async_poll_ms: integer?, async_idle_ms: integer?,
+                backend: string?): App
 ```
 
 Open a window. Only one App can be open at a time in a process: while one is open, `create` raises `cui.Error` with operation `app.active` (close the first App, then create the next). Offscreen contexts are not limited.
@@ -70,10 +71,11 @@ Open a window. Only one App can be open at a time in a process: while one is ope
 - `backdrop_opacity`: Opacity 0..255 of `app.BACKDROP_TRANSLUCENT`.
 - `mount`: Browser mount point (ignored natively).
 - `overlay`: Browser transparent HUD mode (ignored natively).
-- `async_poll_ms`: Wake cap while Titan async work is pending (default 16, > 0).
-- `async_idle_ms`: Wake cap otherwise (default 100, > 0).
+- `async_poll_ms`: Wake cap while Titan async work is pending (default 16, > 0); only where `wake_mode()` is `"n1"`.
+- `async_idle_ms`: Wake cap otherwise (default 100, > 0); only where `wake_mode()` is `"n1"`.
+- `backend`: Window backend by name: `"auto"` (default; `CUI_BACKEND` then chooses on Linux), `"wayland"`, `"x11"`, or `"headless"`. A backend the build or the system does not have makes `create` raise `app.create` naming the reason. Ignored in the browser.
 
-Returns: App; close it with `defer a:close()`. Out-of-range sizes or `backdrop_opacity` raise `app.create` before a window is created.
+Returns: App; close it with `defer a:close()`. Out-of-range sizes or `backdrop_opacity` raise `app.create` before a window is created; a window that cannot be created raises `app.create` with CUI's reason.
 
 ### `App:frame`
 
@@ -81,7 +83,7 @@ Returns: App; close it with `defer a:close()`. Out-of-range sizes or `backdrop_o
 function App:frame(): boolean
 ```
 
-Present the previous frame, wait for input or work, and begin the next frame.
+Present the previous frame (paint functions run here), wait until the next frame is due, and begin it. Call it only from the Task that created the App (other Tasks raise `app.owner`). On X11, Wayland and headless the wait happens inside the async scheduler, so other Tasks run meanwhile; it ends on input, a deadline, or another Task's `request_redraw`, `quit` or `close`. A paint function's or input hook's error is raised from here after the frame transition completed; a failure to watch the display raises `app.wait`. Inside a callback it raises `callback.reentry`.
 
 Returns: False once the window was closed or `quit` was called.
 
@@ -109,7 +111,7 @@ The window's UI context (valid until `close`).
 function App:request_redraw()
 ```
 
-Ask for another frame soon (callable from any Task on the UI thread).
+Ask for another frame soon. Callable from any Task on the UI thread and inside callbacks; a `frame()` waiting for input returns.
 
 ### `App:quit`
 
@@ -117,7 +119,7 @@ Ask for another frame soon (callable from any Task on the UI thread).
 function App:quit()
 ```
 
-End the loop after the current frame.
+End the loop after the current frame. From another Task, a `frame()` waiting for input returns false.
 
 ### `App:close`
 
@@ -125,7 +127,7 @@ End the loop after the current frame.
 function App:close()
 ```
 
-Close the window (idempotent). Inside a closure scope body (`layout.column { body = ... }` and the like) it raises `frame.scope`; call `quit()` there instead.
+Close the window (idempotent). From another Task while the owner waits in `frame()`, that `frame()` returns false. Inside a closure scope body (`layout.column { body = ... }` and the like) it raises `frame.scope`, and inside a callback `callback.reentry`; call `quit()` there instead.
 
 ### `App:is_closed`
 
@@ -141,7 +143,7 @@ Whether `close` ran.
 function App:screenshot(): Screenshot?
 ```
 
-Capture the current frame as straight (not premultiplied) RGBA. Call it last in a frame body, outside closure scope bodies (inside one it raises `frame.scope`): on success it ends the frame.
+Capture the current frame as straight (not premultiplied) RGBA. Call it last in a frame body, outside closure scope bodies (inside one it raises `frame.scope`) and callbacks (`callback.reentry`): on success it ends the frame; paint functions run during the capture and their errors are raised from here.
 
 Returns: Screenshot, or nil when unavailable, for example on the first frame after a resize, when the previous frame no longer fits (the frame then stays open).
 
@@ -183,7 +185,15 @@ True when the software renderer draws.
 function App:backend(): string
 ```
 
-Active backend: "x11", "wayland", "cocoa", "win32", or "headless".
+Active backend: "x11", "wayland", "cocoa", "win32", or "headless" (in the browser: "webgl2" or "canvas2d").
+
+### `App:wake_mode`
+
+```titan
+function App:wake_mode(): string
+```
+
+How `frame()` waits when called from the owner Task: `"embedded"` (inside the async scheduler: X11, Wayland, headless), `"n1"` (bounded platform waits: Windows, macOS, or any platform with `CUI_TEST_FORCE_N1=1`), `"blocking"` (an App created outside any Task), or `"browser"`.
 
 ### `App:maximize`
 

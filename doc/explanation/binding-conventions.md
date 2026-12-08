@@ -61,4 +61,4 @@ Arrays checked before reaching C: optional `icons` arrays must have one entry pe
 
 ## Errors
 
-Misuse raises a `cui.Error` whose `operation` names the call (`"controls.slider"`, `"context.closed"`, `"draw.reentry"`) before anything reaches C. Catch it with `catch` and test `error is cui.Error`.
+Misuse raises a `cui.Error` whose `operation` names the call (`"controls.slider"`, `"context.closed"`, `"callback.reentry"`) before anything reaches C. Catch it with `catch` and test `error is cui.Error`.

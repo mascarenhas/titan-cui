@@ -34,15 +34,22 @@ end
   enums), `cui.app` (windows), `cui.layout`, `cui.theme`, `cui.draw` (custom
   paint), `cui.icons` (Lucide), `cui.controls`, `cui.inputs`, `cui.overlay`,
   and the native-only `cui.files`.
-- **Native windows:** X11 (Linux and the BSDs, default), Wayland, Cocoa
-  (macOS), Win32 (Windows), and a headless backend for machines without a
-  display. The browser companion is the separate `titan-cui-browser` rock.
+- **Native windows:** on Linux and the BSDs one provider holds Wayland, X11
+  and a headless backend (no display), and each program picks one when it
+  opens its window; Cocoa on macOS and Win32 on Windows. Programs never link a
+  window system's library, so one `--static` binary runs on Wayland, X11 and
+  headless machines.
+- **Browser:** the companion rock `titan-cui-browser` runs the same programs
+  in a web page (WebGL2, with a Canvas 2D fallback).
+- **Titan callbacks and async:** paint functions, input hooks and other CUI
+  callbacks are ordinary Titan closures, and an idle window waits inside the
+  async scheduler, so timers, sockets and SQLite run beside the interface.
 
 The manual is in [`doc/`](doc/index.md) (published at <https://cui.titan-lang.dev>).
 
 ## Installing
 
-titan-cui needs Titan 0.6.4 or newer in the 0.6 series and LuaRocks for Lua 5.5:
+titan-cui needs Titan 0.6.5 or newer (below 0.7) and LuaRocks for Lua 5.5:
 
 ```sh
 luarocks install titan-cui        # or, from a checkout: luarocks make titan-cui-0.1.0-1.rockspec
@@ -51,74 +58,84 @@ titan-uninstall titan-cui         # removes the rock and the published provider
 
 The rock builds CUI from the vendored sources with `titanc` itself: no CMake,
 no WebAssembly toolchain. It publishes `lib/titan/0.6/cui.so` and `cui.a`
-(`cui.dll` on Windows) and no headers.
+(`cui.dll` on Windows) with CUI's license and notices, and no headers.
 
-System packages for the window backend:
+On Linux and the BSDs the build needs the X11 and Wayland development headers
+(headers only: the programs you build load the system libraries at run time):
 
-| Backend | Select with | Debian / Ubuntu | Fedora |
-| --- | --- | --- | --- |
-| X11 (Linux default) | — | `libx11-dev` | `libX11-devel` |
-| Wayland | `CUI_PLATFORM=wayland` | `libwayland-dev libwayland-bin libxkbcommon-dev wayland-protocols` | `wayland-devel libxkbcommon-devel wayland-protocols-devel` |
-| Headless (no display; Linux, FreeBSD, NetBSD, OpenBSD, DragonFly BSD) | `CUI_PLATFORM=headless` | — | — |
-| Cocoa (macOS) | — | — | — |
-| Win32 (Windows, MSYS2 CLANG64) | — | — | — |
+| System | Packages |
+| --- | --- |
+| Debian / Ubuntu | `libx11-dev libwayland-dev libxkbcommon-dev wayland-protocols libwayland-bin` |
+| Fedora | `libX11-devel wayland-devel libxkbcommon-devel wayland-protocols-devel` |
+| macOS, Windows (MSYS2 CLANG64) | none beyond the Titan toolchain |
 
-X11 and Wayland flags come from `pkg-config`; when the headers live elsewhere
-set `PKG_CONFIG_PATH`, or pass the flags directly with `CUI_X11_CFLAGS` /
-`CUI_X11_LIBS` (`CUI_WAYLAND_CFLAGS` / `CUI_WAYLAND_LIBS`). Both are split into
-words the way a POSIX shell splits them, so a prefix with blanks can be quoted
-or backslash-escaped (as `pkg-config` does), and an option may be joined to
-its value or separate: `CUI_X11_LIBS='-L "/opt/my x11/lib" -l X11'` and
-`CUI_X11_LIBS='-L/opt/my\ x11/lib -lX11'` are the same. With Homebrew on
-Linux, list both `lib/pkgconfig` and `share/pkgconfig` (X11's `xproto.pc` lives
-in the latter):
+A backend whose headers `pkg-config` cannot find is left out (the build says
+which ones it compiled; `CUI_REQUIRE_BACKENDS=wayland,x11` makes that an
+error). With Homebrew on Linux, list both `lib/pkgconfig` and
+`share/pkgconfig` (X11's `xproto.pc` lives in the latter):
 `PKG_CONFIG_PATH=/home/linuxbrew/.linuxbrew/lib/pkgconfig:/home/linuxbrew/.linuxbrew/share/pkgconfig`.
 OpenGL is loaded at run time, so no GL headers or libraries are needed; without
 a usable GPU CUI falls back to its software renderer.
 
+A program chooses its backend with `cui.app.create { backend = "x11" }`, else
+the `CUI_BACKEND` environment variable, else the first of Wayland, X11 and
+headless that opens a window. See
+[Install and build](doc/how-to/install-and-build.md) and
+[Linux window backends](doc/explanation/linux-backends.md).
+
 ## Linking applications
 
-Dynamic builds need no extra flags:
+Neither dynamic nor `--static` builds need extra flags. The provider records
+the system libraries it needs (on Linux only `libdl`, `libm` and the thread
+library), and `titanc` links them:
 
 ```sh
 titanc -o build --exe build/app app
-```
-
-With Titan 0.6.4, a `--static` build must name the window system libraries
-itself (`lua scripts/build_cui.lua print-static-libs` prints them for the
-current platform):
-
-| Platform | Extra `--static` flags |
-| --- | --- |
-| X11 | `-l X11 -l m -l dl -l pthread` |
-| Wayland | `-l wayland-client -l wayland-egl -l wayland-cursor -l xkbcommon -l m -l dl -l pthread` |
-| Headless | `-l m -l pthread` |
-| macOS | `--ldflag=-framework --ldflag=Cocoa --ldflag=-framework --ldflag=QuartzCore --ldflag=-framework --ldflag=OpenGL` |
-
-```sh
-titanc --static -l X11 -l m -l dl -l pthread -o build --exe build/app app
+titanc --static -o build --exe build/app app
 ```
 
 Windows builds always use `cui.dll`.
+
+## In the browser
+
+The companion rock `titan-cui-browser` builds the same programs for a web
+page. It needs the Titan browser SDK (`titan-browser`) and wasi-sdk 34
+(browser programs also need Binaryen 133, like any Titan browser build), and
+publishes the WebAssembly provider `lib/titan-browser/0.6/cui.a` plus the host
+bindings modules in `lib/titan-browser/0.6/cui/`:
+
+```sh
+luarocks install titan-cui-browser
+titanc -T browser --tree examples/todo-cui -o out --exe out/todo-cui.mjs main
+cp -r "$(titanc --print-root)/lib/titan-browser/0.6/cui" out/
+```
+
+The page lends the app a canvas and a textarea and composes the generated
+bindings; [`examples/web/index.html`](examples/web/index.html) is a complete
+page. See [Build and host a browser app](doc/how-to/browser.md) for the grant
+sets, serving headers, `titan-browser-run` and the playground.
 
 ## Building from a checkout
 
 All targets wrap `scripts/build_cui.lua` and write to
 `build/<platform>-<profile>/` (`BUILD=dir` changes the root, `OUTPUT=dir` picks
-an exact directory, `CUI_PLATFORM=headless` another backend):
+an exact directory, `CUI_PLATFORM=headless` a single-backend provider):
 
 ```sh
 make build           # vendored CUI (libcui-<platform>.a) + the cui provider
 make lint            # strict lint: provider, tests, examples as outside consumers
-make test            # build and run every test executable (on X11 under xvfb-run when installed;
-                     #   CUI_USE_DISPLAY=1 uses $DISPLAY instead)
+make test            # every test executable, on CUI_TEST_BACKEND (x11 in a private Xvfb by default,
+                     #   wayland in a private cage compositor, or headless)
 make examples        # hello-cui and todo-cui, dynamic and --static
 make screenshot      # CUI_SCREENSHOT proof for each example into build/<...>/shots/
+make c-test          # tests/c: waking, waiting in the host's event loop, choosing a backend
+make audit-linux     # no window-system library is linked; one static program on every backend
 make check-sources   # scripts/cui_sources.lua against vendor/cui/CMakeLists.txt
-make gen-check       # generated enums and icons up to date with gen/cui-api.json
+make gen-check       # generated enums, icons and browser bindings up to date
 make self-test       # flag splitting, archiver response files, package-smoke's preflight refusals
-make lint-browser    # shared modules linted for --target browser; needs the browser SDK and
-                     #   WASI_SDK_PATH (wasi-sdk 34, to parse the C headers), else reports "skipped"
+make browser         # the browser provider (wasi-sdk 34 and the titan-browser SDK)
+make stage-browser   # browser cui.a, bindings and licenses into dist/browser
+make lint-browser    # strict lint of the browser modules for --target browser
 ```
 
 `lint`, `test`, `examples` and `screenshot` first bring `libcui` and the
@@ -144,6 +161,14 @@ records the details. The patches are written for upstream submission:
   layer with no window system (Linux and the BSDs).
 - `0002-code-titan-lua-highlighting.patch`: Lua and Titan syntax colors in
   the code block, code editor and diff viewer.
+- `0003-app-split-pump-and-wake.patch`: the frame loop split into present,
+  wait and begin; a thread-safe `cui_app_wake`; and a prepare/dispatch poll
+  protocol so a host event loop (here libuv) does the waiting.
+- `0004-linux-runtime-backends.patch`: `CUI_PLATFORM=linux`, Wayland, X11
+  and headless in one library, chosen at run time, with the system libraries
+  loaded with `dlopen`.
+- `0005-render-gl-shader-sources.patch`: `cui_gl_shader_source`, the OpenGL
+  renderer's shaders for other GL hosts (the browser presenter).
 
 Maintainers re-vendor with `make vendor` (or check with `make vendor-verify`),
 which needs git and Python 3; users never do.

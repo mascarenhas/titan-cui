@@ -521,7 +521,7 @@ Returns: Context; close it with `defer ui:close()`. Invalid sizes or scales rais
 function Context:close()
 ```
 
-Close an offscreen context (idempotent). Contexts lent by an App are closed by the App. Inside a closure scope body it raises `frame.scope`.
+Close an offscreen context (idempotent). Contexts lent by an App are closed by the App. Inside a closure scope body it raises `frame.scope`; inside a callback, `callback.reentry`. Images closed earlier are destroyed here.
 
 ### `Context:is_closed`
 
@@ -551,7 +551,7 @@ Change the offscreen viewport (between frames). Invalid values raise `context.se
 function Context:begin_frame(dt: float?)
 ```
 
-Begin an offscreen frame.
+Begin an offscreen frame. Images closed during the previous frame are destroyed here.
 
 - `dt`: Seconds since the previous frame (default 1/60).
 
@@ -561,7 +561,7 @@ Begin an offscreen frame.
 function Context:end_frame()
 ```
 
-End the offscreen frame (layout and draw data; `render_rgba` makes pixels). Inside a closure scope body it raises `frame.scope`.
+End the offscreen frame (layout, paint functions, draw data; `render_rgba` makes pixels). Inside a closure scope body it raises `frame.scope`; inside a callback, `callback.reentry`. A paint function's error is raised from here after the frame ended.
 
 ### `Context:frame`
 
@@ -680,6 +680,63 @@ function Context:input_touch_cancel(finger: integer)
 ```
 
 A system gesture stole the finger.
+
+All `input_*` methods raise `input.reentry` inside a callback. With an input hook installed, the hook runs inside them and its error is raised from them after the input was delivered.
+
+### `Context:set_input_hook`
+
+```titan
+function Context:set_input_hook(hook: (function(InputEvent): boolean)?)
+```
+
+Install (or with nil remove) a hook that sees every input before CUI does. It runs synchronously while input is delivered (`input_*`, and `app:frame()` for window input) and returns true to consume the event. It may change application state and call `request_redraw`; widgets, frame transitions and input delivery raise inside it. Inside a hook or route, changing the hook raises `input.hook`. See [callbacks](../explanation/callbacks.md).
+
+- `hook`: Receives a copy of each event (one `InputEvent` allocation per event; none without a hook).
+
+### `Context:dispatch_input`
+
+```titan
+function Context:dispatch_input(ev: InputEvent, route: function(InputEvent): boolean)
+```
+
+Deliver one captured `KEY`, `TEXT` or `FOCUS` event through `route` (CUI's component input), after a frame began and before widgets are built (otherwise `frame.closed`). The input hook is suspended meanwhile. The route's error is raised from here.
+
+- `ev`: The event (`cui.InputEvent { kind = ..., ... }`).
+- `route`: Returns true when it handled the event (stops CUI's default actions).
+
+### `InputEvent`
+
+```titan
+record InputEvent
+  const kind: InputEventKind
+  const x: float
+  const y: float
+  const dx: float
+  const dy: float
+  const button: MouseButton
+  const key: Key
+  const mods: integer
+  const finger: integer
+  const down: boolean
+  const focused: boolean
+  const text: string?
+end
+```
+
+One input event, as an input hook or route sees it. Fields that do not apply to `kind` are zero. `text` (for `INPUT_TEXT`) is a copy that stays valid. `InputEvent.new` takes the fields as named parameters, all optional except `kind`, `down` and `focused` (booleans default to false).
+
+### `FileEntry`
+
+```titan
+record FileEntry
+  const name: string
+  const dir: boolean
+  const size: integer
+  const modified: integer
+end
+```
+
+One entry a file-list function returns for a folder: name (no path), whether it is a folder, size in bytes, and modification time in seconds since the epoch.
 
 ### `Context:viewport_size`
 

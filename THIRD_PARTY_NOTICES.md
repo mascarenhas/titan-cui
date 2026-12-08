@@ -56,6 +56,44 @@ The license texts are in `vendor/cui/assets/fonts/LICENSE-Inter.txt`,
 `vendor/cui/third_party/LICENSE-Unicode.txt`; the stb libraries carry their
 license at the end of each header in `vendor/cui/third_party/`.
 
+## Wayland protocol code (Linux and BSD providers)
+
+Providers built with the Wayland backend (`CUI_PLATFORM=linux`, the default
+on Linux and the BSDs, or `CUI_PLATFORM=wayland`) embed interface tables that
+`wayland-scanner` generates at build time from the system's protocol
+descriptions: `wayland.xml` (Wayland core: © 2008-2011 Kristian Høgsberg,
+© 2010-2011 Intel Corporation, © 2012-2013 Collabora, Ltd.) and, from
+wayland-protocols, `xdg-shell` (© 2008-2013 Kristian Høgsberg, © 2013 Rafael
+Antognolli, © 2013 Jasper St. Pierre, © 2010-2013 Intel Corporation,
+© 2015-2017 Samsung Electronics Co., Ltd, © 2015-2017 Red Hat Inc.),
+`viewporter` (© 2013-2016 Collabora, Ltd.), `xdg-decoration-unstable-v1`
+(© 2018 Simon Ser) and `fractional-scale-v1` (© 2022 Kenny Levinsen). They
+are licensed under the following terms:
+
+```text
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+The system libraries (libwayland, libxkbcommon, libX11, libEGL, libGL) are
+loaded at run time and are not part of the provider.
+
 ## Tools
 
 - `scripts/` and the Titan modules in `src/` are part of titan-cui (MIT).
