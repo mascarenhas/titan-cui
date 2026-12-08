@@ -10,23 +10,31 @@ On the browser target, `cui.app` is the same API as natively, implemented in Tit
 
 **Canvas 2D** (fallback, or `CUI_RENDERER=software`). CUI's software renderer, with one thread so pixels are deterministic, draws into a buffer in linear memory. The presenter puts the damaged rectangle on the canvas with `canvas_put_image_data_u8` (the full `4 * W * H` buffer, with a dirty rectangle). Opaque frames are put as they are; overlay frames go through a straight-alpha staging buffer, converted only over the damaged rectangle.
 
-Either way the clear colour is forced opaque, except in overlay mode, where it is transparent and the page shows through.
+Either way the presenter picks the clear colour: CUI's theme background made opaque, or, in overlay mode, transparent so the page shows through.
+
+Both presenters are Titan. The only C the browser build adds besides CUI is a header declaring the two structs CUI reaches through `void *user` pointers and the vertex layout checks; command, scissor and pixel arithmetic, the clear colour and the platform hooks are typed Titan, and every value is checked in Titan's 64-bit integers before it narrows to a GL integer.
 
 ### Textures
 
 CUI creates, updates and destroys textures through its renderer interface: the font atlas at the end of a frame, emoji and images during it, and destroys at the next `begin_frame` or at `close`. The interface's functions are state-scope trampolines. The App publishes its Lua state around every C call that can reach them (`cui_begin_frame`, `cui_end_frame`, `cui_set_renderer`, the image calls), and each trampoline adopts that publication to run the presenter's Titan code. A trampoline that finds no publication, as during finalization, is refused: it touches no Titan state and makes no host call.
 
-Texture identifiers are never reused. A WebGL context loss starts a new epoch: identifiers from before the loss are stale, so their updates, destroys and draws do nothing. At `webglcontextrestored` the presenter rebuilds its program and buffers and reinstalls the interface, and CUI uploads its atlas again.
+Texture identifiers are never reused. A WebGL context loss makes every identifier handed out so far stale, and so does the restore: an image made while the context was lost never had a GL texture. A stale texture's updates and destroys do nothing, and a draw command that names one is skipped. `Image:is_lost()` reports it: every image while the context is lost, and every image made before the restore afterwards. At `webglcontextrestored` the presenter rebuilds its program and buffers and reinstalls the interface, and CUI uploads its atlas again; the app recreates its lost images.
+
+Every operation that makes GL objects (the program and buffers, a texture, the rebuild after a restore) commits all of them or deletes each one it made exactly once before it raises. A texture the browser refuses raises `texture.create`, and the App runs on. On the App's own context the presenter checks allocations and uploads with `getError`; a failed rebuild after a restore leaves no object behind and ends the App (`app.present`, then `app.closed`).
+
+### The host's context
+
+`cui.web.attach_hud` draws into a WebGL2 context the page owns. The presenter never reads or clears the host's error state there (it checks textures against `MAX_TEXTURE_SIZE` instead), and it sets every piece of state its draw depends on: framebuffer, viewport and scissor, blending, depth, stencil, culling, rasterizer discard and both sample-coverage modes off, texture unit 0 with no sampler object, the unpack state. [The `cui.web` reference](../reference/cui-web.md#gl-state-contract) lists what it leaves behind.
 
 ## The frame loop
 
 `App:frame()` presents the previous frame, then decides whether the next one is due:
 
-- input, a resize, `request_redraw` (from any Task) or a restored context: due now;
+- input, a resize, `request_redraw` (from any Task, on the App or on its Context) or a restored context: due now;
 - CUI animating (`cui_needs_redraw`) or `continuous`: due at the next animation frame, so the loop opens a `listen_raf` registration and waits for its tick;
 - otherwise CUI's next deadline (`cui_next_wakeup`): negative means sleep until something happens, zero or past means due now, positive arms a helper Task that sleeps until the deadline.
 
-When nothing is due the owner Task suspends in the scheduler. Wakes come from the DOM listeners, the resize observer, the animation-frame registration, the deadline helper, and `request_redraw`/`quit`/`close` from other Tasks. The animation-frame registration is closed as soon as CUI stops animating, so an idle app costs no animation frames and no frames at all; a focused text field wakes about twice a second for its caret.
+When nothing is due the owner Task suspends in the scheduler. Wakes come from the DOM listeners, the resize observer, the animation-frame registration, the deadline helper, and `request_redraw`/`quit`/`close` and `ui:request_redraw()`/`ui:request_wakeup(s)` from other Tasks. A wakeup asked for through the Context re-plans the sleep to the earliest deadline. Each frame passes CUI the whole time since the previous one (CUI caps only its animation step), so timers and the clock keep real time across long sleeps. The animation-frame registration is closed as soon as CUI stops animating, so an idle app costs no animation frames and no frames at all; a focused text field wakes about twice a second for its caret.
 
 The frame body must not wait: `frame()` is the only suspension point, as natively. CUI callbacks (paint functions, input hooks, labels) must not wait either; on the browser even printing may wait, so collect what a callback wants to report and print it from the frame loop.
 
@@ -36,9 +44,11 @@ The frame body must not wait: `frame()` is the only suspension point, as nativel
 
 DOM listeners never call into CUI. They decode each event and append it to an ordered queue; `App:frame()` feeds the queue to CUI before it begins the frame, inside a publication when an input hook is installed. So input hooks run on the owner Task, in event order, never from a DOM callback.
 
-The keyboard target is a hidden textarea under the caret. Keys with navigation defaults (arrows, Tab, Enter, Backspace, Home/End, Page Up/Down) are prevented declaratively; their text never reaches the textarea. Text has one authoritative path: each `input` event carries a snapshot of the textarea's value, and what an event inserted is that snapshot past the part already accounted for. The textarea is cleared only when every change is accounted for. This needs neither `beforeinput.data`, which is absent for pastes and replacements, nor any timing between composition and input events, so text can neither be dropped nor repeated. A composition commits once at `compositionend`, with the event's data or, without data, with what the textarea gained.
+The keyboard target is a hidden textarea under the caret. Keys with navigation defaults (arrows, Tab, Enter, Backspace, Home/End, Page Up/Down) are prevented declaratively; their text never reaches the textarea. Text has one authoritative path: each `input` event carries a snapshot of the textarea's value; what an event inserted is that snapshot past `base`, the part already accounted for, and a snapshot that lost text replays the loss as Backspace presses, cut at a character boundary. A composition commits once, at `compositionend`, with the event's data (or, without data, what the textarea gained); a trailing non-composing `input` snapshot of the same text then adds nothing. The App empties the textarea between frames, never from a listener: a listener batch can still hold snapshots taken before a clear, while the frame loop runs only after every dispatched event was delivered. A virtual keyboard's deletion on the empty textarea arrives as `beforeinput` only and becomes a Backspace (or Delete) press.
 
 A paste is CUI's own paste: primary+V while the platform clipboard serves the pasted text. The keyboard's own primary+V is never forwarded, so a paste is inserted once. CUI reads the clipboard during the frame's widget pass, so each paste ends its frame's input and later entries wait for the next frame: several pastes before one paint all land, in order.
+
+CUI applies one frame's input by kind rather than arrival order (caret moves, then copy, cut and paste, then deletions, then the frame's text, with every shortcut read against the frame's final modifiers). So the frame loop ends a frame early at any entry CUI would apply out of order: an edit key after text, a different edit key or modifier set after an edit key, a modifier change after a shortcut, a mouse button after text or an edit key, a paste after anything ordered. A text longer than CUI's 255-byte frame buffer is split at a character boundary across frames.
 
 Pointer capture keeps moves and the release coming when the pointer leaves the canvas. `pointercancel`, a lost capture and blur release every held button exactly once; blur also releases held keys. If the queue overflows, queued input is dropped, held keys and buttons are released, and the app gets focus back when the textarea still has it.
 
@@ -46,7 +56,8 @@ Pointer capture keeps moves and the release coming when the pointer leaves the c
 
 The image can reach only what the page composes into `create({ bindings, reflection })`. The generated modules (from `src/web/*.d.ts`) declare every member on its WebIDL owner and request exactly the global prototypes they need; the page approves each module's own `requestedGlobalAnchors`.
 
-- `cui.bindings.mjs` grants drawing and input plumbing on elements the app already holds: no root, no document access.
+- `cui.bindings.mjs` grants drawing and input plumbing on elements the app already holds, and the Canvas 2D presenter: no root, no document access, nothing a browser without WebGL2 lacks.
+- `cui-webgl.bindings.mjs` grants the WebGL2 presenter's calls. The page composes it wherever `globalThis.WebGL2RenderingContext` exists (its manifest anchors that prototype, so it cannot be composed elsewhere). Without WebGL2 the canvas gives no `"webgl2"` context and the App uses Canvas 2D; on a WebGL2 browser without the module, `create` raises `app.create`, since a canvas that handed out a WebGL2 context never gives out a 2D one. `CUI_RENDERER=software` selects Canvas 2D there.
 - `cui-panel.bindings.mjs` adds event delivery from a page-owned canvas and textarea. Nothing in it reaches the document.
 - `cui-page.bindings.mjs` is the trusted alternative: the app creates its own elements in a container, which needs `createElement` and `appendChild` on the document.
 - Readback (`cui-capture.bindings.mjs`) and the system clipboard (`cui-clipboard.bindings.mjs`) are separate opt-ins.
@@ -57,7 +68,7 @@ A member outside the composition raises a capability error in the app; the brows
 
 `close` releases everything, in order: the DOM listeners, the resize observer and animation-frame registration, the deadline helper; the textures queued for destruction, through the live renderer; the CUI context; the GL objects the presenter created; the elements the App created (page profile).
 
-An App dropped without `close` is collected even while its listeners are registered: listener closures hold a small link record, never the App, and a weak map resolves the link. Its finalizer destroys the CUI context and admits the next `create`, but a finalizer may run inside any host call, so it never calls the host itself. It hands the App's registrations to a reaper Task, which closes them at the scheduler's next turn, whether or not the page delivers another event. The GL objects and created elements of an abandoned App are left to the page. `defer a:close()` is the supported path.
+An App dropped without `close` is collected even while its listeners are registered: listener closures hold a small link record, never the App, and a weak map resolves the link; the WebGL2 presenter never references its App or Context either. Its finalizer destroys the CUI context and admits the next `create`, but a finalizer may run inside any host call, so it never calls the host itself. Each App's registrations live in a holder allocated with the App, together with a reaper Task armed at `create` and parked until needed. The finalizer only wakes the reaper (nothing in it allocates), and the reaper closes the registrations at the scheduler's next turn, whether or not the page delivers another event. If the App's owner Task ends first, its terminal listener closes them, so an App that is never closed or collected does not keep the program running. Explicit `close` releases every resource even when one release raises, then raises that first failure. The GL objects and created elements of an abandoned App are left to the page. `defer a:close()` is the supported path.
 
 ## Limits
 

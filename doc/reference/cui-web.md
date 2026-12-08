@@ -20,7 +20,7 @@ hud:end_frame()
 hud:render(0, 0, width_px, height_px)
 ```
 
-The page grants the context's methods by composing `cui.bindings.mjs` (its `WebGL2RenderingContext` members) and passes the context itself as a custom binding, for example `bindings.hudgl = gl`, read with `browser.binding("hudgl")`.
+The page grants the context's methods by composing `cui-webgl.bindings.mjs` (its `WebGL2RenderingContext` members) with the base `cui.bindings.mjs`, and passes the context itself as a custom binding, for example `bindings.hudgl = gl`, read with `browser.binding("hudgl")`.
 
 ## Declarations
 
@@ -45,7 +45,7 @@ Parameters: `gl`, a WebGL2RenderingContext handle; `theme`, `cui.THEME_LIGHT` (d
 
 Returns: the Hud; close it with `defer hud:close()`.
 
-Raises: `cui.Error` `hud.create` when the WebGL2 setup or the CUI context fails.
+Raises: `cui.Error` `hud.create` when the WebGL2 setup or the CUI context fails; whatever the setup made in `gl` is deleted first.
 
 ### `Hud:ui`
 
@@ -81,9 +81,9 @@ Raises: `frame.closed` without an open frame; `frame.scope` inside a closure sco
 function Hud:render(x: integer, y: integer, w: integer, h: integer)
 ```
 
-Draw the last ended frame into the default framebuffer at the viewport (`x`, `y`, `w`, `h`), in pixels with a lower-left origin. `w` and `h` must equal the frame's pixel size (`floor(css_width * dpr + 0.5)` and the same for the height). One pass, no clear. Repeat it after every scene redraw until the next `begin_frame`.
+Draw the last ended frame into the default framebuffer at the viewport (`x`, `y`, `w`, `h`), in pixels with a lower-left origin. `w` and `h` must equal the frame's pixel size (`floor(css_width * dpr + 0.5)` and the same for the height); `x` and `y` must be within ±16777216. One pass, no clear. Repeat it after every scene redraw until the next `begin_frame`.
 
-Raises: `frame.none` before the first `end_frame` or while a frame is open; `hud.render` when `w` x `h` is not the frame's pixel size.
+Raises: `frame.none` before the first `end_frame` or while a frame is open; `hud.render` when `w` x `h` is not the frame's pixel size or the origin is out of range.
 
 ### `Hud:object_count`
 
@@ -91,7 +91,7 @@ Raises: `frame.none` before the first `end_frame` or while a frame is open; `hud
 function Hud:object_count(): integer
 ```
 
-GL objects the Hud currently owns: its program, vertex array, two buffers, and one texture per live CUI texture.
+GL objects the Hud currently owns: its program, vertex array, two buffers, and one texture per live CUI texture. After `close` it counts the objects whose delete call failed (normally 0).
 
 ### `Hud:close`
 
@@ -99,7 +99,7 @@ GL objects the Hud currently owns: its program, vertex array, two buffers, and o
 function Hud:close()
 ```
 
-Close the Hud (idempotent). Destroys the queued textures, then the CUI context, then deletes exactly the GL objects the Hud created. Host objects are never touched.
+Close the Hud (idempotent). Destroys the queued textures, then the CUI context, then deletes exactly the GL objects the Hud created, each once, continuing past any delete that fails. Host objects are never touched.
 
 Raises: `frame.scope` inside a closure scope body; `callback.reentry` inside a CUI callback.
 
@@ -118,18 +118,24 @@ Whether `close` ran.
 - the default draw framebuffer (`bindFramebuffer(DRAW_FRAMEBUFFER, null)`);
 - viewport and scissor box on the given rectangle;
 - `BLEND` on with `blendEquation(FUNC_ADD)` and `blendFuncSeparate(ONE, ONE_MINUS_SRC_ALPHA, ONE, ONE_MINUS_SRC_ALPHA)` (premultiplied alpha);
-- `DEPTH_TEST`, `CULL_FACE`, `STENCIL_TEST` and `RASTERIZER_DISCARD` off, color mask all true;
-- its program and vertex array, texture unit 0;
+- `DEPTH_TEST`, `CULL_FACE`, `STENCIL_TEST`, `RASTERIZER_DISCARD`, `SAMPLE_COVERAGE` and `SAMPLE_ALPHA_TO_COVERAGE` off, color mask all true;
+- its program and vertex array, texture unit 0 with no sampler object bound (`bindSampler(0, null)`: CUI's textures sample with their own parameters);
 - `UNPACK_ALIGNMENT` 1, `UNPACK_ROW_LENGTH` and the `UNPACK_SKIP_*` values 0, no Y flip or premultiplication, no `PIXEL_UNPACK_BUFFER`.
+
+Two things only the host can set: the default framebuffer's draw buffer must be `BACK` (its default) and no transform feedback may be active during Hud calls.
 
 On exit, including an exit by raise, it leaves:
 
-- no program, vertex array, `ARRAY_BUFFER` or 2D texture bound;
-- `BLEND` and `SCISSOR_TEST` off;
+- no program, vertex array, `ARRAY_BUFFER`, 2D texture or unit-0 sampler bound;
+- `BLEND`, `SCISSOR_TEST`, `SAMPLE_COVERAGE` and `SAMPLE_ALPHA_TO_COVERAGE` off;
 - texture unit 0, no unpack buffer, and the unpack pixel-store values above.
 
-Texture uploads CUI makes at other times (`begin_frame`, `end_frame`, image calls) change only the active texture unit (to 0), the 2D texture binding (to none), the unpack buffer (to none) and the unpack pixel-store values above. Re-establish the scene's own state after any Hud call. The Hud never clears and never reads pixels back; it has no screenshot.
+Texture uploads CUI makes at other times (`begin_frame`, `end_frame`, image calls) change only the active texture unit (to 0), the 2D texture binding (to none), the unpack buffer (to none) and the unpack pixel-store values above, whether they succeed or raise. Re-establish the scene's own state after any Hud call. The Hud never clears and never reads pixels back; it has no screenshot.
+
+The Hud never reads or clears the host's GL error state (`getError` returns the host's own errors). It checks each texture against the context's `MAX_TEXTURE_SIZE` (`texture.create` above it); an allocation the browser refuses otherwise shows up only in the host's error state.
 
 ## Lifetime
 
 A Hud dropped without `close` is retired by its finalizer: the CUI context is destroyed, but no GL call runs from a finalizer, so the Hud's GL objects stay in the context until the page discards it. `close` is the supported path.
+
+After the host's context is lost and restored, the Hud's objects are gone: close it (its deletes do nothing on the lost objects) and attach a new Hud.

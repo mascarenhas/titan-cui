@@ -83,7 +83,7 @@ Returns: App; close it with `defer a:close()`. Out-of-range sizes or `backdrop_o
 function App:frame(): boolean
 ```
 
-Present the previous frame (paint functions run here), wait until the next frame is due, and begin it. Call it only from the Task that created the App (other Tasks raise `app.owner`). On X11, Wayland and headless the wait happens inside the async scheduler, so other Tasks run meanwhile; it ends on input, a deadline, or another Task's `request_redraw`, `quit` or `close`. A paint function's or input hook's error is raised from here after the frame transition completed; a failure to watch the display raises `app.wait`. Inside a callback it raises `callback.reentry`.
+Present the previous frame (paint functions run here), wait until the next frame is due, and begin it. Call it only from the Task that created the App (other Tasks raise `app.owner`). On X11, Wayland and headless the wait happens inside the async scheduler, so other Tasks run meanwhile; it ends on input, a deadline, or another Task's `request_redraw`, `request_wakeup` (on `app:ui()` too), `quit` or `close`. A paint function's error is raised right after the present, before any wait, with the frame ended; an input hook's error after the wait, before the next frame begins. A failure to watch the display raises `app.wait`. Inside a callback it raises `callback.reentry`.
 
 Returns: False once the window was closed or `quit` was called.
 

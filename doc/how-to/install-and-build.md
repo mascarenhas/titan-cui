@@ -64,6 +64,8 @@ CUI_TEST_BACKEND=wayland make test screenshot
 CUI_PLATFORM=headless make build test screenshot
 make browser stage-browser    # the browser provider and its dist/browser payload (wasi-sdk 34, browser SDK)
 make lint-browser             # the browser modules for --target browser
+make browser-offscreen-test   # every provider suite that is not native-only, on the browser target in Node
+make browser-test             # the examples and browser test apps in headless Chromium (TITAN_CHROME)
 make vendor-test              # CUI's own suite on the patched sources (CMake; maintainers)
 make self-test                # flag splitting, archiver response files, package-smoke's preflight refusals
 ```

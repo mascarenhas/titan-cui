@@ -11,7 +11,7 @@ Programs that import `cui.app` run `main` as an async Task (the module imports `
 
 ## What `app:frame()` does (native)
 
-`frame()` presents the previous frame (paint functions run here), waits until the next frame is due, and begins it. How it waits depends on the platform and on whether it is called from a Task; `app:wake_mode()` tells which:
+`frame()` presents the previous frame (paint functions run here), waits until the next frame is due, and begins it. A paint function's error is raised right after the present, before the wait, in every mode. How it waits depends on the platform and on whether it is called from a Task; `app:wake_mode()` tells which:
 
 | `wake_mode()` | Where | The wait |
 |---|---|---|
@@ -25,9 +25,11 @@ CUI tells `frame()` what it would wait for: the display connection's descriptor 
 
 - input arrives on the display connection (it is then delivered, and input hooks run, inside `frame()`);
 - the deadline passes;
-- another Task calls `request_redraw`, `quit` or `close`, or calls a window method such as `set_title` (the owner then waits again).
+- another Task calls `request_redraw`, `quit` or `close`, calls `request_redraw` or `request_wakeup` on the window's context (`app:ui()`; the earliest deadline wins), or calls a window method such as `set_title` (the owner then waits again).
 
-An idle window takes no frames and no CPU. Unrelated libuv activity (other Tasks' timers and sockets) does not wake it; only a redraw request does. A frame that is due at once (continuous animation at the display rate, queued input) still lets ready Tasks, due timers and I/O run before it begins, so animation never starves the rest of the program.
+An idle window takes no frames and no CPU. Unrelated libuv activity (other Tasks' timers and sockets) does not wake it; only a redraw request does. A frame that is due at once (continuous animation at the display rate, queued input) still lets ready Tasks, due timers and I/O run before it begins, so animation never starves the rest of the program; if one of them quits or closes the window meanwhile, `frame()` returns false instead of beginning the frame.
+
+The wait has one owner. If the owner Task is cancelled while it waits, or the wait ends by an error, `frame()` hands CUI's prepared wait back before it raises, so the window stays usable from other Tasks (on Wayland, an abandoned prepared read would block every later display call). The libuv watch and timer belong to the `App`: `close()` closes them; an `App` dropped without `close()` has them closed by its own timer on the next loop turn after it is collected.
 
 "Never blocks in C" refers to the idle wait. Presenting with vsync, a native file dialog and a modal OS resize loop still block the UI thread for their duration.
 
@@ -44,7 +46,7 @@ The idle cap exists because a Task that is only waiting for the scheduler (not f
 
 ### Blocking
 
-What matters is the Task that *calls* `frame()`. When `frame()` runs outside any Task (`--no-uv-bootstrap`, embedding), no scheduler pass happens and CUI sleeps natively until input or its own wake-up.
+What matters is the Task that *calls* `frame()`. When `frame()` runs outside any Task (from a libuv callback, or a program without the async Runtime), no scheduler pass happens and CUI sleeps natively until input or its own wake-up.
 
 ## A still window
 

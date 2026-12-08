@@ -800,7 +800,7 @@ Seconds until CUI wants a frame; negative means only on input.
 function Context:request_redraw()
 ```
 
-Ask for another frame as soon as possible.
+Ask for another frame as soon as possible. On a window's context (`app:ui()`) it may be called from any Task on the UI thread: a `frame()` waiting for input wakes up and begins the frame.
 
 ### `Context:request_wakeup`
 
@@ -808,7 +808,7 @@ Ask for another frame as soon as possible.
 function Context:request_wakeup(seconds: float)
 ```
 
-Ask for a frame within `seconds` even without input.
+Ask for a frame within `seconds` even without input. On a window's context it may be called from any Task on the UI thread: a waiting `frame()` re-plans, and the earliest deadline wins.
 
 ### `Context:key_pressed`
 

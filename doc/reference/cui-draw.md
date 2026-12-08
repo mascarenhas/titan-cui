@@ -61,9 +61,10 @@ Whether the image was closed (or its context was).
 function Image:is_lost(): boolean
 ```
 
-True after the browser's WebGL context was lost and restored: the image's pixels are gone,
-and `update` and `close` no longer reach the GPU. Create a new image (texture ids are never
-reused). Always false natively and after `close`.
+True once the browser's WebGL context has been lost, including while it is still lost and
+after it is restored: the image's pixels are gone, and `update` and `close` no longer reach
+the GPU. An image created while the context is lost is lost as well. Create a new image after
+the restore (texture ids are never reused). Always false natively and after `close`.
 
 ### `Image:close`
 
