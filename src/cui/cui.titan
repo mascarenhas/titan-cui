@@ -23,9 +23,11 @@ local const STATE_OPEN: integer = 1
 local const STATE_RECORDING: integer = 2
 local const STATE_CLOSED: integer = 3
 
--- Largest accepted image or capture side, and largest pixel buffer in bytes.
+-- Largest accepted image, capture, or physical viewport side; largest pixel buffer in bytes;
+-- largest accepted dpi scale (pixels per point).
 local const MAX_SIDE: integer = 16384
 local const MAX_PIXEL_BYTES: integer = 2147483647
+local const MAX_SCALE: float = 16.0
 
 local function fail(operation: string, message: string)
   raise Error { operation = operation, message = message }
@@ -160,6 +162,96 @@ local function check_pixels(operation: string, width: integer, height: integer, 
     fail(operation, "expected " .. bytes .. " bytes of RGBA, got " .. #rgba)
   end
   return bytes
+end
+
+-- cui_end_frame's physical rounding before its int cast (cui_core.c:1230-1231), in C float.
+-- Callers pass only finite, range-checked operands, so no C conversion here can overflow.
+local foreign function physical_float(points: float, scale: float): float
+  local half: float = 0.5
+  return points * scale + half
+end
+
+--- Physical pixels of one viewport side as cui_end_frame will compute them, or 0 when the
+-- side, the scale, or the result is not finite and in range (checked before any C conversion).
+local function physical_px(points: float, scale: float): integer
+  if not (scale > 0.0 and scale <= MAX_SCALE and points >= 1.0 and points <= MAX_SIDE) then return 0 end
+  const px = physical_float(points, scale)
+  if not (px >= 1.0 and px < MAX_SIDE + 1.0) then return 0 end
+  return math.tointeger(math.floor(px)) or 0
+end
+
+--- Validate a logical viewport and its physical size before it reaches C (S10).
+local function check_viewport(operation: string, width: integer, height: integer, scale: float)
+  if width < 1 or height < 1 or width > MAX_SIDE or height > MAX_SIDE then
+    fail(operation, "invalid viewport " .. width .. "x" .. height)
+  end
+  if not (scale > 0.0 and scale <= MAX_SCALE) then
+    fail(operation, "scale must be finite, positive and at most " .. MAX_SCALE .. ", got " .. scale)
+  end
+  if physical_px(width, scale) == 0 or physical_px(height, scale) == 0 then
+    fail(operation, "viewport " .. width .. "x" .. height .. " at scale " .. scale .. " exceeds " .. MAX_SIDE
+      .. " pixels per side")
+  end
+end
+
+--- Validate a window dimension in points before it is stored in a C `int` (S10).
+local function check_side(operation: string, what: string, v: integer, min: integer)
+  if v < min or v > MAX_SIDE then
+    fail(operation, what .. " must be between " .. min .. " and " .. MAX_SIDE .. ", got " .. v)
+  end
+end
+
+-- CUI's renderers produce premultiplied RGBA (cui_render_sw.c:600-610, cui_render_gl.c:379-388);
+-- the public pixel contract is straight RGBA. Converts `count` pixels in place.
+local foreign function unpremultiply(px: *unsigned char, count: int)
+  local i: int = 0
+  while i < count do
+    local a: int = px[4 * i + 3] as int
+    if a == 0 then
+      px[4 * i] = 0
+      px[4 * i + 1] = 0
+      px[4 * i + 2] = 0
+    elseif a < 255 then
+      local half: int = a / 2
+      local c: int = 0
+      while c < 3 do
+        local v: int = ((px[4 * i + c] as int) * 255 + half) / a
+        if v > 255 then v = 255 end
+        px[4 * i + c] = v as unsigned char
+        c = c + 1
+      end
+    end
+    i = i + 1
+  end
+end
+
+--- Straighten `count` premultiplied RGBA pixels in place (for modules outside this artifact).
+local function unpremultiply_rgba(px: foreign *unsigned char, count: integer)
+  unpremultiply(px, count)
+end
+
+-- Closure scopes (P1C-2). A closure container (`layout.column { body = ... }`, `id_scope`, ...)
+-- runs user code between CUI's begin and end calls. While any is active the frame cannot end
+-- or begin again, so the end call and every frame-arena pointer the scope holds refer to the
+-- frame that opened it; the generation check rejects a cleanup that would reach another frame.
+
+--- Enter a closure scope after its begin call; returns the frame generation to pass to `leave_scope`.
+local function enter_scope(ui: Context): integer
+  ui.scopes = ui.scopes + 1
+  return ui.frame_gen
+end
+
+--- Leave a closure scope before its end call (runs from the scope's `defer`).
+local function leave_scope(ui: Context, gen: integer)
+  ui.scopes = ui.scopes - 1
+  if ui.frame_gen ~= gen then fail("frame.scope", "closure scope cleanup reached a different frame") end
+end
+
+--- Refuse a frame transition (end, capture, close) inside a closure scope body.
+local function check_no_scope(ui: Context, operation: string)
+  if ui.scopes > 0 then
+    fail("frame.scope", operation .. " inside a closure scope body (finish the body first)")
+  end
 end
 
 --- Packed Titan color to a C `cui_color`.

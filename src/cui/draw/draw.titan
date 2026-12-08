@@ -262,17 +262,19 @@ function canvas(ui: cui.Context, id: string, width: cui.Size, height: cui.Size,
   const h = predicted(height, result.h)
   list.w = w
   list.h = h
-  const d: DrawList = { ui = ui, list = list, token = cui.begin_recording(ui), live = true }
-  do
-    paint(d, w, h)
-  catch
+  -- P1C-3: allocate the DrawList and register the revocation first, then publish RECORDING;
+  -- nothing between the publication and the paint call allocates or raises.
+  const token = cui.next_recording(ui)
+  const d: DrawList = { ui = ui, list = list, token = token, live = true }
+  local painted = false
+  defer do
     d.live = false
-    list.count = 0
-    cui.end_recording(ui)
-    raise
+    if not painted then list.count = 0 end -- a paint that raised draws nothing
+    cui.end_recording(ui, token)
   end
-  d.live = false
-  cui.end_recording(ui)
+  cui.begin_recording(ui, token)
+  paint(d, w, h)
+  painted = true
   return result
 end
 

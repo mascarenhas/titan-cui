@@ -10,11 +10,12 @@
 -- end
 -- ```
 --
--- Rules: only the Task that created the App builds frames; the frame body never
--- waits (background Tasks change state and call `app:request_redraw()`). While the
--- window waits for input, `frame()` lets other Tasks run and wakes at least every
--- `async_poll_ms` (default 16) while libuv work is pending and every `async_idle_ms`
--- (default 100) otherwise.
+-- Rules: only one App is open at a time in a process (`create` raises `app.active`
+-- while another is open; close it first). Only the Task that created the App builds
+-- frames; the frame body never waits (background Tasks change state and call
+-- `app:request_redraw()`). While the window waits for input, `frame()` lets other
+-- Tasks run and wakes at least every `async_poll_ms` (default 16) while libuv work is
+-- pending and every `async_idle_ms` (default 100) otherwise.
 -- @module cui.app
 local cui = import "cui.titan"
 local async = import "async"
@@ -42,20 +43,19 @@ catch
   return nil
 end
 
--- C rounding of cui_end_frame (cui_core.c:1230-1231): (int)(points * scale + 0.5f) in float.
-local foreign function physical(points: float, scale: float): int
-  local half: float = 0.5
-  return (points * scale + half) as int
-end
-
--- The only teardown path (explicit close and GC finalizer); never raises.
+-- The only teardown path (explicit close and GC finalizer): allocation-free, never raises.
+-- Order: detach the borrowed Context (no Titan use of the native context from here),
+-- destroy the native App while the frame roots are still alive (cui_app_destroy ends an
+-- open frame itself, cui_app.c:185), then release the roots in place. Destroying the App
+-- also clears CUI's current app, which is what admits the next `create` (Decision 23).
 local function retire_app(app: App)
   if app.phase == PHASE_CLOSING or app.phase == PHASE_CLOSED then return end
   app.phase = PHASE_CLOSING
   const raw = app.raw
-  cui.invalidate(app.ctx)
-  if raw ~= nil then ffi.cui_app_destroy(raw) end
   app.raw = nil
+  cui.detach(app.ctx)
+  if raw ~= nil then ffi.cui_app_destroy(raw) end
+  cui.release_detached(app.ctx)
   app.phase = PHASE_CLOSED
 end
 
@@ -86,12 +86,12 @@ local function App:enter_phase(phase: integer)
   end
 end
 
---- Open a window.
+--- Open a window. Only one App can be open at a time; close the previous one first.
 -- @param title Window title (default "CUI").
--- @param width Logical width (default 1080).
--- @param height Logical height (default 720).
--- @param min_width Minimum width (default 360).
--- @param min_height Minimum height (default 280).
+-- @param width Logical width, 1..16384 (default 1080).
+-- @param height Logical height, 1..16384 (default 720).
+-- @param min_width Minimum width, 0..16384 (default 360).
+-- @param min_height Minimum height, 0..16384 (default 280).
 -- @param fixed_size Not resizable.
 -- @param continuous Render every frame even when idle (games, video).
 -- @param no_vsync Do not wait for the display (OpenGL).
@@ -118,6 +118,25 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
   const poll_ms = async_poll_ms or DEFAULT_POLL_MS
   const idle_ms = async_idle_ms or DEFAULT_IDLE_MS
   check_caps(poll_ms, idle_ms)
+  if width ~= nil then cui.check_side("app.create", "width", width, 1) end
+  if height ~= nil then cui.check_side("app.create", "height", height, 1) end
+  if min_width ~= nil then cui.check_side("app.create", "min_width", min_width, 0) end
+  if min_height ~= nil then cui.check_side("app.create", "min_height", min_height, 0) end
+  if backdrop_opacity ~= nil and (backdrop_opacity < 0 or backdrop_opacity > 255) then
+    raise cui.Error { operation = "app.create", message = "backdrop_opacity must be between 0 and 255" }
+  end
+  -- Decision 23: CUI's platform layers keep one current app (cui_app.c:170,205) and make the
+  -- newest window's GL context current, so a second open App would corrupt the first.
+  -- cui_app_ui(NULL) is that process-wide current app.
+  if ffi.cui_app_ui(nil) ~= nil then
+    raise cui.Error { operation = "app.active", message = "another cui.app.App is open; close it first" }
+  end
+  -- Everything Titan-side is allocated before the window exists, so no raise can strand it.
+  const ctx = cui.new_context(false)
+  const app: App = { raw = nil, ctx = ctx, phase = PHASE_CLOSED, owner_task = current_task(), poll_ms = poll_ms,
+                     idle_ms = idle_ms, app_id = app_id }
+  cui.set_owner(ctx, app)
+  gc.finalizable<|value|>(app, finalize_app)
   local desc = foreign cui_app_desc.new()
   if title ~= nil then desc.title = title end
   if width ~= nil then desc.width = width end
@@ -146,11 +165,10 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
     const backend = ffi.cui_app_backend(nil) as string
     raise cui.Error { operation = "app.create", message = "could not create a window (" .. backend .. " backend)" }
   end
-  const ctx = cui.adopt(ffi.cui_app_ui(raw), nil, false, 0, 0, 1.0)
-  const app: App = { raw = raw, ctx = ctx, phase = PHASE_IDLE, owner_task = current_task(), poll_ms = poll_ms,
-                     idle_ms = idle_ms, app_id = app_id }
-  cui.set_owner(ctx, app)
-  gc.finalizable<|value|>(app, finalize_app)
+  -- Owned from here on (close or the finalizer destroys it); nothing below raises.
+  app.raw = raw
+  app.phase = PHASE_IDLE
+  cui.attach(ctx, ffi.cui_app_ui(raw))
   return app
 end
 
@@ -186,6 +204,7 @@ end
 -- @cui_origin include/cui/cui_app.h::cui_app_frame
 function App:frame(): boolean
   self:live("App:frame")
+  cui.check_no_scope(self.ctx, "App:frame")
   const task = current_task()
   if self.owner_task ~= nil and task ~= self.owner_task then
     raise cui.Error { operation = "app.owner", message = "App:frame called from a Task that does not own the App" }
@@ -230,6 +249,7 @@ function App:close()
   if self.ctx.state == cui.STATE_RECORDING then
     raise cui.Error { operation = "draw.reentry", message = "App:close inside a draw.canvas paint function" }
   end
+  cui.check_no_scope(self.ctx, "App:close")
   retire_app(self)
 end
 
@@ -238,7 +258,7 @@ function App:is_closed(): boolean
   return self.phase == PHASE_CLOSING or self.phase == PHASE_CLOSED
 end
 
---- Capture the current frame. Call it last in a frame body: on success it ends the frame.
+--- Capture the current frame as straight RGBA. Call it last in a frame body: on success it ends the frame.
 -- @return Screenshot, or nil when unavailable (the frame then stays open).
 -- @cui_origin include/cui/cui_app.h::cui_app_screenshot
 function App:screenshot(): Screenshot?
@@ -246,12 +266,16 @@ function App:screenshot(): Screenshot?
   if self.phase ~= PHASE_OPEN then
     raise cui.Error { operation = "frame.closed", message = "App:screenshot needs an open frame" }
   end
+  cui.check_no_scope(self.ctx, "App:screenshot")
   const ui = ffi.cui_app_ui(raw)
   const vs = ffi.cui_viewport_size(ui)
-  const scale = ffi.cui_dpi_scale(ui)
-  const w: integer = physical(vs.x, scale)
-  const h: integer = physical(vs.y, scale)
-  if w <= 0 or h <= 0 or w > cui.MAX_SIDE or h > cui.MAX_SIDE or w * h * 4 > cui.MAX_PIXEL_BYTES then return nil end
+  const vx: float = vs.x
+  const vy: float = vs.y
+  const scale: float = ffi.cui_dpi_scale(ui)
+  -- Validated before any C conversion: platform metrics must be finite and in range.
+  const w = cui.physical_px(vx, scale)
+  const h = cui.physical_px(vy, scale)
+  if w == 0 or h == 0 then return nil end
   const buf: owned unsigned char[] = foreign unsigned char.new_array(w * h * 4)
   if not cui.truth(ffi.cui_app_screenshot(raw, buf, w, h)) then return nil end
   -- The frame ended inside the capture (frame-end barrier; textures wait for the next frame).
@@ -261,6 +285,8 @@ function App:screenshot(): Screenshot?
   const dw: integer = dd.width_px
   const dh: integer = dd.height_px
   if dw ~= w or dh ~= h then return nil end
+  const px: foreign *unsigned char = buf
+  cui.unpremultiply_rgba(px, w * h)
   return Screenshot(w, h, buf as string)
 end
 
@@ -270,10 +296,13 @@ function App:size(): cui.Vec2
   return cui.vec2_of_c(ffi.cui_app_size(self:live("App:size")))
 end
 
---- Resize the window (logical points).
+--- Resize the window (logical points, 1..16384 each).
 -- @cui_origin include/cui/cui_app.h::cui_app_set_size
 function App:set_size(width: integer, height: integer)
-  ffi.cui_app_set_size(self:live("App:set_size"), width, height)
+  const raw = self:live("App:set_size")
+  cui.check_side("app.set_size", "width", width, 1)
+  cui.check_side("app.set_size", "height", height, 1)
+  ffi.cui_app_set_size(raw, width, height)
 end
 
 --- Change the window title.

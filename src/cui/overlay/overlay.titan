@@ -77,7 +77,11 @@ function dialog(ui: cui.Context, title: string, body: function(), open: boolean?
   const shown, now_open = begin_dialog(ui, title, open, open_cell, description, width, no_close_button, persistent,
     draggable, resizable)
   if shown then
-    defer end_dialog(ui)
+    const gen = cui.enter_scope(ui)
+    defer do
+      cui.leave_scope(ui, gen)
+      end_dialog(ui)
+    end
     body()
   end
   return shown, now_open
@@ -97,7 +101,11 @@ end
 --- Dialog footer around `body`.
 function dialog_footer(ui: cui.Context, body: function())
   begin_dialog_footer(ui)
-  defer end_dialog_footer(ui)
+  const gen = cui.enter_scope(ui)
+  defer do
+    cui.leave_scope(ui, gen)
+    end_dialog_footer(ui)
+  end
   body()
 end
 
@@ -125,7 +133,11 @@ function sheet(ui: cui.Context, title: string, body: function(), open: boolean?,
                side: cui.Side?, size: float?, description: string?): (boolean, boolean)
   const shown, now_open = begin_sheet(ui, title, open, open_cell, side, size, description)
   if shown then
-    defer end_sheet(ui)
+    const gen = cui.enter_scope(ui)
+    defer do
+      cui.leave_scope(ui, gen)
+      end_sheet(ui)
+    end
     body()
   end
   return shown, now_open
@@ -161,7 +173,11 @@ function popover(ui: cui.Context, id: string, body: function(), placement: cui.P
                  pad: float?, gap: float?): boolean
   const shown = begin_popover(ui, id, placement, width, pad, gap)
   if shown then
-    defer end_popover(ui)
+    const gen = cui.enter_scope(ui)
+    defer do
+      cui.leave_scope(ui, gen)
+      end_popover(ui)
+    end
     body()
   end
   return shown
@@ -223,7 +239,11 @@ function menu(ui: cui.Context, label: string, body: function(), icon: string?, v
               placement: cui.Placement?, width: float?, icon_only: boolean): boolean
   const shown = begin_menu(ui, label, icon, variant, placement, width, icon_only)
   if shown then
-    defer end_menu(ui)
+    const gen = cui.enter_scope(ui)
+    defer do
+      cui.leave_scope(ui, gen)
+      end_menu(ui)
+    end
     body()
   end
   return shown
@@ -247,7 +267,11 @@ end
 function context_menu(ui: cui.Context, id: string, body: function()): boolean
   const shown = begin_context_menu(ui, id)
   if shown then
-    defer end_context_menu(ui)
+    const gen = cui.enter_scope(ui)
+    defer do
+      cui.leave_scope(ui, gen)
+      end_context_menu(ui)
+    end
     body()
   end
   return shown

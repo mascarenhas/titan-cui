@@ -95,7 +95,11 @@ function box(ui: cui.Context, body: function(), id: string?, dir: cui.Dir?, widt
     pad_y, pad_top, pad_right, pad_bottom, pad_left, gap, columns, min_column_width, wrap, align, justify, bg,
     border_color, border, radius, radius_tl, radius_tr, radius_br, radius_bl, elevation, scroll_x, scroll_y, clip,
     opacity, direction)
-  defer end_box(ui)
+  const gen = cui.enter_scope(ui)
+  defer do
+    cui.leave_scope(ui, gen)
+    end_box(ui)
+  end
   body()
   return id_out
 end
@@ -136,7 +140,11 @@ function row(ui: cui.Context, body: function(), id: string?, dir: cui.Dir?, widt
     pad_y, pad_top, pad_right, pad_bottom, pad_left, gap, columns, min_column_width, wrap, align, justify, bg,
     border_color, border, radius, radius_tl, radius_tr, radius_br, radius_bl, elevation, scroll_x, scroll_y, clip,
     opacity, direction)
-  defer end_row(ui)
+  const gen = cui.enter_scope(ui)
+  defer do
+    cui.leave_scope(ui, gen)
+    end_row(ui)
+  end
   body()
   return id_out
 end
@@ -177,7 +185,11 @@ function column(ui: cui.Context, body: function(), id: string?, dir: cui.Dir?, w
     pad_x, pad_y, pad_top, pad_right, pad_bottom, pad_left, gap, columns, min_column_width, wrap, align, justify, bg,
     border_color, border, radius, radius_tl, radius_tr, radius_br, radius_bl, elevation, scroll_x, scroll_y, clip,
     opacity, direction)
-  defer end_column(ui)
+  const gen = cui.enter_scope(ui)
+  defer do
+    cui.leave_scope(ui, gen)
+    end_column(ui)
+  end
   body()
   return id_out
 end
@@ -219,7 +231,11 @@ function card(ui: cui.Context, body: function(), id: string?, width: cui.Size?, 
               align: cui.Align?, wrap: boolean, hoverable: boolean, muted: boolean, selected: boolean): boolean
   const clicked = begin_card(ui, id, width, height, min_width, max_width, pad, pad_x, pad_y, gap, dir, align, wrap,
     hoverable, muted, selected)
-  defer end_card(ui)
+  const gen = cui.enter_scope(ui)
+  defer do
+    cui.leave_scope(ui, gen)
+    end_card(ui)
+  end
   body()
   return clicked
 end
@@ -249,7 +265,11 @@ end
 function scroll(ui: cui.Context, body: function(), id: string?, width: cui.Size?, height: cui.Size?,
                 horizontal: boolean, pad: float?, gap: float?, fade_edges: boolean, fade_color: cui.Color?)
   begin_scroll(ui, id, width, height, horizontal, pad, gap, fade_edges, fade_color)
-  defer end_scroll(ui)
+  const gen = cui.enter_scope(ui)
+  defer do
+    cui.leave_scope(ui, gen)
+    end_scroll(ui)
+  end
   body()
 end
 
@@ -265,8 +285,9 @@ function scroll_reveal(ui: cui.Context, scroll_id: string, row: integer)
   ffi.cui_scroll_reveal(raw, scroll_id, row)
 end
 
--- CUI keeps the ratio pointer until cui_split_next (cui_widgets.c:1416-1417,1495):
--- the value form lives in a frame-arena slot, the cell form is rooted for the frame.
+-- CUI keeps the ratio pointer until cui_split_next (cui_widgets.c:1416-1417,1495): the value
+-- form lives in a frame-arena slot, the cell form is rooted for the frame. CUI writes the
+-- ratio only inside cui_split_begin (cui_widgets.c:1435-1439).
 local function open_split(ui: cui.Context, id: string, ratio: float?, ratio_cell: cui.Float?, vertical: boolean,
                           min_first: float?, min_second: float?, width: cui.Size?, height: cui.Size?): foreign *float
   const raw = cui.raw_of(ui)
@@ -317,13 +338,17 @@ function split(ui: cui.Context, id: string, body_first: function(), body_second:
                ratio_cell: cui.Float?, vertical: boolean, min_first: float?, min_second: float?, width: cui.Size?,
                height: cui.Size?): float
   const slot = open_split(ui, id, ratio, ratio_cell, vertical, min_first, min_second, width, height)
-  do
-    defer end_split(ui)
-    body_first()
-    split_next(ui)
-    body_second()
+  -- Read the result while the slot's frame lease is valid; the bodies cannot change it (P1C-2).
+  const after: float = slot[0]
+  const gen = cui.enter_scope(ui)
+  defer do
+    cui.leave_scope(ui, gen)
+    end_split(ui)
   end
-  return slot[0]
+  body_first()
+  split_next(ui)
+  body_second()
+  return after
 end
 
 --- Open a virtual list: only visible rows are built. Pair with `end_virtual_list`.
@@ -348,7 +373,11 @@ end
 function virtual_list(ui: cui.Context, id: string, count: integer, row_height: float, height: cui.Size,
                       body: function(integer))
   const first, last = begin_virtual_list(ui, id, count, row_height, height)
-  defer end_virtual_list(ui)
+  const gen = cui.enter_scope(ui)
+  defer do
+    cui.leave_scope(ui, gen)
+    end_virtual_list(ui)
+  end
   for i = first, last do
     ui:push_id_int(i)
     defer ui:pop_id()
