@@ -4,6 +4,7 @@
 local fs = import "fs"
 local test = import "test"
 local timer = import "timer"
+local store = import "store"
 local writer = import "writer"
 
 local function remove_quietly(path: string)
@@ -30,4 +31,25 @@ function drain(w: writer.Writer)
     timer.sleep(1)
   end
   raise "writer did not drain"
+end
+
+--- Items as `id:title:open|done;` entries, in order.
+-- @param items Items.
+-- @return The summary.
+function summary(items: {store.Item}): string
+  local out = ""
+  for i = 1, #items do
+    const item = items[i]
+    out = out .. item.id .. ":" .. item.title .. ":" .. (item.done and "done" or "open") .. ";"
+  end
+  return out
+end
+
+--- Open the database file in a fresh `Store` and summarize what is on disk.
+-- @param path Database file.
+-- @return `summary` of the stored rows.
+function stored(path: string): string
+  const db = store.open(path)
+  defer db:close()
+  return summary(db:load())
 end
