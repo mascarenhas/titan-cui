@@ -7,6 +7,10 @@
  *                               under a compositor (cage); counts every prepared read and
  *                               how it ended, and can make a flush or a read fail
  *
+ * W9 asks for a wakeup during an idle wait, as another task of the host's would.
+ * W8 closes the connection under the app (shutdown(2) on its descriptor): Xlib ends the
+ * process when it reads a broken connection, so a regression there exits instead of reporting.
+ *
  * Each case prints "ok <id> <what>" or "FAIL <id> <what>"; the exit status is the number of
  * failures. */
 #include <cui/cui_app.h>
@@ -17,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 
 #ifdef CUI_TEST_X11
@@ -414,11 +419,104 @@ static void test_split_frames(void) {
     if (app) cui_app_destroy(app);
 }
 
+/* W8: a connection that fails or hangs up ends the app, and nothing touches it again. Which
+ * backend the app has decides the case (the linux build chooses at run time). */
+static void test_lost(void) {
+    cui_app *app = open_app(false);
+    if (!app) { check(false, "W8", "an app opens"); return; }
+    check(settle(app), "W8", "settles");
+    char backend[32];
+    snprintf(backend, sizeof backend, "%s:", cui_app_backend(app));
+    cui_app_poll p;
+    int st = cui_app_poll_prepare(app, &p);
+    if (!strcmp(backend, "headless:")) {
+        /* no connection to lose: an error bit without a descriptor changes nothing */
+        st = cui_app_poll_dispatch(app, CUI_APP_POLL_ERROR);
+        check(p.fd == -1 && st != CUI_APP_POLL_STOPPED, "W8", "headless: an error bit without a descriptor is ignored");
+        cui_app_destroy(app);
+        return;
+    }
+    /* the host's wait reports the hangup */
+    check(st == CUI_APP_POLL_WAIT && p.fd >= 0, "W8", "a wait on the connection's descriptor");
+    shutdown(p.fd, SHUT_RDWR);
+    struct pollfd pfd = { p.fd, POLLIN, 0 };
+    check(poll(&pfd, 1, 1000) == 1 && (pfd.revents & (POLLHUP | POLLERR)), "W8", "the descriptor reports the hangup");
+    st = cui_app_poll_dispatch(app, CUI_APP_POLL_READABLE | CUI_APP_POLL_ERROR);
+    check(st == CUI_APP_POLL_STOPPED, "W8", "dispatch of an error stops the app without reading the connection");
+    check(strncmp(cui_app_last_error(), backend, strlen(backend)) == 0, "W8", "cui_app_last_error names the backend and why");
+#ifdef CUI_TEST_WAYLAND
+    check(balanced(), "W8", "the prepared read ended exactly once");
+#endif
+    cui_app_set_title(app, "after the loss");
+    cui_app_set_size(app, 300, 200);
+    cui_app_minimize(app);
+    cui_app_restore(app);
+    cui_app_maximize(app);
+    cui_app_set_position(app, 10, 10);
+    cui_window_placement place;
+    check(cui_app_window_state(app) == CUI_WINDOW_NORMAL && !cui_app_placement(app, &place), "W8", "window calls after the loss do nothing");
+    check(cui_app_poll_prepare(app, &p) == CUI_APP_POLL_STOPPED, "W8", "prepare after the loss says STOPPED");
+    cui_app_frame_begin(app);
+    check(!cui_app_frame_present(app), "W8", "a frame after the loss is not presented");
+    unsigned char px[4];
+    check(!cui_app_screenshot(app, px, 1, 1), "W8", "no screenshot after the loss");
+    cui_app_destroy(app);
+    check(true, "W8", "the app is destroyed without the connection");
+    /* the blocking wait finds the connection closed */
+    app = open_app(false);
+    if (!app) { check(false, "W8", "a second app opens"); return; }
+    check(settle(app), "W8", "settles");
+    cui_app_poll_prepare(app, &p);
+    int fd = p.fd;
+    cui_app_poll_cancel(app);
+    shutdown(fd, SHUT_RDWR);
+    check(!cui_app_frame_wait(app, 1.0), "W8", "cui_app_frame_wait on a closed connection stops the app");
+    check(strncmp(cui_app_last_error(), backend, strlen(backend)) == 0, "W8", "with the reason");
+#ifdef CUI_TEST_WAYLAND
+    check(balanced(), "W8", "no read was left prepared");
+#endif
+    cui_app_destroy(app);
+    app = open_app(false);
+    check(app && settle(app), "W8", "a new app on a new connection works");
+    if (app) cui_app_destroy(app);
+}
+
+/* W9: a wakeup asked for during an idle wait (another task of the host's) moves the deadline
+ * earlier; asking again does not push it later */
+static void test_wakeup_during_wait(void) {
+    cui_app *app = open_app(false);
+    if (!app) { check(false, "W9", "an app opens"); return; }
+    cui_ctx *ui = cui_app_ui(app);
+    check(settle(app), "W9", "settles");
+    cui_app_poll p;
+    int st = cui_app_poll_prepare(app, &p);
+    check(st == CUI_APP_POLL_WAIT && p.timeout < 0, "W9", "idle: no time limit");
+    double t0 = now();
+    cui_request_wakeup(ui, 0.1f);
+    st = cui_app_poll_dispatch(app, 0);
+    check(st == CUI_APP_POLL_WAIT, "W9", "the wakeup is not due yet: wait again");
+    st = cui_app_poll_prepare(app, &p);
+    check(st == CUI_APP_POLL_WAIT && p.timeout >= 0 && p.timeout <= 0.1 + 0.005, "W9", "the next prepare waits at most the wakeup");
+    sleep_s(0.03);
+    cui_request_wakeup(ui, 0.1f);   /* the same relative wakeup again: the deadline stays */
+    st = cui_app_poll_dispatch(app, 0);
+    st = cui_app_poll_prepare(app, &p);
+    check(st == CUI_APP_POLL_WAIT && p.timeout <= 0.1 - 0.02, "W9", "asking again does not push the deadline later");
+    double waited = 0;
+    for (int i = 0; i < 20 && st != CUI_APP_POLL_BEGIN && st != CUI_APP_POLL_STOPPED; i++) st = host_wait(app, 0.5, NULL);
+    waited = now() - t0;
+    check(st == CUI_APP_POLL_BEGIN && waited >= 0.095 && waited < 0.3, "W9", "the frame begins at the wakeup");
+    printf("  W9 began after %.3f s\n", waited);
+    cui_app_destroy(app);
+}
+
 int main(void) {
     test_wakers();
     test_cap();
     test_embedding();
     test_split_frames();
+    test_lost();
+    test_wakeup_during_wait();
     printf("%d failure(s)\n", failures);
     return failures;
 }

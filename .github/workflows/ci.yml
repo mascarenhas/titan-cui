@@ -271,6 +271,24 @@ jobs:
           make browser stage-browser
           make lint-browser
 
+      # BN-1: every provider suite that is not native-only, on the browser target in Node.
+      # BW-1..BW-11: the examples and test apps on the browser provider in headless
+      # Chromium; BW-2 compares the software presenter with the native screenshot above.
+      - name: Browser test suites (BN-1 in Node, BW gates in Chromium)
+        if: matrix.browser
+        run: |
+          make browser-offscreen-test
+          make browser-test NATIVE_SHOT="$(make -s print-out)/shots/hello-cui.png"
+
+      - name: Keep the browser screenshots
+        if: matrix.browser && always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: titan-cui-browser-screenshots
+          path: build/browser-*/shots/*.png
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Install, consume, and uninstall the titan-cui rock
         if: matrix.full
         env:

@@ -27,12 +27,21 @@ return {
       "cui.controls", "cui.inputs", "cui.overlay", "cui.web",
    },
 
+   -- Provider test suites (tests/*_test.titan) that need the native target: windows,
+   -- backends and waking (the native cui.app), cui.files, and the pixel baselines read
+   -- from files. Every other suite also runs on the browser target, offscreen in Node
+   -- (build_cui.lua browser-offscreen-test), so a new suite is covered there by default.
+   native_only_tests = {
+      "app_window_test", "backend_test", "files_test", "pixels_test", "wake_test",
+   },
+
    -- The generated JavaScript bindings modules (tools/gen_bindings_js.lua) the
    -- browser rock installs into dist/browser/cui/: base grants, the confined panel
-   -- and trusted page mounts, readback, clipboard.
+   -- and trusted page mounts, readback, clipboard, and the WebGL2 grants (composed
+   -- only where the browser has WebGL2; readback needs them).
    browser_bindings = {
       "cui.bindings.mjs", "cui-panel.bindings.mjs", "cui-page.bindings.mjs",
-      "cui-capture.bindings.mjs", "cui-clipboard.bindings.mjs",
+      "cui-capture.bindings.mjs", "cui-clipboard.bindings.mjs", "cui-webgl.bindings.mjs",
    },
 
    core = {

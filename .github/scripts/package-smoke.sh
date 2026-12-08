@@ -3,11 +3,13 @@
 # the published provider and rock payload, build and run outside consumers
 # that find `cui` only through that SDK (no -I, no checkout on any path), then
 # remove the rock with titan-uninstall. With CUI_SMOKE_BROWSER=1 (needs the
-# Titan browser SDK in that prefix, wasi-sdk 34 and Node), also the companion
-# titan-cui-browser: its payload, a browser consumer of the installed cui.a run
-# in Node and (when TITAN_CHROME or a Chrome is found) Chromium, and removal in
-# dependency order. On Linux, the static consumers must need no window
-# system's library, and `build_cui.lua audit-linux` checks the rock's build.
+# titan-browser rock in that prefix, wasi-sdk 34, Node 26+ and a headless
+# Chromium), also the companion titan-cui-browser: its payload, an offscreen
+# consumer of the installed cui.a in Node and Chromium, a real App built against
+# it and mounted in Chromium with the installed bindings (pixels, input, and the
+# refusals of the confined manifests), and removal in dependency order. On
+# Linux, the static consumers must need no window system's library, and
+# `build_cui.lua audit-linux` checks the rock's build.
 #
 #   TITAN_PREFIX=/path/to/scratch-sdk .github/scripts/package-smoke.sh [ABSENT_WORKSPACE]
 #   .github/scripts/package-smoke.sh --preflight-only     (checks only; never mutates)
@@ -278,12 +280,22 @@ for cmd in "${scripts[@]}" "${binaries[@]}"; do
   within "$f" "$sdk" || die "$cmd resolves to $f, outside $sdk"
 done
 # 8. The browser part needs the browser SDK installed in this tree as the
-#    titan-browser rock (titan-cui-browser depends on it), not only its files.
+#    titan-browser rock (titan-cui-browser depends on it), not only its files,
+#    and Node 26+ and a headless Chromium to run its consumers (host tools, not
+#    the SDK's: only their versions are asked).
 if [ "$smoke_browser" = 1 ]; then
   [ -f "$sdk_u/lib/titan-browser/0.6/analysis-target" ] ||
     die "CUI_SMOKE_BROWSER=1 needs the Titan browser SDK in $sdk (missing lib/titan-browser/0.6/analysis-target)"
   [ -n "$(ls -d "$sdk_u"/lib/luarocks/rocks-5.5/titan-browser/*/ 2> /dev/null)" ] ||
     die "CUI_SMOKE_BROWSER=1 needs the titan-browser rock installed in $sdk (luarocks --tree=$sdk install titan-browser)"
+  node_bin=${TITAN_NODE:-$(command -v node || true)}
+  [ -n "$node_bin" ] && [ -x "$node_bin" ] || die "CUI_SMOKE_BROWSER=1 needs Node 26 or newer (TITAN_NODE or node on PATH)"
+  node_major=$("$node_bin" --version | tr -d '\r' | sed -nE 's/^v([0-9]+)\..*/\1/p')
+  [ "${node_major:-0}" -ge 26 ] || die "CUI_SMOKE_BROWSER=1 needs Node 26 or newer; $node_bin is $("$node_bin" --version)"
+  chrome_bin=${TITAN_CHROME:-$(command -v chrome-headless-shell google-chrome chromium 2> /dev/null | head -1 || true)}
+  [ -n "$chrome_bin" ] && [ -x "$chrome_bin" ] ||
+    die "CUI_SMOKE_BROWSER=1 needs a headless Chromium 137 or newer (TITAN_CHROME, or chrome-headless-shell, google-chrome or chromium on PATH)"
+  export TITAN_NODE=$node_bin TITAN_CHROME=$chrome_bin
 fi
 echo "package-smoke: preflight passed for $sdk"
 ((preflight_only)) && exit 0
@@ -473,26 +485,37 @@ if [ "$smoke_browser" = 1 ]; then
   test -s "$browser_paths"
   test -f "$blib/cui.a" && test ! -L "$blib/cui.a"
   grep -qx "lib/titan-browser/0.6/cui.a" "$browser_paths"
-  for f in cui cui-panel cui-page cui-capture cui-clipboard; do
+  for f in cui cui-webgl cui-panel cui-page cui-capture cui-clipboard; do
     test -s "$blib/cui/$f.bindings.mjs" || die "the browser rock has no cui/$f.bindings.mjs"
   done
   for f in $licenses; do test -s "$blib/cui/$f" || die "the browser rock has no cui/$f"; done
-  # an outside browser consumer of the installed cui.a, in Node and Chromium
+  # an outside offscreen consumer of the installed cui.a, in Node and Chromium
   profile=$(tr -d ' \n\r' < "$blib/build-profile")
   (
     cd "$consumer"
     TITAN_BUILD_PROFILE=$profile "$titanc" --target browser --output build-browser --exe build-browser/consumer.mjs main
-    "$blib/titan-browser-run" --engine node build-browser/consumer.mjs > node.out
-    grep -qxF "$expected" node.out || die "the browser consumer printed $(cat node.out) in Node"
-    echo "package-smoke: the browser consumer ran in Node"
-    if [ -n "${TITAN_CHROME:-}" ] || command -v chrome-headless-shell google-chrome chromium > /dev/null 2>&1; then
-      "$blib/titan-browser-run" --engine chromium build-browser/consumer.mjs > chromium.out
-      grep -qxF "$expected" chromium.out || die "the browser consumer printed $(cat chromium.out) in Chromium"
-      echo "package-smoke: the browser consumer ran in Chromium"
-    else
-      echo "package-smoke: no Chromium (set TITAN_CHROME); the Chromium run is skipped"
-    fi
+    for engine in node chromium; do
+      "$blib/titan-browser-run" --engine $engine build-browser/consumer.mjs > $engine.out
+      grep -qxF "$expected" $engine.out || die "the browser consumer printed $(cat $engine.out) in $engine"
+      echo "package-smoke: the browser consumer ran in $engine"
+    done
   )
+  # A real App, built against the installed cui.a and mounted in Chromium with the
+  # installed bindings modules (copied byte for byte beside the test page, which the
+  # browser tests' harness serves from the checkout copy). BW-1 and BW-2 software:
+  # the WebGL2 and Canvas 2D presenters draw a non-blank picture and take clicks.
+  # BW-11: the installed manifests refuse what they do not grant (WebGL readback
+  # without the capture module, ownerDocument in the confined panel profile).
+  mount=$src/smoke-browser
+  mkdir -p "$mount/www" "$mount/bindings"
+  TITAN_BUILD_PROFILE=$profile "$titanc" --target browser --tree "$src/tests/browser/apps" \
+    --output "$mount/obj" --exe "$mount/www/bw-probe.mjs" probe
+  cp "$blib"/cui/*.bindings.mjs "$mount/bindings/"
+  "$TITAN_NODE" "$src/tests/browser/run.mjs" --images "$mount/www" --bindings "$mount/bindings" \
+    --shots "$workspace/browser-shots" BW-1 BW-2:software BW-11 | tee "$workspace/browser-gates.out"
+  grep -qx '3/3 browser gates passed' "$workspace/browser-gates.out" ||
+    die "an App from the installed titan-cui-browser failed in Chromium"
+  echo "package-smoke: an App from the installed browser provider and bindings drew, took input and was refused what it was not granted"
 fi
 
 # ---------------------------------------------------------------- uninstall

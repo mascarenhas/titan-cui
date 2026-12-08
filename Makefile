@@ -12,11 +12,14 @@
 #   make browser                 the browser provider (titanc --target browser, wasi-sdk 34)
 #   make stage-browser           browser cui.a + bindings + licenses into $(DIST)/browser
 #   make lint-browser            strict lint of the browser modules
+#   make browser-offscreen-test  the provider's offscreen test suites on the browser target, in
+#                                Node (every suite but the native-only ones)
 #   make browser-test [NATIVE_SHOT=png]  the examples and test apps linked against the browser
 #                                provider, run in headless Chromium ($TITAN_CHROME); NATIVE_SHOT
 #                                is a native headless hello-cui screenshot for the byte comparison
 #   make check-sources gen-check vendored source list / generated bindings up to date
-#   make self-test               build script and package-smoke preflight checks (no SDK needed)
+#   make self-test               build script, package-smoke preflight and bindings generator
+#                                checks (no SDK needed)
 #
 # Outputs go to $(BUILD)/<platform>-<profile>/ (or exactly $(OUTPUT) when set),
 # so platforms, profiles and concurrent work never share build products. Every
@@ -45,7 +48,7 @@ NATIVE_CUI = $(BUILD_CUI) $(if $(CUI_PLATFORM),--platform $(CUI_PLATFORM))
 BROWSER_CUI = $(BUILD_CUI) --target browser
 
 .PHONY: all build libcui lint lint-browser tests test examples screenshot check-sources \
-	c-test vendor-test audit-linux browser browser-test stage-browser print-out self-test gen \
+	c-test vendor-test audit-linux browser browser-offscreen-test browser-test stage-browser print-out self-test gen \
 	gen-check vendor vendor-verify package-smoke clean clean-browser
 
 all: build
@@ -65,6 +68,9 @@ browser:
 stage-browser: browser
 	+$(BROWSER_CUI) stage-browser --from "$$($(BROWSER_CUI) print-out)" --to "$(DIST)/browser"
 
+browser-offscreen-test:
+	+$(BROWSER_CUI) browser-offscreen-test $(if $(TEST_ARGS),-- $(TEST_ARGS))
+
 browser-test: browser
 	+out="$$($(BROWSER_CUI) print-out)" && sh tests/browser/build.sh "$$out/img" provider && \
 	"$(TITAN_NODE)" tests/browser/run.mjs --images "$$out/img/www" --shots "$$out/shots" \
@@ -73,6 +79,7 @@ browser-test: browser
 self-test:
 	$(NATIVE_CUI) self-test
 	bash .github/scripts/package-smoke-selftest.sh
+	$(LUA) tools/gen_bindings_js_selftest.lua
 
 gen:
 	$(LUA) tools/gen_cui_bindings.lua

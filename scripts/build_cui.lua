@@ -1138,6 +1138,47 @@ local function with_timeout(seconds, argv)
    return argv
 end
 
+-- BN-1: the provider's offscreen suites on the browser target. Every tests/*_test.titan
+-- except SOURCES.native_only_tests is copied (with tests/support) into a scratch tree
+-- under the output, linked as one browser test image against the browser cui archive
+-- and run in Node through the SDK's titan-browser-run.
+local function cmd_browser_offscreen_test(o)
+   if o.target ~= "browser" then fail("browser-offscreen-test needs --target browser") end
+   cmd_build(o)
+   local skip = {}
+   for _, t in ipairs(SOURCES.native_only_tests) do skip[t .. ".titan"] = true end
+   local base = o.out .. "/offscreen-tests"
+   local tree = base .. "/tree"
+   local copies = {}
+   for _, f in ipairs(list_dir(ROOT .. "/tests", "_test%.titan$")) do
+      if not skip[f] then copies["tests/" .. f] = true end
+   end
+   for _, f in ipairs(list_dir(ROOT .. "/tests/support", "%.titan$")) do copies["tests/support/" .. f] = true end
+   mkdir_p(tree .. "/tests/support")
+   for _, dir in ipairs({ "tests", "tests/support" }) do   -- a suite removed from tests/ goes too
+      for _, f in ipairs(list_dir(tree .. "/" .. dir, "%.titan$")) do
+         if not copies[dir .. "/" .. f] then os.remove(tree .. "/" .. dir .. "/" .. f) end
+      end
+   end
+   local suites = 0
+   for rel in pairs(copies) do
+      local src = read_file(ROOT .. "/" .. rel) or fail("cannot read " .. rel)
+      if read_file(tree .. "/" .. rel) ~= src then write_file(tree .. "/" .. rel, src) end
+      if rel:match("_test%.titan$") then suites = suites + 1 end
+   end
+   local image = base .. "/cui-tests.mjs"
+   local argv = { o.titanc, "--incremental", "-j", tostring(o.jobs), "-T", "browser", "--test",
+                  "--tree", ROOT .. "/src;" .. tree .. "/tests", "--test-dir", tree .. "/tests" }
+   append(argv, provider_flags(o))
+   append(argv, { "-X", o.archive, "-o", base .. "/out", "--exe", image })
+   run(argv, { env = titanc_env(o) })
+   local runner = sdk_root(o) .. "/lib/titan-browser/0.6/titan-browser-run"
+   local run_argv = with_timeout(900, { runner, "--engine", "node", image })
+   if #o.passthrough > 0 then append(run_argv, { "--" }); append(run_argv, o.passthrough) end
+   run(run_argv)
+   io.write(("browser-offscreen-test: %d suites passed in Node\n"):format(suites))
+end
+
 -- The window and waking tests once more on the bounded poll (N1, the macOS and Windows
 -- loop), where the platform waits in the host's event loop by default.
 local N1_PASS = { "-f", "^app_window_test%.", "-f", "^wake_test%.", "-f", "^backend_test%." }
@@ -1964,6 +2005,7 @@ local COMMANDS = {
    build = cmd_build,
    lint = cmd_lint,
    ["lint-browser"] = cmd_lint_browser,
+   ["browser-offscreen-test"] = cmd_browser_offscreen_test,
    tests = cmd_tests,
    test = cmd_test,
    examples = cmd_examples,
