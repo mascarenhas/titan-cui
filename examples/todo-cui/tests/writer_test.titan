@@ -1,12 +1,12 @@
---- The todo-cui writer service: ordering, capacity refusal, execution failure,
--- cancellation of the owning Task, and retirement on every exit path.
+--- The todo-cui writer service: ordering, capacity refusal, bounded backlog storage,
+-- execution failure, cancellation of the owning Task, and retirement on every exit path.
 
 local async = import "async"
 local sqlite3 = import "sqlite3"
 local test = import "test"
 local timer = import "timer"
 local store = import "store"
-local writer = import "writer"
+local writer = import "writer.titan"      -- source import: the ring storage is inspected below
 local support = import "tests.support"
 
 local function count_rows(path: string): integer
@@ -86,6 +86,54 @@ function test_queue_capacity_refusal_keeps_accepted(context: test.Context)
     test.assert(w:applied() == 5, "accepted rows applied, got " .. w:applied())
   end
   test.assert(count_rows(path) == 5, "accepted rows reached the disk")
+end
+
+-- The n-th intent of a stream whose stored result depends on the order: insert row k,
+-- mark it done, then delete it (even k) or reopen it (odd k).
+local function stream_op(n: integer): writer.Op
+  const k = (n - 1) // 3 + 1
+  const phase = (n - 1) % 3
+  if phase == 0 then return writer.Op.insert(k, "row " .. k) end
+  if phase == 1 then return writer.Op.set_done(k, true) end
+  if k % 2 == 0 then return writer.Op.remove(k) end
+  return writer.Op.set_done(k, false)
+end
+
+function test_steady_load_keeps_ring_bounded(context: test.Context)
+  const path = support.temp_db(context)
+  const capacity = 8
+  const rows = 40
+  const total = 3 * rows                   -- 15 times the capacity through a queue that never empties
+  do
+    const db = store.open(path)
+    defer db:close()
+    const w = writer.start(db, capacity)
+    defer w:stop()
+    local submitted = 0
+    local lowest = capacity
+    local widest = 0
+    while submitted < total do
+      if w:pending() <= capacity // 2 then  -- top up long before the writer could run dry
+        while submitted < total and w:pending() < capacity do
+          submitted = submitted + 1
+          test.assert(w:submit(stream_op(submitted)), "accepted below capacity")
+        end
+      end
+      if #w.slots > widest then widest = #w.slots end
+      async.yield()                         -- only the writer runs; it may only shrink the backlog
+      if w:pending() < lowest then lowest = w:pending() end
+    end
+    test.assert(lowest > 0, "the backlog never emptied, lowest pending " .. lowest)
+    test.assert(widest <= capacity, "ring storage stays within the capacity, reached " .. widest .. " slots")
+    const status = w:stop()
+    test.assert(succeeded(status), "writer should succeed: " .. status:as_string())
+    test.assert(w:applied() == total, "every op applied in order, got " .. w:applied())
+    test.assert(w:pending() == 0 and #w.slots == 0, "a drained ring retains no intents")
+  end
+  local want = ""
+  for k = 1, rows, 2 do want = want .. k .. ":row " .. k .. ":open;" end
+  const disk = support.stored(path)
+  test.assert(disk == want, "FIFO result on disk: " .. disk)
 end
 
 function test_db_failure_is_latched(context: test.Context)

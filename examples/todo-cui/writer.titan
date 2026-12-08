@@ -5,6 +5,9 @@
 --   (counted by `dropped()`); already accepted intents still reach the disk;
 -- * execution failure: the first SQLite error is latched in `failure()`, later intents
 --   are skipped and every later `submit` is refused.
+-- Pending intents live in a ring of at most `max_pending` slots, and a slot is cleared as
+-- soon as its intent has been applied (or skipped): a steadily replenished writer holds
+-- no more than `max_pending` intents, however many it has already applied.
 -- `stop()` retires the writer with a cancellation-insensitive wait, so it may run from a
 -- `defer` while the owning Task is being cancelled and still close the database afterwards.
 -- @module writer
@@ -26,8 +29,9 @@ end
 record Writer
   local const db: store.Store
   local const max_pending: integer
-  local queue: {Op}
-  local head: integer
+  local const slots: {Op}              -- ring storage, indexes 1..max_pending; free slots are nil
+  local head: integer                  -- slot of the oldest pending intent
+  local count: integer                 -- pending intents: the authoritative backlog size
   local applied_count: integer
   local dropped_count: integer
   local failure_message: string?
@@ -53,11 +57,8 @@ end
 
 local function run_writer(w: Writer): integer
   while true do
-    if w.head > #w.queue then
-      if #w.queue > 0 then
-        w.queue = {}
-        w.head = 1
-      end
+    if w.count == 0 then
+      w.head = 1               -- an empty ring restarts at slot 1, so a writer that keeps up uses one slot
       if w.stopping then return 0 end
       const token = async.ResumeToken("todo-cui writer")
       w.waiter_token = token
@@ -65,14 +66,17 @@ local function run_writer(w: Writer): integer
       defer detach()
       async.suspend(token, detach)
     else
-      const op = w.queue[w.head]
+      const slot = w.head
+      const op = w.slots[slot]  -- occupied while counted
       if w.failure_message == nil then
         apply(w.db, op)
         w.applied_count = w.applied_count + 1
       catch
         w.failure_message = describe(error)
       end
-      w.head = w.head + 1      -- the op stays pending until it has been applied (or skipped)
+      w.slots[slot] = nil      -- release the payload; the intent stayed pending until now
+      w.head = slot % w.max_pending + 1
+      w.count = w.count - 1
     end
   end
 end
@@ -112,7 +116,7 @@ function start(db: store.Store, max_pending: integer?): Writer
   const capacity = max_pending or 1024
   if capacity < 1 then raise "writer queue capacity must be positive" end
   const w: Writer = {
-    db = db, max_pending = capacity, queue = {}, head = 1, applied_count = 0, dropped_count = 0,
+    db = db, max_pending = capacity, slots = {}, head = 1, count = 0, applied_count = 0, dropped_count = 0,
     failure_message = nil, stopping = false, waiter_token = nil, task = nil, final_status = nil,
   }
   w.task = async.run(function (): integer return run_writer(w) end)
@@ -124,11 +128,12 @@ end
 -- @return `false` when stopping, after an execution failure, or when the queue is full.
 function Writer:submit(op: Op): boolean
   if self.stopping or self.failure_message ~= nil then return false end
-  if self:pending() >= self.max_pending then
+  if self.count >= self.max_pending then
     self.dropped_count = self.dropped_count + 1
     return false
   end
-  self.queue[#self.queue + 1] = op
+  self.slots[(self.head + self.count - 1) % self.max_pending + 1] = op
+  self.count = self.count + 1
   wake(self)
   return true
 end
@@ -136,7 +141,7 @@ end
 --- Number of accepted intents not yet applied (or skipped after a failure).
 -- @return Pending count.
 function Writer:pending(): integer
-  return #self.queue - self.head + 1
+  return self.count
 end
 
 --- Number of intents written to SQLite.
