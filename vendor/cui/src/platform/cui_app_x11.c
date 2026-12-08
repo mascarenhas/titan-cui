@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <locale.h>
 #include <poll.h>
+#include <pthread.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -223,10 +224,12 @@ static int cui__x11_poll_dispatch(cui_app *app, bool armed, unsigned fired);
 /* A broken connection. Xlib reads and writes it from many calls, and when one fails it calls
  * the process's I/O error handler, whose default ends the process. libX11 1.7 and later give
  * each display an exit handler too, called when the I/O error handler returns: CUI installs
- * an I/O error handler that returns for CUI's displays only (another library's display keeps
- * the handler it had), and an exit handler that marks the app lost. Xlib then drops further
- * requests on that display, so CUI can still close it. Looked up at run time: with an older
- * libX11 nothing is installed, and the checks before each wait are what is left. */
+ * a process-lifetime I/O error handler that returns for CUI's displays only (chaining to the
+ * previous handler for any other library's display), and a per-display exit handler that marks
+ * the app lost so Xlib drops further requests and CUI can still close the display. The optional
+ * libX11 symbols are resolved at most once per process; writers serialize under a mutex while
+ * the process-global handler reads the fixed table atomically without locking. With an older
+ * libX11 nothing is installed, and the poll hangup checks remain active. */
 typedef int (*cui__x11_io_error_fn)(Display *dpy);
 typedef cui__x11_io_error_fn (*cui__x11_set_io_error_fn)(cui__x11_io_error_fn handler);
 typedef void (*cui__x11_io_exit_fn)(Display *dpy, void *user);
@@ -234,13 +237,31 @@ typedef void (*cui__x11_set_io_exit_fn)(Display *dpy, cui__x11_io_exit_fn handle
 
 #define CUI__X11_DISPLAYS 8
 static Display *cui__x11_displays[CUI__X11_DISPLAYS];   /* open displays with CUI's exit handler */
+static pthread_once_t cui__x11_io_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t cui__x11_io_mu = PTHREAD_MUTEX_INITIALIZER;
+static cui__x11_set_io_exit_fn cui__x11_set_io_exit;
+static cui__x11_set_io_error_fn cui__x11_set_io_error;
 static bool cui__x11_io_installed;
 static cui__x11_io_error_fn cui__x11_prev_io_error;      /* the handler CUI's replaced */
 
+static void cui__x11_io_resolve(void) {
+    void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    if (!lib) return;
+    cui__x11_set_io_exit_fn set_exit = (cui__x11_set_io_exit_fn)dlsym(lib, "XSetIOErrorExitHandler");
+    cui__x11_set_io_error_fn set_error = (cui__x11_set_io_error_fn)dlsym(lib, "XSetIOErrorHandler");
+    if (set_exit && set_error) {
+        cui__x11_set_io_exit = set_exit;
+        cui__x11_set_io_error = set_error;
+    } else {
+        dlclose(lib);
+    }
+}
+
 static int cui__x11_io_error(Display *dpy) {
     for (int i = 0; i < CUI__X11_DISPLAYS; i++)
-        if (cui__x11_displays[i] == dpy) return 0;   /* Xlib calls the display's exit handler next */
-    return cui__x11_prev_io_error ? cui__x11_prev_io_error(dpy) : 0;
+        if (__atomic_load_n(&cui__x11_displays[i], __ATOMIC_ACQUIRE) == dpy) return 0;   /* Xlib calls the display's exit handler next */
+    cui__x11_io_error_fn prev = __atomic_load_n(&cui__x11_prev_io_error, __ATOMIC_ACQUIRE);
+    return prev ? prev(dpy) : 0;
 }
 
 static void cui__x11_io_exit(Display *dpy, void *user) {
@@ -249,25 +270,33 @@ static void cui__x11_io_exit(Display *dpy, void *user) {
 }
 
 static bool cui__x11_catch_io_errors(cui_app *app, Display *dpy) {
-    void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);   /* (already loaded: the same handle) */
-    if (!lib) return false;
-    cui__x11_set_io_exit_fn set_exit = (cui__x11_set_io_exit_fn)dlsym(lib, "XSetIOErrorExitHandler");
-    cui__x11_set_io_error_fn set_error = (cui__x11_set_io_error_fn)dlsym(lib, "XSetIOErrorHandler");
-    if (!set_exit || !set_error) return false;
+    pthread_once(&cui__x11_io_once, cui__x11_io_resolve);
+    if (!cui__x11_set_io_exit || !cui__x11_set_io_error) return false;
+    pthread_mutex_lock(&cui__x11_io_mu);
     int slot = -1;
-    for (int i = 0; i < CUI__X11_DISPLAYS && slot < 0; i++) if (!cui__x11_displays[i]) slot = i;
-    if (slot < 0) return false;
+    for (int i = 0; i < CUI__X11_DISPLAYS && slot < 0; i++)
+        if (!__atomic_load_n(&cui__x11_displays[i], __ATOMIC_RELAXED)) slot = i;
+    if (slot < 0) {
+        pthread_mutex_unlock(&cui__x11_io_mu);
+        return false;
+    }
     if (!cui__x11_io_installed) {
-        cui__x11_prev_io_error = set_error(cui__x11_io_error);
+        cui__x11_io_error_fn prev = cui__x11_set_io_error(cui__x11_io_error);
+        __atomic_store_n(&cui__x11_prev_io_error, prev, __ATOMIC_RELEASE);
         cui__x11_io_installed = true;
     }
-    cui__x11_displays[slot] = dpy;
-    set_exit(dpy, cui__x11_io_exit, app);
+    __atomic_store_n(&cui__x11_displays[slot], dpy, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&cui__x11_io_mu);
+    cui__x11_set_io_exit(dpy, cui__x11_io_exit, app);
     return true;
 }
 
 static void cui__x11_forget_display(Display *dpy) {
-    for (int i = 0; i < CUI__X11_DISPLAYS; i++) if (cui__x11_displays[i] == dpy) cui__x11_displays[i] = NULL;
+    pthread_mutex_lock(&cui__x11_io_mu);
+    for (int i = 0; i < CUI__X11_DISPLAYS; i++)
+        if (__atomic_load_n(&cui__x11_displays[i], __ATOMIC_RELAXED) == dpy)
+            __atomic_store_n(&cui__x11_displays[i], (Display *)NULL, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&cui__x11_io_mu);
 }
 
 /* True when the connection's descriptor reports an error or a hangup: checked, without

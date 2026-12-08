@@ -564,3 +564,126 @@ function test_abandoned_windows_release_their_handles(_: test.Context)
   collect_abandoned()
   test.assert(handle_count() == baseline, "uv handles after an explicit close: " .. handle_count())
 end
+
+-- P2C-4: an X11 event already buffered in Xlib's client queue (prepare returns BEGIN)
+-- must still run dispatch(0) after the fairness yield so input hooks receive it exactly
+-- once and the window returns to idle instead of spinning with an undrained queue.
+function test_buffered_x11_event_dispatched_once_then_idles(_: test.Context)
+  local window: app.App
+  do
+    window = app.create { title = "buffered-x11-r2", width = 320, height = 240, hidden = false, continuous = false }
+  catch
+    if error is cui.Error then no_backend(error) end
+    raise error, traceback
+  end
+  defer window:close()
+  if window:wake_mode() ~= "embedded" or window:backend() ~= "x11" then
+    test.skip("embedded X11 only, got " .. window:wake_mode() .. "/" .. window:backend())
+  end
+  theme.set_reduced_motion(window:ui(), true)
+  local hits = 0
+  local last_x = -1.0
+  local last_y = -1.0
+  window:ui():set_input_hook(function (ev: cui.InputEvent): boolean
+    if ev.kind == cui.INPUT_MOUSE_MOVE then
+      hits = hits + 1
+      last_x = ev.x
+      last_y = ev.y
+    end
+    return false
+  end)
+  settle(window)
+  hits = 0
+  last_x = -1.0
+  last_y = -1.0
+  -- Send one MotionNotify to our X11 window from a separate connection.
+  const py_script = [[
+import ctypes, sys
+x11 = ctypes.CDLL("libX11.so.6")
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+x11.XDefaultRootWindow.restype = ctypes.c_ulong
+x11.XQueryTree.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+  ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)), ctypes.POINTER(ctypes.c_uint)]
+x11.XFetchName.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_char_p)]
+x11.XFree.argtypes = [ctypes.c_void_p]
+x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+class XMotionEvent(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+                ("display", ctypes.c_void_p), ("window", ctypes.c_ulong), ("root", ctypes.c_ulong),
+                ("subwindow", ctypes.c_ulong), ("time", ctypes.c_ulong), ("x", ctypes.c_int),
+                ("y", ctypes.c_int), ("x_root", ctypes.c_int), ("y_root", ctypes.c_int),
+                ("state", ctypes.c_uint), ("is_hint", ctypes.c_char), ("same_screen", ctypes.c_int)]
+class XEvent(ctypes.Union):
+    _fields_ = [("xmotion", XMotionEvent), ("pad", ctypes.c_long * 24)]
+dpy = x11.XOpenDisplay(None)
+if not dpy: sys.exit(2)
+root = x11.XDefaultRootWindow(dpy)
+def find(w):
+    r, p, ch, n = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.POINTER(ctypes.c_ulong)(), ctypes.c_uint()
+    if not x11.XQueryTree(dpy, w, ctypes.byref(r), ctypes.byref(p), ctypes.byref(ch), ctypes.byref(n)):
+        return 0
+    found = 0
+    for i in range(n.value):
+        cw = ch[i]
+        nm = ctypes.c_char_p()
+        if x11.XFetchName(dpy, cw, ctypes.byref(nm)) and nm.value == b"buffered-x11-r2":
+            found = cw
+        if nm.value is not None:
+            x11.XFree(nm)
+        if found: break
+        found = find(cw)
+        if found: break
+    if ch: x11.XFree(ch)
+    return found
+target = find(root)
+if not target:
+    x11.XCloseDisplay(dpy)
+    sys.exit(3)
+ev = XEvent()
+ev.xmotion.type = 6 # MotionNotify
+ev.xmotion.display = dpy
+ev.xmotion.window = target
+ev.xmotion.root = root
+ev.xmotion.x = 42
+ev.xmotion.y = 24
+ev.xmotion.same_screen = 1
+x11.XSendEvent(dpy, target, 0, 1 << 6, ctypes.byref(ev))
+x11.XSync(dpy, 0)
+x11.XCloseDisplay(dpy)
+]]
+  const proc = os.spawn("python3", { "-c", py_script }, os.with_parent_stdin, os.with_merged_output)
+  const st = proc:wait()
+  test.assert(st.code == 0 and st.signal_number == 0, "X11 MotionNotify helper failed: code=" .. st.code)
+  timer.sleep(30)
+  -- Synchronous X11 query pulls the queued MotionNotify off the socket into Xlib's
+  -- client buffer so cui_app_poll_prepare returns POLL_BEGIN with an idle fd.
+  const _ = window:size()
+  const dog = watchdog(window, 3000)
+  const ok = window:frame()
+  stop(dog)
+  test.assert(ok, "buffered X11 event began a frame")
+  test.assert(hits == 1, "buffered X11 event delivered exactly once to input hook, got " .. hits)
+  test.assert(last_x == 42.0 and last_y == 24.0, "buffered X11 event coords preserved: " .. last_x .. "," .. last_y)
+  label_body(window:ui())
+  -- Confirm the queue is now drained and the window goes idle until the quitter runs.
+  const quitter = async.run<|integer, value|>(function (): integer
+    timer.sleep(250)
+    window:quit()
+    return 0
+  end)
+  const t0 = now_ms()
+  local extra = 0
+  while window:frame() do
+    extra = extra + 1
+    label_body(window:ui())
+    if extra > 10 then window:quit() end
+  end
+  const elapsed = now_ms() - t0
+  async.join(quitter)
+  test.assert(extra <= 3 and elapsed >= 200, "window returned to idle after draining buffered event (extra=" .. extra .. ", elapsed=" .. elapsed .. "ms)")
+  test.assert(hits == 1, "buffered X11 event was not re-delivered, got " .. hits)
+end

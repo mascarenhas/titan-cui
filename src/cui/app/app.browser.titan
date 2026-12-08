@@ -142,8 +142,8 @@ local apps: {value: value} = {}
 local next_app_id: integer = 0
 -- Decision 23: one open App per instance.
 local app_active: boolean = false
--- Test-only: CUI_TEST_FAIL_RETIRE=close|reaper makes the first retirement of
--- that kind fail at its first release (the browser gates check what survives).
+-- Test-only: CUI_TEST_FAIL_RETIRE=close|reaper|listener makes the first
+-- retirement or create listener setup fail (the browser gates check what survives).
 local retire_failure_injected: boolean = false
 
 local function inject_retire_failure(app_kind: string?, kind: string)
@@ -228,6 +228,20 @@ local function wake_reaper(hold: Hold)
   if hold.parked and reaper ~= nil then reaper:resume(hold.token) end
 end
 
+-- Closes every registration in `hold`, detaches the owner's terminal listener,
+-- and wakes the reaper so it exits (idempotent, never raises).
+local function retire_hold(hold: Hold)
+  hold.closed = true
+  const unlisten? = hold.unlisten
+  hold.unlisten = nil
+  close_hold(hold)
+  if unlisten ~= nil then
+    unlisten()
+  catch
+  end
+  wake_reaper(hold)
+end
+
 local function reap(hold: Hold): integer
   hold.parked = true
   if not hold.closed and not hold.abandoned then
@@ -236,20 +250,19 @@ local function reap(hold: Hold): integer
   end
   hold.parked = false
   hold.reaper = nil
-  close_hold(hold)
+  retire_hold(hold)
   return 0
 end
 
--- An abandoned App's registrations whose reaper could not be woken; the next
--- `create` closes them (its owner's terminal listener may come first).
+-- An abandoned App's registrations whose reaper could not be woken; the owner's
+-- terminal listener or the next `create` retires them, whichever comes first.
 local stranded: Hold? = nil
 
 local function close_stranded()
   const hold? = stranded
   stranded = nil
   if hold ~= nil then
-    close_hold(hold)
-    wake_reaper(hold)
+    retire_hold(hold)
   catch
   end
 end
@@ -260,11 +273,7 @@ local function App:detach_host()
   self:cancel_helper()
   self.raf_gen = self.raf_gen + 1
   inject_retire_failure(self.fail_retire, "close")
-  const hold = self.hold
-  const unlisten? = hold.unlisten
-  hold.unlisten = nil
-  close_hold(hold)
-  if unlisten ~= nil then unlisten() end
+  retire_hold(self.hold)
 end
 
 -- The only teardown path for an explicit close. Order: detach host listeners,
@@ -365,8 +374,9 @@ local function retire_app(app: App)
   app.link.abandoned = true
   app.phase = PHASE_CLOSED
   app_active = false
-  -- The reaper ends; it closes whatever an earlier failure left registered.
-  do wake_reaper(app.hold) catch end
+  -- Retire whatever an earlier failure left registered, detach the terminal
+  -- listener, and let the reaper finish.
+  do retire_hold(app.hold) catch end
   if failed then raise first, first_trace end
 end
 
@@ -896,18 +906,23 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
   cui.set_owner_waker(ctx, function() app:context_wake() end)
   gc.finalizable<|value|>(app, finalize_app)
   -- The reaper and the owner's terminal listener hold only `hold`, never the App.
+  -- Arm a hold-only rollback before spawning the reaper so a failure in
+  -- `add_terminal_listener` never leaves an independent reaper parked forever.
+  local hold_owned = false
+  defer if not hold_owned then retire_hold(hold) end
   hold.reaper = async.run<|integer, value|>(function(): integer return reap(hold) end)
   if owner ~= nil then
+    inject_retire_failure(app.fail_retire, "listener")
     hold.unlisten = owner:add_terminal_listener(function(_: async.TaskStatus<|value, value|>)
       hold.unlisten = nil
-      close_hold(hold)
-      wake_reaper(hold)
+      retire_hold(hold)
     catch
     end)
   end
   -- From here on every acquisition is owned by `app`: a failure retires it.
   app_active = true
   app.phase = PHASE_IDLE
+  hold_owned = true
   local ok = false
   defer if not ok then retire_app(app) end
   local page = false

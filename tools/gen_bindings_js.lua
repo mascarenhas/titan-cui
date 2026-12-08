@@ -55,9 +55,9 @@ local OWNER_FILE = ".gen-bindings-js-owner"
 -- Library mode (tools/gen_bindings_js_selftest.lua): expose the module table only.
 if rawget(_G, "GEN_BINDINGS_JS_LIBRARY") then return { MODULES = MODULES, OUT_DIR = OUT_DIR } end
 
+local has_uv, uv = pcall(require, "luv")
 local scratch_owned = nil -- the scratch directory this run created, once its owner file exists
 local nonce = string.format("%d-%d", os.time(), math.floor(os.clock() * 1e6))
-
 local function quote(s)
   if WINDOWS then return '"' .. s:gsub('"', '\\"') .. '"' end
   return "'" .. s:gsub("'", "'\\''") .. "'"
@@ -138,31 +138,74 @@ local function claim_scratch(requested)
   return dir
 end
 
--- Writes `data` in full to a temporary sibling of `path`; returns its name, or
--- nil and an error (nothing left behind). The target is not touched.
+local function unlink_temp(path)
+  if has_uv and uv.fs_unlink then
+    pcall(uv.fs_unlink, path)
+  else
+    os.remove(path)
+  end
+end
+
+-- Writes `data` in full to an exclusively created temporary sibling of `path`;
+-- returns its name, or nil and an error (nothing left behind). The target is
+-- never touched.
 local function stage_file(path, data)
+  if has_uv and uv.fs_mkstemp then
+    local fd, tmp, err = uv.fs_mkstemp(path .. ".tmp-XXXXXX")
+    if not fd then return nil, err or tmp end
+    local offset = 1
+    local total = #data
+    while offset <= total do
+      local written, werr = uv.fs_write(fd, data:sub(offset))
+      if not written or written <= 0 then
+        pcall(uv.fs_close, fd)
+        unlink_temp(tmp)
+        return nil, werr or "short write"
+      end
+      offset = offset + written
+    end
+    local closed, cerr = uv.fs_close(fd)
+    if not closed then
+      unlink_temp(tmp)
+      return nil, cerr or "close failed"
+    end
+    return tmp
+  end
   local tmp = path .. ".tmp-" .. nonce
+  if exists(tmp) then return nil, "temporary sibling already exists: " .. tmp end
   local f, err = io.open(tmp, "wb")
   if not f then return nil, err end
   local ok, werr = f:write(data)
   local closed, cerr = f:close()
   if not ok or not closed then
-    os.remove(tmp)
+    unlink_temp(tmp)
     return nil, werr or cerr
   end
   return tmp
 end
 
--- Renames a staged file over its target.
+-- Atomically renames a staged file over its target without ever unlinking the
+-- target first. On failure only `tmp` is removed and the target keeps its old
+-- contents intact.
 local function commit_file(tmp, path)
-  local renamed, err = os.rename(tmp, path)
-  if not renamed and WINDOWS then
-    -- Windows rename does not replace: remove the old target only now that
-    -- the new contents are complete on disk.
-    os.remove(path)
+  local fail_target = os.getenv("GEN_BINDINGS_JS_FAIL_REPLACE")
+  if fail_target and fail_target ~= "" then
+    local base = path:match("([^/\\]+)$") or path
+    if fail_target == path or fail_target == base then
+      unlink_temp(tmp)
+      return nil, "injected replace failure (" .. fail_target .. ")"
+    end
+  end
+  local renamed, err
+  if has_uv and uv.fs_rename then
+    -- libuv uses rename(2) on POSIX and MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows.
+    renamed, err = uv.fs_rename(tmp, path)
+  elseif WINDOWS and exists(path) then
+    renamed, err = nil, "luv is required for atomic overwrite on Windows (old file kept intact)"
+  else
     renamed, err = os.rename(tmp, path)
   end
-  if not renamed then os.remove(tmp) end
+  if not renamed then unlink_temp(tmp) end
   return renamed, err
 end
 
@@ -225,7 +268,7 @@ local function main()
     for _, s in ipairs(stale) do
       local tmp, err = stage_file(s.target, s.data)
       if not tmp then
-        for _, t in ipairs(staged) do os.remove(t.tmp) end
+        for _, t in ipairs(staged) do unlink_temp(t.tmp) end
         fail("cannot write " .. s.target .. ": " .. tostring(err))
       end
       staged[#staged + 1] = { tmp = tmp, target = s.target }
@@ -233,7 +276,7 @@ local function main()
     for k, t in ipairs(staged) do
       local ok, err = commit_file(t.tmp, t.target)
       if not ok then
-        for j = k + 1, #staged do os.remove(staged[j].tmp) end
+        for j = k + 1, #staged do unlink_temp(staged[j].tmp) end
         fail("cannot replace " .. t.target .. ": " .. tostring(err))
       end
       io.write("wrote ", t.target, "\n")

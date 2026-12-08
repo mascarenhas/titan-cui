@@ -489,6 +489,10 @@ await run("BW-P2C6:retire", async open => {
   const left = await page.listenersOf("window.__old");
   assert(left.length === 0, `listeners left on the closed App's canvas: ${left}`);
   assert(!(await page.eval("window.__old.isConnected")), "the closed App's canvas is still in the page");
+  const listener = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["faillistener"], env: { CUI_TEST_FAIL_RETIRE: "listener" } }, { width: 480, height: 360 });
+  assert((await listener.waitOutput(/listener-error=([\w.]+)/))[1] === "app.close", "the injected create listener failure was not raised");
+  await listener.waitOutput(/reopened/);
+  await listener.close();
   const reap = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["failreap"], env: { CUI_TEST_FAIL_RETIRE: "reaper" } }, { width: 480, height: 360 });
   await reap.waitOutput(/still=2/);
   await reap.eval("window.__old = document.querySelector('#container canvas'); true");
@@ -497,7 +501,7 @@ await run("BW-P2C6:retire", async open => {
   await reap.waitOutput(/reopened/);
   const after = await reap.listenersOf("window.__old");
   assert(after.length === 0, `the next create left the stranded registrations open: ${after}`);
-  return `close(): app.close raised, App closed, gate open, ${left.length} listeners left; stranded abandonment: ${stranded} → 0 at the next create`;
+  return `close(): app.close raised, App closed, gate open, ${left.length} listeners left; create listener rollback ok; stranded fallback: ${stranded} → 0 at the next create`;
 });
 
 await glCases({ run, image, mod, shots, sleep, assert, out, rectOf, colorCount, pixel, url });

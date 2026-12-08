@@ -208,6 +208,28 @@ do
   check(rc2 == 0, "--check passes once generated (exit " .. rc2 .. ")")
 end
 
+-- 6. A replace failure retains the target's old bytes and removes only this run's temp.
+do
+  local root = new_tree()
+  local target = lib.MODULES[4].output -- cui-page.bindings.mjs
+  local old_target = read(root .. "/" .. lib.OUT_DIR .. "/" .. target)
+  local foreign_tmp = root .. "/" .. lib.OUT_DIR .. "/cui.bindings.mjs.tmp-other"
+  write(foreign_tmp, "unrelated temp\n")
+  local rc = generate(root, "", "GEN_BINDINGS_JS_FAIL_REPLACE=" .. target)
+  check(rc == 2, "replace failure reported (exit " .. rc .. ")")
+  check(read(root .. "/" .. lib.OUT_DIR .. "/" .. target) == old_target,
+        "replace failure preserves the failed target's existing bytes")
+  check(read(foreign_tmp) == "unrelated temp\n",
+        "replace failure leaves unrelated .tmp-* files untouched")
+  local leftover = false
+  for line in listing(root .. "/" .. lib.OUT_DIR):gmatch("[^\n]+") do
+    if line:find("%.tmp%-") and not line:find("cui%.bindings%.mjs%.tmp%-other$", 1) then
+      leftover = true
+    end
+  end
+  check(not leftover, "replace failure removes every temporary file created by this run")
+end
+
 -- 6. The default scratch (next to an os.tmpname() file) is removed too.
 do
   local root = new_tree()

@@ -172,9 +172,11 @@ local function open_and_drop()
 end
 
 local function abandon(): integer
-  open_and_drop()
-  gc.collect()
-  gc.collect()
+  for _ = 1, 2 do
+    open_and_drop()
+    gc.collect()
+    gc.collect()
+  end
   io.print("dropped")
   timer.sleep(1500)
   const b = app.create { title = "reopen", width = 320, height = 200 }
@@ -341,6 +343,25 @@ local function failreap(): integer
   return 0
 end
 
+-- P2C-6: a failure after spawning the reaper and before installing the owner
+-- terminal listener still exits the reaper cleanly and leaves the gate open.
+local function faillistener(): integer
+  do
+    const a = app.create { title = "faillistener", width = 320, height = 200 }
+    a:close()
+    io.print("listener-error=none")
+  catch
+    io.print("listener-error=" .. operation_of(error))
+  end
+  timer.sleep(200)
+  const b = app.create { title = "reopen", width = 320, height = 200 }
+  defer b:close()
+  frames(b, 2)
+  io.print("reopened")
+  while b:frame() do controls.text(b:ui(), "reopened") end
+  return 0
+end
+
 local function denied(): integer
   const a = app.create { title = "denied", width = 320, height = 200 }
   defer a:close()
@@ -371,6 +392,7 @@ function main(args: {string}): integer
   if mode == "denied" then return denied() end
   if mode == "failclose" then return failclose() end
   if mode == "failreap" then return failreap() end
+  if mode == "faillistener" then return faillistener() end
   const a = app.create { title = "probe", width = 480, height = 360, overlay = mode == "overlay" }
   defer a:close()
   if mode == "trace" then

@@ -1,4 +1,4 @@
-From d875fe6fc35f35f6860793fbfd663fec6b4cb64a Mon Sep 17 00:00:00 2001
+From 6bac0b07c05d5ef2e396b476ece63c9def9da00a Mon Sep 17 00:00:00 2001
 From: titan-cui <titan-cui@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 06:08:10 -0500
 Subject: [PATCH 5/5] OpenGL renderer: cui_gl_shader_source

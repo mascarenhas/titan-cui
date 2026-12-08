@@ -1,4 +1,4 @@
-From c908dba780818d39d0eb3813f77e37cdb28c262f Mon Sep 17 00:00:00 2001
+From 38f0476e23e5e8b9625fba2bc1be14c9b9ab8871 Mon Sep 17 00:00:00 2001
 From: titan-cui <titan-cui@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 06:03:16 -0500
 Subject: [PATCH 3/5] App layer: wakers, the frame in steps, waiting in the
@@ -44,9 +44,9 @@ cui_app_last_error says why cui_app_create returned NULL.
  src/platform/cui_app_headless.c |  47 +++-
  src/platform/cui_app_wayland.c  | 138 ++++++++++--
  src/platform/cui_app_win32.c    |  29 ++-
- src/platform/cui_app_x11.c      | 185 +++++++++++++---
+ src/platform/cui_app_x11.c      | 214 +++++++++++++++---
  src/platform/cui_platform.h     |  51 +++++
- 11 files changed, 845 insertions(+), 96 deletions(-)
+ 11 files changed, 874 insertions(+), 96 deletions(-)
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
 index 45c1dca..a1fc455 100644
@@ -1170,19 +1170,20 @@ index f89ccb9..47b2b68 100644
      MSG msg;
      while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
 diff --git a/src/platform/cui_app_x11.c b/src/platform/cui_app_x11.c
-index f137dc1..39b13af 100644
+index f137dc1..3216270 100644
 --- a/src/platform/cui_app_x11.c
 +++ b/src/platform/cui_app_x11.c
-@@ -12,7 +12,7 @@
+@@ -12,7 +12,8 @@
  #include <dlfcn.h>
  #include <errno.h>
  #include <locale.h>
 -#include <sys/select.h>
 +#include <poll.h>
++#include <pthread.h>
  #include <time.h>
  #include <unistd.h>
  
-@@ -98,6 +98,7 @@ typedef struct {
+@@ -98,6 +99,7 @@ typedef struct {
      Window xdnd_source;
      int xdnd_version;
      float xdnd_x, xdnd_y;
@@ -1190,7 +1191,7 @@ index f137dc1..39b13af 100644
  } cui__x11;
  
  static cui__x11 *cui__x(cui_app *app) { return app->plat; }
-@@ -211,6 +212,66 @@ static XIC cui__x11_create_ic(cui__x11 *x) {
+@@ -211,6 +213,94 @@ static XIC cui__x11_create_ic(cui__x11 *x) {
      return XCreateIC(x->im, XNInputStyle, style, XNClientWindow, x->win, XNFocusWindow, x->win, NULL);
  }
  
@@ -1200,10 +1201,12 @@ index f137dc1..39b13af 100644
 +/* A broken connection. Xlib reads and writes it from many calls, and when one fails it calls
 + * the process's I/O error handler, whose default ends the process. libX11 1.7 and later give
 + * each display an exit handler too, called when the I/O error handler returns: CUI installs
-+ * an I/O error handler that returns for CUI's displays only (another library's display keeps
-+ * the handler it had), and an exit handler that marks the app lost. Xlib then drops further
-+ * requests on that display, so CUI can still close it. Looked up at run time: with an older
-+ * libX11 nothing is installed, and the checks before each wait are what is left. */
++ * a process-lifetime I/O error handler that returns for CUI's displays only (chaining to the
++ * previous handler for any other library's display), and a per-display exit handler that marks
++ * the app lost so Xlib drops further requests and CUI can still close the display. The optional
++ * libX11 symbols are resolved at most once per process; writers serialize under a mutex while
++ * the process-global handler reads the fixed table atomically without locking. With an older
++ * libX11 nothing is installed, and the poll hangup checks remain active. */
 +typedef int (*cui__x11_io_error_fn)(Display *dpy);
 +typedef cui__x11_io_error_fn (*cui__x11_set_io_error_fn)(cui__x11_io_error_fn handler);
 +typedef void (*cui__x11_io_exit_fn)(Display *dpy, void *user);
@@ -1211,13 +1214,31 @@ index f137dc1..39b13af 100644
 +
 +#define CUI__X11_DISPLAYS 8
 +static Display *cui__x11_displays[CUI__X11_DISPLAYS];   /* open displays with CUI's exit handler */
++static pthread_once_t cui__x11_io_once = PTHREAD_ONCE_INIT;
++static pthread_mutex_t cui__x11_io_mu = PTHREAD_MUTEX_INITIALIZER;
++static cui__x11_set_io_exit_fn cui__x11_set_io_exit;
++static cui__x11_set_io_error_fn cui__x11_set_io_error;
 +static bool cui__x11_io_installed;
 +static cui__x11_io_error_fn cui__x11_prev_io_error;      /* the handler CUI's replaced */
 +
++static void cui__x11_io_resolve(void) {
++    void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
++    if (!lib) return;
++    cui__x11_set_io_exit_fn set_exit = (cui__x11_set_io_exit_fn)dlsym(lib, "XSetIOErrorExitHandler");
++    cui__x11_set_io_error_fn set_error = (cui__x11_set_io_error_fn)dlsym(lib, "XSetIOErrorHandler");
++    if (set_exit && set_error) {
++        cui__x11_set_io_exit = set_exit;
++        cui__x11_set_io_error = set_error;
++    } else {
++        dlclose(lib);
++    }
++}
++
 +static int cui__x11_io_error(Display *dpy) {
 +    for (int i = 0; i < CUI__X11_DISPLAYS; i++)
-+        if (cui__x11_displays[i] == dpy) return 0;   /* Xlib calls the display's exit handler next */
-+    return cui__x11_prev_io_error ? cui__x11_prev_io_error(dpy) : 0;
++        if (__atomic_load_n(&cui__x11_displays[i], __ATOMIC_ACQUIRE) == dpy) return 0;   /* Xlib calls the display's exit handler next */
++    cui__x11_io_error_fn prev = __atomic_load_n(&cui__x11_prev_io_error, __ATOMIC_ACQUIRE);
++    return prev ? prev(dpy) : 0;
 +}
 +
 +static void cui__x11_io_exit(Display *dpy, void *user) {
@@ -1226,25 +1247,33 @@ index f137dc1..39b13af 100644
 +}
 +
 +static bool cui__x11_catch_io_errors(cui_app *app, Display *dpy) {
-+    void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);   /* (already loaded: the same handle) */
-+    if (!lib) return false;
-+    cui__x11_set_io_exit_fn set_exit = (cui__x11_set_io_exit_fn)dlsym(lib, "XSetIOErrorExitHandler");
-+    cui__x11_set_io_error_fn set_error = (cui__x11_set_io_error_fn)dlsym(lib, "XSetIOErrorHandler");
-+    if (!set_exit || !set_error) return false;
++    pthread_once(&cui__x11_io_once, cui__x11_io_resolve);
++    if (!cui__x11_set_io_exit || !cui__x11_set_io_error) return false;
++    pthread_mutex_lock(&cui__x11_io_mu);
 +    int slot = -1;
-+    for (int i = 0; i < CUI__X11_DISPLAYS && slot < 0; i++) if (!cui__x11_displays[i]) slot = i;
-+    if (slot < 0) return false;
++    for (int i = 0; i < CUI__X11_DISPLAYS && slot < 0; i++)
++        if (!__atomic_load_n(&cui__x11_displays[i], __ATOMIC_RELAXED)) slot = i;
++    if (slot < 0) {
++        pthread_mutex_unlock(&cui__x11_io_mu);
++        return false;
++    }
 +    if (!cui__x11_io_installed) {
-+        cui__x11_prev_io_error = set_error(cui__x11_io_error);
++        cui__x11_io_error_fn prev = cui__x11_set_io_error(cui__x11_io_error);
++        __atomic_store_n(&cui__x11_prev_io_error, prev, __ATOMIC_RELEASE);
 +        cui__x11_io_installed = true;
 +    }
-+    cui__x11_displays[slot] = dpy;
-+    set_exit(dpy, cui__x11_io_exit, app);
++    __atomic_store_n(&cui__x11_displays[slot], dpy, __ATOMIC_RELEASE);
++    pthread_mutex_unlock(&cui__x11_io_mu);
++    cui__x11_set_io_exit(dpy, cui__x11_io_exit, app);
 +    return true;
 +}
 +
 +static void cui__x11_forget_display(Display *dpy) {
-+    for (int i = 0; i < CUI__X11_DISPLAYS; i++) if (cui__x11_displays[i] == dpy) cui__x11_displays[i] = NULL;
++    pthread_mutex_lock(&cui__x11_io_mu);
++    for (int i = 0; i < CUI__X11_DISPLAYS; i++)
++        if (__atomic_load_n(&cui__x11_displays[i], __ATOMIC_RELAXED) == dpy)
++            __atomic_store_n(&cui__x11_displays[i], (Display *)NULL, __ATOMIC_RELEASE);
++    pthread_mutex_unlock(&cui__x11_io_mu);
 +}
 +
 +/* True when the connection's descriptor reports an error or a hangup: checked, without
@@ -1257,7 +1286,7 @@ index f137dc1..39b13af 100644
  bool cui__plat_init(cui_app *app) {
      cui__x11 *x = calloc(1, sizeof *x);
      if (!x) return false;
-@@ -218,7 +279,13 @@ bool cui__plat_init(cui_app *app) {
+@@ -218,7 +308,13 @@ bool cui__plat_init(cui_app *app) {
      setlocale(LC_CTYPE, "");
      XInitThreads();
      x->dpy = XOpenDisplay(NULL);
@@ -1272,7 +1301,7 @@ index f137dc1..39b13af 100644
      x->screen = DefaultScreen(x->dpy);
      x->scale = cui__x11_dpi_scale(x->dpy);
      Window root = RootWindow(x->dpy, x->screen);
-@@ -270,7 +337,14 @@ bool cui__plat_init(cui_app *app) {
+@@ -270,7 +366,14 @@ bool cui__plat_init(cui_app *app) {
      }
      x->win = XCreateWindow(x->dpy, root, x->normal_x, x->normal_y, (unsigned)x->width, (unsigned)x->height, 0, x->depth, InputOutput,
                             x->visual, CWColormap | CWBorderPixel | CWBackPixel | CWEventMask, &swa);
@@ -1288,7 +1317,7 @@ index f137dc1..39b13af 100644
      x->wm_protocols = XInternAtom(x->dpy, "WM_PROTOCOLS", False);
      x->wm_delete = XInternAtom(x->dpy, "WM_DELETE_WINDOW", False);
      x->net_wm_name = XInternAtom(x->dpy, "_NET_WM_NAME", False);
-@@ -361,6 +435,9 @@ bool cui__plat_init(cui_app *app) {
+@@ -361,6 +464,9 @@ bool cui__plat_init(cui_app *app) {
      pi.set_cursor = cui__x11_set_cursor;
      pi.set_text_input_rect = cui__x11_text_input_rect;
      cui_set_platform(app->ui, &pi);
@@ -1298,7 +1327,7 @@ index f137dc1..39b13af 100644
      return true;
  }
  
-@@ -393,6 +470,25 @@ void cui__plat_show(cui_app *app) {
+@@ -393,6 +499,25 @@ void cui__plat_show(cui_app *app) {
  void cui__plat_shutdown(cui_app *app) {
      cui__x11 *x = cui__x(app);
      if (!x) return;
@@ -1324,7 +1353,7 @@ index f137dc1..39b13af 100644
      if (x->ctx) { x->MakeCurrent(x->dpy, None, NULL); x->DestroyContext(x->dpy, x->ctx); }
      if (x->image) { x->image->data = NULL; XDestroyImage(x->image); }
      if (x->ime_attrs) XFree(x->ime_attrs);
-@@ -404,6 +500,7 @@ void cui__plat_shutdown(cui_app *app) {
+@@ -404,6 +529,7 @@ void cui__plat_shutdown(cui_app *app) {
      XDestroyWindow(x->dpy, x->win);
      XFreeColormap(x->dpy, x->cmap);
      XCloseDisplay(x->dpy);
@@ -1332,7 +1361,7 @@ index f137dc1..39b13af 100644
      free(x->clip_owned);
      free(x->clip_read);
      free(x);
-@@ -456,6 +553,7 @@ double cui__plat_refresh_hz(cui_app *app) {
+@@ -456,6 +582,7 @@ double cui__plat_refresh_hz(cui_app *app) {
  void cui__plat_gl_release(cui_app *app) {
      cui__x11 *x = cui__x(app);
      x->GetMscRate = NULL;
@@ -1340,7 +1369,7 @@ index f137dc1..39b13af 100644
      if (x->ctx) { x->MakeCurrent(x->dpy, None, NULL); x->DestroyContext(x->dpy, x->ctx); x->ctx = NULL; }
  }
  
-@@ -872,33 +970,15 @@ static void cui__x11_event(cui_app *app, XEvent *ev) {
+@@ -872,33 +999,15 @@ static void cui__x11_event(cui_app *app, XEvent *ev) {
      }
  }
  
@@ -1378,7 +1407,7 @@ index f137dc1..39b13af 100644
      }
      /* after the whole batch, which also carries a state change that came with the move */
      if (x->geometry_changed) {
-@@ -919,6 +999,61 @@ void cui__plat_wait(cui_app *app, double timeout) {
+@@ -919,6 +1028,61 @@ void cui__plat_wait(cui_app *app, double timeout) {
              }
          }
      }

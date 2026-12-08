@@ -423,6 +423,12 @@ local function new_presenter(ui: Context, gl: browser.BrowserHandle, owns_errors
     ebo = nil, u_viewport = nil, u_tex = nil, max_texture = MAX_SIDE, textures = {}, next_texture = 0,
     first_live = 1, lost = false, closed = false, objects = 0,
   }
+  -- Register before allocating any GL object so Map growth cannot fail after
+  -- `build()` commits; a failed `build()` rolls back its own GL objects and
+  -- unregisters the inert entry before re-raising (P2C-7).
+  gl_presenters[id] = p
+  local built = false
+  defer if not built then gl_presenters[id] = nil end
   do
     p:build()
   catch
@@ -433,7 +439,7 @@ local function new_presenter(ui: Context, gl: browser.BrowserHandle, owns_errors
     end
     raise Error { operation = "app.create", message = "WebGL2 setup failed: " .. text }
   end
-  gl_presenters[id] = p
+  built = true
   return p
 end
 

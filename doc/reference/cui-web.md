@@ -20,7 +20,7 @@ hud:end_frame()
 hud:render(0, 0, width_px, height_px)
 ```
 
-The page grants the context's methods by composing `cui-webgl.bindings.mjs` (its `WebGL2RenderingContext` members) with the base `cui.bindings.mjs`, and passes the context itself as a custom binding, for example `bindings.hudgl = gl`, read with `browser.binding("hudgl")`.
+The page grants the context's methods by composing `cui-webgl.bindings.mjs` (its `WebGL2RenderingContext` members) with the base `cui.bindings.mjs`, and passes the context itself as a custom binding, for example `bindings.hudgl = gl`, read with `browser.binding("hudgl")`. Sharing a host WebGL2 context is a **same-trust boundary** for that GL context: `cui-webgl.bindings.mjs` grants `WebGL2RenderingContext.getParameter` (polymorphic across WebGL query parameters, used by the presenter to read `MAX_TEXTURE_SIZE`) along with the drawing calls on that handle, so an app holding the host context can issue any granted WebGL2 call or `getParameter` query on it.
 
 ## Declarations
 

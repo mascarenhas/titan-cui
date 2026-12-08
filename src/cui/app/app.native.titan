@@ -493,13 +493,23 @@ local function App:embedded_frame(): boolean
     armed = st == POLL_WAIT
     if st == POLL_STOPPED then return false end
     if st == POLL_BEGIN then
-      if waited then break end
-      -- Binding addendum §3: a frame due at once (animation at the display rate, queued input)
-      -- still lets ready Tasks, due timers and I/O run before it begins. They may quit or close
-      -- the App: the next prepare (or the check below) sees it.
-      self:park(w, FD_NONE, 0, 0.0)
-      waited = true
-      if self.raw == nil then return false end
+      if not waited then
+        -- Binding addendum §3: a frame due at once (animation at the display rate, queued input)
+        -- still lets ready Tasks, due timers and I/O run before it drains/begins. They may
+        -- quit or close the App: the next prepare (or the check below) sees it.
+        self:park(w, FD_NONE, 0, 0.0)
+        waited = true
+        if self.raw == nil then return false end
+      else
+        -- prepare's BEGIN means "dispatch now with nothing fired" (e.g. already-buffered
+        -- X11/Wayland events or a due frame); only dispatch's BEGIN opens a frame (P2C-4).
+        fired = 0
+        cui.host_begin(ctx)
+        cui.publish(ctx, dispatch)
+        cui.rethrow(ctx)
+        if st == POLL_STOPPED then return false end
+        if st == POLL_BEGIN then break end
+      end
     else
       const fd: integer = p.fd
       const events: integer = p.events

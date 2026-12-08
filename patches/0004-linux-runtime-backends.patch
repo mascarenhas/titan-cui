@@ -1,4 +1,4 @@
-From b6cf2a538a1e436871d166b1032c9eab24f90580 Mon Sep 17 00:00:00 2001
+From 8ec64c790cb4bb7b897f28495a0b82275b9378fb Mon Sep 17 00:00:00 2001
 From: titan-cui <titan-cui@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 06:44:44 -0500
 Subject: [PATCH 4/5] Window backend chosen at run time: -DCUI_PLATFORM=linux
@@ -382,7 +382,7 @@ index c8b2c45..ffd3286 100644
 +CUI__PLAT_DEFINE_OPS(cui__wl_probe, cui__plat_x11_window, cui__plat_gpu_frame);
 +#endif
 diff --git a/src/platform/cui_app_x11.c b/src/platform/cui_app_x11.c
-index 39b13af..d10b070 100644
+index 3216270..4e605dd 100644
 --- a/src/platform/cui_app_x11.c
 +++ b/src/platform/cui_app_x11.c
 @@ -1,6 +1,8 @@
@@ -405,7 +405,7 @@ index 39b13af..d10b070 100644
  #include <dlfcn.h>
  #include <errno.h>
  #include <locale.h>
-@@ -1155,3 +1160,9 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
+@@ -1184,3 +1189,9 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
      out->has_position = x->normal_pos_known;
      out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
  }

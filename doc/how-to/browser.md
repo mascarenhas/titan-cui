@@ -35,7 +35,7 @@ The app reaches the page only through the host bindings the page composes. Each 
 | Module | Grants | Use |
 |---|---|---|
 | `cui.bindings.mjs` | drawing and input on the canvas and textarea: style, focus, pointer capture, `getBoundingClientRect`, canvas size and contexts, the Canvas 2D calls the software presenter makes | always |
-| `cui-webgl.bindings.mjs` | the WebGL2 calls the WebGL2 presenter makes | wherever `globalThis.WebGL2RenderingContext` exists |
+| `cui-webgl.bindings.mjs` | the WebGL2 calls the WebGL2 presenter makes (including `getParameter`, used for `MAX_TEXTURE_SIZE`; shared host HUD contexts operate under a same-trust GL boundary) | wherever `globalThis.WebGL2RenderingContext` exists |
 | `cui-panel.bindings.mjs` | event delivery from a page-owned `canvas` and `textarea` (roots) | confined apps: no document access |
 | `cui-page.bindings.mjs` | a container `root` the app fills with its own canvas and textarea: `ownerDocument`, `createElement`, `appendChild`, `remove` | trusted full-page apps |
 | `cui-capture.bindings.mjs` | `readPixels` | `App:screenshot()` under WebGL2 |
