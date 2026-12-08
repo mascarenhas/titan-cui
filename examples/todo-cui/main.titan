@@ -1,5 +1,8 @@
 --- todo-cui: a todo list persisted in SQLite.
 -- Usage: todo-cui [--db PATH]   (default: todo.sqlite3 in the working directory)
+-- Exit status: 0 when every edit was saved; 1 when the database failed (the failing and
+-- every later edit were not saved) or the writer did not finish cleanly; 2 when the save
+-- queue was full and refused edits (every accepted edit was saved, the refused ones not).
 -- @module main
 
 local cui = import "cui"
@@ -33,10 +36,16 @@ function main(args: {string}): integer
     io.print("todo-cui: the writer did not finish cleanly: " .. status:as_string())
     return 1
   end
+  local code = 0
   const failure? = out:failure()
   if failure ~= nil then
     io.print("todo-cui: changes were not saved: " .. failure)
-    return 1
+    code = 1
   end
-  return 0
+  const refused = out:dropped()
+  if refused > 0 then
+    io.print("todo-cui: the save queue was full: " .. refused .. " edit(s) were refused and not saved")
+    if code == 0 then code = 2 end
+  end
+  return code
 end

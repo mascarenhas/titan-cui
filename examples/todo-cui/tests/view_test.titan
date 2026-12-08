@@ -1,28 +1,94 @@
---- todo-cui driven offscreen: edits typed into the UI reach the SQLite file through the
--- shared writer service, and survive closing and reopening the database.
+--- todo-cui driven offscreen through pointer and keyboard input: edits made in the real
+-- view reach the SQLite file through the shared writer service and survive closing and
+-- reopening the database; a full save queue refuses edits visibly, without the view
+-- showing them as saved.
 
 local cui = import "cui"
 local test = import "test"
 local store = import "store"
 local writer = import "writer"
-local view = import "view"
+local view = import "view.titan"
 local support = import "tests.support"
 
-local function key(ui: cui.Context, k: cui.Key, m: view.Model)
-  const body = function (u: cui.Context) view.build(u, m) end
-  ui:input_key(k, true, 0)
-  ui:frame(body)
-  ui:input_key(k, false, 0)
-  ui:frame(body)
+-- An offscreen window on a model. Through the view's probe seam, `shown` maps "tag:id"
+-- to the rect of every tagged control the latest frame built.
+local record Screen
+  const ui: cui.Context
+  const m: view.Model
+  shown: {string: cui.Rect}
 end
 
--- Tab until a text field has keyboard focus (the "Add a task" input).
-local function focus_input(ui: cui.Context, m: view.Model)
-  for _ = 1, 8 do
-    if ui:wants_keyboard() then return end
-    key(ui, cui.KEY_TAB, m)
+local function open_screen(m: view.Model): Screen
+  const s = Screen { ui = cui.Context.offscreen(520, 640), m = m, shown = {} }
+  m.probe = function (tag: string, id: integer, rect: cui.Rect) s.shown[tag .. ":" .. id] = rect end
+  return s
+end
+
+local function Screen:frames(n: integer)
+  const m = self.m
+  const body = function (u: cui.Context) view.build(u, m) end
+  for _ = 1, n do
+    self.shown = {}
+    self.ui:frame(body)
   end
-  test.assert(ui:wants_keyboard(), "Tab reaches the task input")
+end
+
+local function Screen:has(tag: string, id: integer): boolean
+  return self.shown[tag .. ":" .. id] ~= nil
+end
+
+-- Move to the center of a tagged control, press, release (one frame each), then settle.
+local function Screen:click(tag: string, id: integer)
+  self:frames(2)                              -- the probe reports the latest layout
+  const r? = self.shown[tag .. ":" .. id]
+  if r == nil then raise "no " .. tag .. ":" .. id .. " on screen" end
+  self.ui:input_mouse_move(r.x + r.w / 2.0, r.y + r.h / 2.0)
+  self:frames(1)
+  self.ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  self:frames(1)
+  self.ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  self:frames(2)
+end
+
+local function Screen:key(k: cui.Key)
+  self.ui:input_key(k, true, 0)
+  self:frames(1)
+  self.ui:input_key(k, false, 0)
+  self:frames(1)
+end
+
+-- Click into the task input, type `title`, and press Enter.
+local function Screen:type_task(title: string)
+  self:click("input", 0)
+  test.assert(self.ui:wants_keyboard(), "clicking the input focuses it")
+  self.ui:input_text(title)
+  self:frames(1)
+  self:key(cui.KEY_ENTER)
+end
+
+-- Ids of the rows the latest frame built, as "1;3;".
+local function Screen:rows(): string
+  local out = ""
+  for id = 1, 20 do
+    if self:has("check", id) then out = out .. id .. ";" end
+  end
+  return out
+end
+
+local function seed(path: string, rows: {store.Item})
+  const db = store.open(path)
+  defer db:close()
+  for i = 1, #rows do
+    db:insert(rows[i].id, rows[i].title)
+    if rows[i].done then db:set_done(rows[i].id, true) end
+  end
+end
+
+local function finish(out: writer.Writer)
+  const status = out:stop()
+  const ok, _ = status:has_succeeded()
+  test.assert(ok, "the writer finished cleanly: " .. status:as_string())
+  test.assert(out:failure() == nil, "no execution failure")
 end
 
 function test_ui_edits_reach_disk(context: test.Context)
@@ -32,30 +98,88 @@ function test_ui_edits_reach_disk(context: test.Context)
     defer db:close()
     const out = writer.start(db)
     defer out:stop()
-    const m = view.new_model(db:load(), out)
-    const ui = cui.Context.offscreen(520, 640)
-    defer ui:close()
-    const body = function (u: cui.Context) view.build(u, m) end
-    for _ = 1, 3 do ui:frame(body) end
-    focus_input(ui, m)
-    ui:input_text("Buy milk")
-    ui:frame(body)
-    key(ui, cui.KEY_ENTER, m)                     -- SUBMITTED adds the task
-    test.assert(#m.items == 1 and m.items[1].title == "Buy milk", "the typed task is in the model")
-    test.assert(m.draft:is_empty(), "the input is cleared after adding")
-    view.set_done(m, m.items[1].id, true)
-    for _ = 1, 3 do ui:frame(body) end
-    test.assert(view.active_count(m) == 0, "the model counts the task as done")
-    support.drain(out)
-    const status = out:stop()
-    const ok, _ = status:has_succeeded()
-    test.assert(ok and out:failure() == nil, "the writer finished cleanly")
+    const s = open_screen(view.new_model(db:load(), out))
+    defer s.ui:close()
+    s:frames(3)
+    s:type_task("Buy milk")
+    test.assert(support.summary(s.m.items) == "1:Buy milk:open;", "typed task: " .. support.summary(s.m.items))
+    test.assert(s.m.draft:is_empty(), "the input is cleared after adding")
+    test.assert(s:rows() == "1;", "the view shows the new row, got " .. s:rows())
+    s:click("check", 1)
+    test.assert(support.summary(s.m.items) == "1:Buy milk:done;", "the checkbox click marks the task done")
+    finish(out)
+    test.assert(out:dropped() == 0, "nothing was refused")
   end
-  const db = store.open(path)
-  defer db:close()
-  const items = db:load()
-  test.assert(#items == 1, "one row on disk, got " .. #items)
-  test.assert(items[1].title == "Buy milk" and items[1].done, "the row survived close and reopen")
+  const disk = support.stored(path)
+  test.assert(disk == "1:Buy milk:done;", "the row survived close and reopen: " .. disk)
+end
+
+function test_ui_delete_and_toggle_rows(context: test.Context)
+  const path = support.temp_db(context)
+  seed(path, { store.Item(1, "a", false), store.Item(2, "b", false), store.Item(3, "c", true) })
+  do
+    const db = store.open(path)
+    defer db:close()
+    const out = writer.start(db)
+    defer out:stop()
+    const s = open_screen(view.new_model(db:load(), out))
+    defer s.ui:close()
+    s:frames(3)
+    test.assert(s:rows() == "1;2;3;", "three rows shown, got " .. s:rows())
+    s:click("delete", 2)                      -- a nonfinal row: its successor must survive the frame
+    test.assert(support.summary(s.m.items) == "1:a:open;3:c:done;", "model: " .. support.summary(s.m.items))
+    test.assert(s:rows() == "1;3;", "rows shown after the delete: " .. s:rows())
+    s:click("check", 3)                       -- reopen the finished task
+    s:click("check", 1)                       -- finish the first one
+    test.assert(support.summary(s.m.items) == "1:a:done;3:c:open;", "model: " .. support.summary(s.m.items))
+    finish(out)
+  end
+  const disk = support.stored(path)
+  test.assert(disk == "1:a:done;3:c:open;", "disk after reopen: " .. disk)
+end
+
+function test_full_queue_refuses_edits_visibly(context: test.Context)
+  const path = support.temp_db(context)
+  seed(path, { store.Item(1, "seed", true) })
+  const accepted = "1:seed:done;2:A:open;3:B:open;"
+  do
+    const db = store.open(path)
+    defer db:close()
+    const out = writer.start(db, 2)
+    defer out:stop()
+    const s = open_screen(view.new_model(db:load(), out))
+    defer s.ui:close()
+    s:frames(3)
+    -- Frames never wait, so the writer Task cannot run before this test suspends:
+    -- the first two edits fill the queue and every later edit is refused.
+    s:type_task("A")
+    s:type_task("B")
+    test.assert(out:pending() == 2, "two accepted intents are queued, got " .. out:pending())
+    test.assert(not s:has("queue-full", 0), "no warning while edits are accepted")
+    s:type_task("C")
+    test.assert(support.summary(s.m.items) == accepted, "refused add: " .. support.summary(s.m.items))
+    test.assert(s:rows() == "1;2;3;", "the refused task is not shown, rows " .. s:rows())
+    test.assert(s.m.draft:text() == "C", "the refused title stays in the input")
+    test.assert(s:has("queue-full", 0), "the queue-full warning is shown")
+    s:click("check", 2)                       -- refused toggle
+    s:click("delete", 3)                      -- refused delete
+    s:click("clear-done", 0)
+    s:frames(20)                              -- the confirmation dialog opens
+    s:click("clear-confirm", 0)               -- refused clear
+    s:frames(60)                              -- the dialog closes
+    test.assert(support.summary(s.m.items) == accepted, "refused edits: " .. support.summary(s.m.items))
+    test.assert(s:rows() == "1;2;3;", "every row still shown, rows " .. s:rows())
+    test.assert(s:has("queue-full", 0), "the warning is still shown")
+    test.assert(not s:has("failure", 0) and out:failure() == nil, "capacity refusal is not the failure alert")
+    test.assert(out:dropped() == 4, "four capacity refusals, got " .. out:dropped())
+    support.drain(out)
+    s:click("add", 0)                         -- retry the kept draft once the queue has room
+    test.assert(support.summary(s.m.items) == accepted .. "4:C:open;", "retried add: " .. support.summary(s.m.items))
+    test.assert(not s:has("queue-full", 0), "an accepted edit clears the warning")
+    finish(out)
+  end
+  const disk = support.stored(path)
+  test.assert(disk == accepted .. "4:C:open;", "disk holds exactly the accepted edits: " .. disk)
 end
 
 function test_blank_draft_is_ignored(context: test.Context)
@@ -65,10 +189,6 @@ function test_blank_draft_is_ignored(context: test.Context)
   defer out:stop()
   const m = view.new_model({}, out)
   m.draft:set("   ")
-  view.add_draft(m)
-  test.assert(#m.items == 0, "blank drafts add nothing")
-  m.draft:set("Ship it")
-  view.add_draft(m)
-  view.remove(m, m.items[1].id)
-  test.assert(#m.items == 0, "remove drops the item")
+  test.assert(not view.add_draft(m) and #m.items == 0, "blank drafts add nothing")
+  test.assert(out:pending() == 0, "blank drafts submit nothing")
 end
