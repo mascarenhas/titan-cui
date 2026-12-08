@@ -36,8 +36,9 @@ First release of titan-cui: Titan bindings to [CUI](https://github.com/yappologi
 - Vendored CUI patches, kept for upstream submission: a headless app backend;
   Lua and Titan syntax colors in the code block, code editor and diff viewer;
   a split frame loop with a thread-safe wake and a poll protocol for host
-  event loops; run-time Linux backend selection; and the OpenGL renderer's
-  shader sources for other GL hosts.
+  event loops; run-time Linux backend selection; the OpenGL renderer's
+  shader sources for other GL hosts; and the API catalog's reading of
+  declarations with a bare `unsigned` or `signed`.
 - Examples: `hello-cui` and `todo-cui` (SQLite persistence with
   `titan.sqlite3`; a browser build stores its database in OPFS), unchanged
   between native and browser builds.

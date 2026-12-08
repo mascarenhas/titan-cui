@@ -169,6 +169,8 @@ records the details. The patches are written for upstream submission:
   loaded with `dlopen`.
 - `0005-render-gl-shader-sources.patch`: `cui_gl_shader_source`, the OpenGL
   renderer's shaders for other GL hosts (the browser presenter).
+- `0006-catalog-implicit-int.patch`: the API catalog reads declarations with
+  a bare `unsigned` or `signed` correctly (`gen/cui-api.json`).
 
 Maintainers re-vendor with `make vendor` (or check with `make vendor-verify`),
 which needs git and Python 3; users never do.

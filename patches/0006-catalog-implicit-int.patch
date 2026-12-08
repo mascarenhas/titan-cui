@@ -1,0 +1,47 @@
+From 0fda95698064d2bf3aece19365c72737c2319969 Mon Sep 17 00:00:00 2001
+From: titan-cui <titan-cui@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 15:05:00 -0500
+Subject: [PATCH 6/6] API catalog: read bare unsigned and signed declarations
+ whole
+
+parse_decl let the base type's \w+ backtrack into the declarator after a
+bare `unsigned` or `signed` (implicit int), so `unsigned flags` became the
+parameter `s` of type `unsigned flag`. The base type now has to end at a
+space or a '*'. This corrects cui_diff_compute's `flags`,
+cui_app_poll_dispatch's `fired` and cui_app_poll's `events` in the exported
+catalog; every other declaration reads as before.
+---
+ CHANGELOG.md             | 1 +
+ web/tools/gen_catalog.py | 4 +++-
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 8f8cdf5..3498986 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -43,6 +43,7 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
+ 
+ ### Fixed
+ 
++- The API catalog (`tools/export_api.py`, `web/tools/gen_catalog.py`) reads a parameter or field declared with a bare `unsigned` or `signed` whole: `unsigned flags` is the parameter `flags` of type `unsigned`. It read the parameter `s` of type `unsigned flag` (`cui_diff_compute`, `cui_app_poll_dispatch`, `cui_app_poll.events`).
+ - Popover: inside a popover's block, and inside the popovers in it, `cui_popover_close`, `cui_popover_toggle` and `cui_popover_is_open` find that popover by its id, so an Apply button in the block closes it, as in the documented example. They looked the id up in the block's own scope: the popover stayed open and read as closed ([#183](https://github.com/yappologistic/CUI/pull/183)).
+ - A tooltip longer than 255 bytes ends before a character that does not fit whole. It ended in that character's first bytes, which a font with a replacement character drew as `U+FFFD` ([#181](https://github.com/yappologistic/CUI/pull/181)).
+ - A candlestick chart focused with Tab keeps drawing its candles with the focus ring around them; it drew only the ring.
+diff --git a/web/tools/gen_catalog.py b/web/tools/gen_catalog.py
+index 2cb9244..0cbc003 100644
+--- a/web/tools/gen_catalog.py
++++ b/web/tools/gen_catalog.py
+@@ -546,7 +546,9 @@ def parse_decl(decl):
+     fp = re.match(r"^(.*?)\(\s*\*\s*(\w+)\s*\)\s*\((.*)\)$", decl)
+     if fp:
+         return [(fp.group(2), f"{fp.group(1).strip()} (*)({fp.group(3).strip()})")]
+-    m = re.match(r"^((?:(?:const|unsigned|signed|struct|enum|volatile)\s+)*\w+(?:\s+const\b)?)\s*(.+)$", decl)
++    # The base type must end at a space or '*': otherwise a bare `unsigned` or
++    # `signed` (implicit int) lets `\w+` take part of the name (`unsigned flags`).
++    m = re.match(r"^((?:(?:const|unsigned|signed|struct|enum|volatile)\s+)*\w+(?:\s+const\b)?)(?=[\s*])\s*(.+)$", decl)
+     if not m: return []
+     base, rest = m.group(1).strip(), m.group(2)
+     out = []
+-- 
+2.56.1
+

@@ -5,3 +5,4 @@
 0003-app-split-pump-and-wake.patch
 0004-linux-runtime-backends.patch
 0005-render-gl-shader-sources.patch
+0006-catalog-implicit-int.patch

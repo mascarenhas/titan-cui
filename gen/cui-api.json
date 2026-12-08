@@ -924,8 +924,8 @@
           "type": "cui_app *"
         },
         {
-          "name": "d",
-          "type": "unsigned fire"
+          "name": "fired",
+          "type": "unsigned"
         }
       ],
       "returns": "int",
@@ -4964,8 +4964,8 @@
           "type": "size_t"
         },
         {
-          "name": "s",
-          "type": "unsigned flag"
+          "name": "flags",
+          "type": "unsigned"
         },
         {
           "name": "hunks",
@@ -21337,8 +21337,8 @@
         {
           "default": null,
           "doc": "CUI_APP_POLL_READABLE, and CUI_APP_POLL_WRITABLE while output waits to be sent",
-          "name": "s",
-          "type": "unsigned event"
+          "name": "events",
+          "type": "unsigned"
         },
         {
           "default": null,
@@ -29109,8 +29109,8 @@
           "type": "cui_app *"
         },
         {
-          "name": "d",
-          "type": "unsigned fire"
+          "name": "fired",
+          "type": "unsigned"
         }
       ],
       "returns": "int",
@@ -31874,8 +31874,8 @@
           "type": "size_t"
         },
         {
-          "name": "s",
-          "type": "unsigned flag"
+          "name": "flags",
+          "type": "unsigned"
         },
         {
           "name": "hunks",
