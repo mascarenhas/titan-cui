@@ -17,7 +17,7 @@
 #   make browser-test [NATIVE_SHOT=png]  the examples and test apps linked against the browser
 #                                provider, run in headless Chromium ($TITAN_CHROME); NATIVE_SHOT
 #                                is a native headless hello-cui screenshot for the byte comparison
-#   make check-sources gen-check vendored source list / generated bindings up to date
+#   make check-sources gen-check vendored source list / generated files (C model, bindings) up to date
 #   make self-test               build script, package-smoke preflight and bindings generator
 #                                checks (no SDK needed)
 #
@@ -82,12 +82,15 @@ self-test:
 	$(LUA) tools/gen_bindings_js_selftest.lua
 
 gen:
+	python3 tools/abi_dump.py
 	$(LUA) tools/gen_cui_bindings.lua
 	$(LUA) tools/gen_bindings_js.lua
 
 gen-check:
+	python3 tools/abi_dump.py --check
 	$(LUA) tools/gen_cui_bindings.lua --check
 	$(LUA) tools/gen_bindings_js.lua --check
+	$(LUA) tools/api_surface.lua check
 
 # Maintainer-only (git, python3): re-vendor CUI from upstream plus patches/series.
 vendor:

@@ -599,11 +599,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build Lua 5.5 and install Python
+      - name: Build Lua 5.5 and install Python and clang
         run: |
           sudo apt-get update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
-            build-essential curl git libreadline-dev python3
+            build-essential clang curl git libreadline-dev python3
           mkdir -p "$RUNNER_TEMP/lua"
           curl -fL --retry 3 "https://github.com/mascarenhas/lua-5.5.1/archive/refs/tags/$LUA_RELEASE.tar.gz" \
             | tar -xz --strip-components=1 -C "$RUNNER_TEMP/lua"
@@ -614,6 +614,10 @@ jobs:
       # gen/cui-api.json must equal what the vendored exporter writes.
       - name: Re-derive vendor/cui and gen/cui-api.json
         run: '"$LUA" scripts/vendor_cui.lua --verify'
+
+      # gen/cui-abi.json must equal clang's reading of the vendored headers.
+      - name: C declaration model
+        run: python3 tools/abi_dump.py --check
 
       # (the generated browser bindings need titan-dts-gen from a Titan SDK: the
       # Linux linux cell checks them with make gen-check)
