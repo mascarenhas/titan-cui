@@ -1,7 +1,7 @@
 --- A boolean cell backed by persistent C storage (`bool *`), for state that
 -- several widgets share or that CUI keeps a pointer to. One allocation per cell.
 record Bool
-  local const cell: foreign bool[]
+  local const cell: owned bool[]
 end
 
 --- New cell (default `false`).
@@ -35,7 +35,7 @@ end
 
 --- An integer cell backed by persistent C storage (`int *`).
 record Int
-  local const cell: foreign int[]
+  local const cell: owned int[]
 end
 
 --- New cell (default 0).
@@ -61,7 +61,7 @@ end
 
 --- A float cell backed by persistent C storage (`float *`, single precision).
 record Float
-  local const cell: foreign float[]
+  local const cell: owned float[]
 end
 
 --- New cell (default 0).
@@ -87,7 +87,7 @@ end
 
 --- A double cell backed by persistent C storage (`double *`).
 record Double
-  local const cell: foreign double[]
+  local const cell: owned double[]
 end
 
 --- New cell (default 0).

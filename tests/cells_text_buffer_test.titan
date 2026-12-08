@@ -1,6 +1,7 @@
 --- State cells and TextBuffer.
 
 local cui = import "cui.titan"
+local gc = import "gc"
 local strings = import "string"
 local test = import "test"
 
@@ -18,6 +19,24 @@ function test_cells(_: test.Context)
   test.assert(f:get() == 0.25, "Float")
   const d = cui.Double(1.0 / 3.0)
   test.assert(d:get() == 1.0 / 3.0, "Double keeps double precision")
+end
+
+-- A cell owns its C storage: collections between creation and use must not free it
+-- (a borrowed `foreign T[]` field did, and the next allocations reused the memory).
+function test_cells_survive_collection(_: test.Context)
+  const b = cui.Bool(true)
+  const i = cui.Int(123456)
+  const f = cui.Float(0.75)
+  const d = cui.Double(2.5)
+  for _ = 1, 4 do gc.collect() end
+  const churn: {cui.Int} = {}
+  for k = 1, 2000 do churn[#churn + 1] = cui.Int(-k) end
+  test.assert(b:get(), "Bool storage survived")
+  test.assert(i:get() == 123456, "Int storage survived, got " .. i:get())
+  test.assert(f:get() == 0.75 and d:get() == 2.5, "Float and Double storage survived")
+  b:set(false)
+  i:set(7)
+  test.assert(not b:get() and i:get() == 7 and churn[1]:get() == -1, "writes stay in the cell's own storage")
 end
 
 function test_text_buffer_basics(_: test.Context)
