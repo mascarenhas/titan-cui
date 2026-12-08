@@ -1,0 +1,670 @@
+-- WebGL2 presenter (browser only, private to module `cui`): a port of CUI's
+-- OpenGL ES 3 renderer (render/cui_render_gl.c) onto `titan.browser`
+-- reflection. Vertex, index, and texture uploads read CUI's linear memory
+-- through the bounded pointer-source leaf sinks, with no Titan-side copy.
+--
+-- The texture iface reaches the presenter through state-scope trampolines
+-- (design §4.4): CUI calls them from inside `cui_end_frame`, `cui_begin_frame`,
+-- `cui_set_renderer` and the image calls, which the owner publishes. Texture
+-- IDs are never reused, and a context loss starts a new epoch: IDs from an
+-- older epoch are stale, so their updates, destroys, and draws are no-ops.
+foreign import "cui/cui_web_platform.h"
+
+local type BV = browser.BrowserValue
+
+local const GL_TRIANGLES: integer = 0x0004
+local const GL_UNSIGNED_INT: integer = 0x1405
+local const GL_UNSIGNED_BYTE: integer = 0x1401
+local const GL_FLOAT: integer = 0x1406
+local const GL_BLEND: integer = 0x0BE2
+local const GL_SCISSOR_TEST: integer = 0x0C11
+local const GL_DEPTH_TEST: integer = 0x0B71
+local const GL_CULL_FACE: integer = 0x0B44
+local const GL_STENCIL_TEST: integer = 0x0B90
+local const GL_RASTERIZER_DISCARD: integer = 0x8C89
+local const GL_ONE: integer = 1
+local const GL_ONE_MINUS_SRC_ALPHA: integer = 0x0303
+local const GL_FUNC_ADD: integer = 0x8006
+local const GL_TEXTURE_2D: integer = 0x0DE1
+local const GL_TEXTURE0: integer = 0x84C0
+local const GL_TEXTURE_MIN_FILTER: integer = 0x2801
+local const GL_TEXTURE_MAG_FILTER: integer = 0x2800
+local const GL_TEXTURE_WRAP_S: integer = 0x2802
+local const GL_TEXTURE_WRAP_T: integer = 0x2803
+local const GL_LINEAR: integer = 0x2601
+local const GL_CLAMP_TO_EDGE: integer = 0x812F
+local const GL_R8: integer = 0x8229
+local const GL_RED: integer = 0x1903
+local const GL_RGBA: integer = 0x1908
+local const GL_RGBA8: integer = 0x8058
+local const GL_UNPACK_ROW_LENGTH: integer = 0x0CF2
+local const GL_UNPACK_SKIP_ROWS: integer = 0x0CF3
+local const GL_UNPACK_SKIP_PIXELS: integer = 0x0CF4
+local const GL_UNPACK_ALIGNMENT: integer = 0x0CF5
+local const GL_PACK_ROW_LENGTH: integer = 0x0D02
+local const GL_PACK_SKIP_ROWS: integer = 0x0D03
+local const GL_PACK_SKIP_PIXELS: integer = 0x0D04
+local const GL_PACK_ALIGNMENT: integer = 0x0D05
+local const GL_UNPACK_FLIP_Y_WEBGL: integer = 0x9240
+local const GL_UNPACK_PREMULTIPLY_ALPHA_WEBGL: integer = 0x9241
+local const GL_PIXEL_PACK_BUFFER: integer = 0x88EB
+local const GL_PIXEL_UNPACK_BUFFER: integer = 0x88EC
+local const GL_ARRAY_BUFFER: integer = 0x8892
+local const GL_ELEMENT_ARRAY_BUFFER: integer = 0x8893
+local const GL_STREAM_DRAW: integer = 0x88E0
+local const GL_FRAGMENT_SHADER: integer = 0x8B30
+local const GL_VERTEX_SHADER: integer = 0x8B31
+local const GL_COMPILE_STATUS: integer = 0x8B81
+local const GL_LINK_STATUS: integer = 0x8B82
+local const GL_COLOR_BUFFER_BIT: integer = 0x4000
+local const GL_DRAW_FRAMEBUFFER: integer = 0x8CA9
+
+-- Largest byte count a pointer sink accepts (u32).
+local const MAX_SINK_BYTES: integer = 0xFFFFFFFF
+-- cui_vertex is 64 bytes (checked by cui_web_platform.h); indices are uint32.
+local const VERTEX_BYTES: integer = 64
+
+--- One texture made through the iface: format is CUI's bytes per pixel (1 or 4).
+local record GlTexture
+  const handle: browser.BrowserHandle?
+  const format: integer
+  const width: integer
+  const height: integer
+end
+
+--- The WebGL2 renderer of one CUI context: the App's own canvas, or a host
+-- context a `cui.web.Hud` draws into.
+local record GlPresenter
+  local const id: integer
+  local const gl: browser.BrowserHandle
+  local const user: owned *cui_web_tex_user
+  local program: browser.BrowserHandle?
+  local vao: browser.BrowserHandle?
+  local vbo: browser.BrowserHandle?
+  local ebo: browser.BrowserHandle?
+  local u_viewport: browser.BrowserHandle?
+  local u_tex: browser.BrowserHandle?
+  local const textures: {integer: GlTexture}
+  local next_texture: integer
+  local first_live: integer
+  local lost: boolean
+  local closed: boolean
+  local objects: integer
+end
+
+-- Installed presenters by id: the texture trampolines find theirs here. An
+-- entry lives from `gl_presenter_new` to `GlPresenter:destroy` (or retirement).
+local gl_presenters: {integer: GlPresenter} = {}
+local next_gl_presenter: integer = 0
+
+--- Text of a caught error value: a `cui.Error`, a `browser.BrowserError`
+-- (whose thrown handle is released), or a string.
+local function error_text(err: value): string
+  if err is Error then
+    const e: Error = err
+    return e:text()
+  end
+  if err is browser.BrowserError then
+    const failure: browser.BrowserError = err
+    const text = failure.message
+    failure:close()
+    return text
+  end
+  if err is string then return err as string end
+  return "unknown error"
+end
+
+local function handle_of(v: BV, what: string): browser.BrowserHandle
+  case v
+  when is_handle(h) then return h
+  else
+  end
+  raise Error { operation = "app.present", message = "WebGL2 " .. what .. " returned no object (context lost?)" }
+end
+
+local function truthy(v: BV): boolean
+  case v
+  when is_boolean(b) then return b
+  else
+  end
+  return false
+end
+
+local function text_of(v: BV): string
+  case v
+  when is_string(s) then return s
+  else
+  end
+  return ""
+end
+
+local function opt(h: browser.BrowserHandle?): BV
+  if h == nil then return BV.is_nil() end
+  return BV.is_handle(h)
+end
+
+local function GlPresenter:call(member: string, ...: BV): BV
+  return self.gl:invoke(member, ...)
+end
+
+local function GlPresenter:i1(member: string, a: integer)
+  self.gl:invoke(member, BV.is_float(a))
+end
+
+local function GlPresenter:i2(member: string, a: integer, b: integer)
+  self.gl:invoke(member, BV.is_float(a), BV.is_float(b))
+end
+
+local function GlPresenter:i4(member: string, a: integer, b: integer, c: integer, d: integer)
+  self.gl:invoke(member, BV.is_float(a), BV.is_float(b), BV.is_float(c), BV.is_float(d))
+end
+
+-- Unpack state every texture upload relies on: tightly packed rows, no skips,
+-- no unpack buffer, no WebGL flips or premultiplication. The sinks neither set
+-- nor inspect pixel-store state, so this is what makes their byte spans exact.
+local function GlPresenter:unpack_defaults()
+  self:i2("pixelStorei", GL_UNPACK_ALIGNMENT, 1)
+  self:i2("pixelStorei", GL_UNPACK_ROW_LENGTH, 0)
+  self:i2("pixelStorei", GL_UNPACK_SKIP_ROWS, 0)
+  self:i2("pixelStorei", GL_UNPACK_SKIP_PIXELS, 0)
+  self:i2("pixelStorei", GL_UNPACK_FLIP_Y_WEBGL, 0)
+  self:i2("pixelStorei", GL_UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0)
+  self:call("bindBuffer", BV.is_float(GL_PIXEL_UNPACK_BUFFER), BV.is_nil())
+end
+
+local function GlPresenter:compile(stage: integer, what: string): browser.BrowserHandle
+  const src = ffi.cui_gl_shader_source(stage, true)
+  if src == nil then raise Error { operation = "app.create", message = "no CUI shader source for the " .. what .. " stage" } end
+  const shader = handle_of(self:call("createShader", BV.is_float(stage)), "createShader")
+  self:call("shaderSource", BV.is_handle(shader), BV.is_string(src as string))
+  self:call("compileShader", BV.is_handle(shader))
+  if not truthy(self:call("getShaderParameter", BV.is_handle(shader), BV.is_float(GL_COMPILE_STATUS))) then
+    const log = text_of(self:call("getShaderInfoLog", BV.is_handle(shader)))
+    self:call("deleteShader", BV.is_handle(shader))
+    shader:close()
+    raise Error { operation = "app.create", message = "WebGL2 " .. what .. " shader did not compile: " .. log }
+  end
+  return shader
+end
+
+local function GlPresenter:attrib(index: integer, size: integer, kind: integer, normalized: boolean, offset: integer)
+  self:i1("enableVertexAttribArray", index)
+  self:call("vertexAttribPointer", BV.is_float(index), BV.is_float(size), BV.is_float(kind),
+            BV.is_boolean(normalized), BV.is_float(VERTEX_BYTES), BV.is_float(offset))
+end
+
+local function GlPresenter:release_objects()
+  const p? = self.program
+  const vao? = self.vao
+  const vbo? = self.vbo
+  const ebo? = self.ebo
+  const uv? = self.u_viewport
+  const ut? = self.u_tex
+  self.program = nil
+  self.vao = nil
+  self.vbo = nil
+  self.ebo = nil
+  self.u_viewport = nil
+  self.u_tex = nil
+  if p ~= nil then p:close() end
+  if vao ~= nil then vao:close() end
+  if vbo ~= nil then vbo:close() end
+  if ebo ~= nil then ebo:close() end
+  if uv ~= nil then uv:close() end
+  if ut ~= nil then ut:close() end
+end
+
+-- Program, vertex array and buffers, exactly as cui_gl_create sets them up.
+local function GlPresenter:build()
+  const vs = self:compile(GL_VERTEX_SHADER, "vertex")
+  local fs: browser.BrowserHandle? = nil
+  do
+    fs = self:compile(GL_FRAGMENT_SHADER, "fragment")
+  catch
+    self:call("deleteShader", BV.is_handle(vs))
+    vs:close()
+    raise
+  end
+  const program = handle_of(self:call("createProgram"), "createProgram")
+  self.program = program
+  self.objects = self.objects + 1
+  self:call("attachShader", BV.is_handle(program), BV.is_handle(vs))
+  self:call("attachShader", BV.is_handle(program), opt(fs))
+  const names = { "a_pos", "a_uv", "a_local", "a_half", "a_radii", "a_params", "a_color", "a_bcolor" }
+  for i = 1, #names do
+    self:call("bindAttribLocation", BV.is_handle(program), BV.is_float(i - 1), BV.is_string(names[i]))
+  end
+  self:call("linkProgram", BV.is_handle(program))
+  self:call("deleteShader", BV.is_handle(vs))
+  self:call("deleteShader", opt(fs))
+  vs:close()
+  if fs ~= nil then fs:close() end
+  if not truthy(self:call("getProgramParameter", BV.is_handle(program), BV.is_float(GL_LINK_STATUS))) then
+    raise Error { operation = "app.create", message = "WebGL2 program did not link: "
+            .. text_of(self:call("getProgramInfoLog", BV.is_handle(program))) }
+  end
+  self.u_viewport = handle_of(self:call("getUniformLocation", BV.is_handle(program), BV.is_string("u_viewport")),
+                              "getUniformLocation")
+  self.u_tex = handle_of(self:call("getUniformLocation", BV.is_handle(program), BV.is_string("u_tex")),
+                         "getUniformLocation")
+  const vao = handle_of(self:call("createVertexArray"), "createVertexArray")
+  self.vao = vao
+  self.objects = self.objects + 1
+  const vbo = handle_of(self:call("createBuffer"), "createBuffer")
+  self.vbo = vbo
+  self.objects = self.objects + 1
+  const ebo = handle_of(self:call("createBuffer"), "createBuffer")
+  self.ebo = ebo
+  self.objects = self.objects + 1
+  self:call("bindVertexArray", BV.is_handle(vao))
+  self:call("bindBuffer", BV.is_float(GL_ARRAY_BUFFER), BV.is_handle(vbo))
+  self:call("bindBuffer", BV.is_float(GL_ELEMENT_ARRAY_BUFFER), BV.is_handle(ebo))
+  self:attrib(0, 2, GL_FLOAT, false, 0)
+  self:attrib(1, 2, GL_FLOAT, false, 8)
+  self:attrib(2, 2, GL_FLOAT, false, 16)
+  self:attrib(3, 2, GL_FLOAT, false, 24)
+  self:attrib(4, 4, GL_FLOAT, false, 32)
+  self:attrib(5, 2, GL_FLOAT, false, 48)
+  self:attrib(6, 4, GL_UNSIGNED_BYTE, true, 56)
+  self:attrib(7, 4, GL_UNSIGNED_BYTE, true, 60)
+  self:call("bindVertexArray", BV.is_nil())
+  self:call("bindBuffer", BV.is_float(GL_ARRAY_BUFFER), BV.is_nil())
+end
+
+-- Deletes every GL object this presenter created (the context must be valid).
+local function GlPresenter:delete_objects()
+  for _, t in iteration.pairs(self.textures) do
+    const h? = t.handle
+    if h ~= nil then
+      do self:call("deleteTexture", BV.is_handle(h)) catch end
+      h:close()
+    end
+  end
+  for id in iteration.pairs(self.textures) do self.textures[id] = nil end
+  const p? = self.program
+  const vao? = self.vao
+  const vbo? = self.vbo
+  const ebo? = self.ebo
+  do
+    if p ~= nil then self:call("deleteProgram", BV.is_handle(p)) end
+    if vao ~= nil then self:call("deleteVertexArray", BV.is_handle(vao)) end
+    if vbo ~= nil then self:call("deleteBuffer", BV.is_handle(vbo)) end
+    if ebo ~= nil then self:call("deleteBuffer", BV.is_handle(ebo)) end
+  catch
+  end
+  self:release_objects()
+  self.objects = 0
+end
+
+--- The texture iface of `p`, for `cui_ctx_desc.renderer` / `cui_set_renderer`.
+local function gl_iface(p: GlPresenter): foreign cui_renderer_iface
+  local iface = foreign cui_renderer_iface.new()
+  iface.user = p.user
+  iface.texture_create = gl_texture_create_cb
+  iface.texture_update = gl_texture_update_cb
+  iface.texture_destroy = gl_texture_destroy_cb
+  return iface
+end
+
+--- A new CUI context rendering through `self` (nil when `cui_create` fails).
+-- Run it published on the Context the presenter serves.
+local function GlPresenter:create_context(theme: ThemeMode?, accent: Accent?): foreign *cui_ctx
+  local desc = foreign cui_ctx_desc.new()
+  desc.renderer = gl_iface(self)
+  if theme ~= nil then desc.theme = theme end
+  if accent ~= nil then desc.accent = accent end
+  return ffi.cui_create(desc)
+end
+
+--- Reinstalls the iface on `raw` (after a context restore CUI remakes its
+-- textures through it). Run it published on the Context the presenter serves.
+local function GlPresenter:set_renderer(raw: foreign *cui_ctx)
+  local iface = gl_iface(self)
+  ffi.cui_set_renderer(raw, iface)
+end
+
+--- A presenter drawing with `gl` for the context `ui` (texture callbacks route
+-- to `ui`'s publications). Builds the program and buffers; raises `app.create`.
+local function gl_presenter_new(ui: Context, gl: browser.BrowserHandle): GlPresenter
+  next_gl_presenter = next_gl_presenter + 1
+  const id = next_gl_presenter
+  const user: owned *cui_web_tex_user = foreign cui_web_tex_user.new()
+  user.dispatch = ui.dispatch
+  user.presenter = id
+  const p = GlPresenter {
+    id = id, gl = gl, user = user, program = nil, vao = nil, vbo = nil, ebo = nil, u_viewport = nil, u_tex = nil,
+    textures = {}, next_texture = 0, first_live = 1, lost = false, closed = false, objects = 0,
+  }
+  do
+    p:build()
+  catch
+    p:delete_objects()
+    raise
+  end
+  gl_presenters[id] = p
+  return p
+end
+
+--- GL objects this presenter currently owns (program, VAO, buffers, textures).
+local function GlPresenter:object_count(): integer
+  return self.objects
+end
+
+--- Whether a context loss left this presenter without GL objects.
+local function GlPresenter:is_lost(): boolean
+  return self.lost
+end
+
+--- Whether `tex` was made before the last context loss (its pixels are gone).
+local function GlPresenter:texture_lost(tex: integer): boolean
+  return tex > 0 and tex < self.first_live
+end
+
+--- Context loss: every GL object is gone. Start a new epoch without GL calls.
+local function GlPresenter:mark_lost()
+  self.lost = true
+  self.first_live = self.next_texture + 1
+  -- `Image:is_lost()` compares against this (cui_titan_dispatch.first_live_texture).
+  self.user.dispatch.first_live_texture = self.first_live
+  for _, t in iteration.pairs(self.textures) do
+    const h? = t.handle
+    if h ~= nil then h:close() end
+  end
+  for id in iteration.pairs(self.textures) do self.textures[id] = nil end
+  self:release_objects()
+  self.objects = 0
+end
+
+--- After `webglcontextrestored`: rebuild the program and buffers. The owner then
+-- reinstalls the iface (published `cui_set_renderer`), so CUI remakes its atlas.
+local function GlPresenter:restore()
+  self.lost = false
+  self:build()
+end
+
+--- Unregister and delete every GL object (idempotent; the GL context must be valid
+-- unless it was lost).
+local function GlPresenter:destroy()
+  if self.closed then return end
+  self.closed = true
+  gl_presenters[self.id] = nil
+  if self.lost then
+    self:mark_lost()
+  else
+    self:delete_objects()
+  end
+end
+
+--- Retirement without GL calls (abandoned App finalizer): forget the objects.
+local function GlPresenter:forget()
+  self.closed = true
+  gl_presenters[self.id] = nil
+end
+
+-- Texture iface bodies (run inside an adopted publication) ------------------
+
+local function GlPresenter:texture_create(w: integer, h: integer, format: integer,
+                                          pixels: foreign const *void): integer
+  if w < 1 or h < 1 or w > MAX_SIDE or h > MAX_SIDE or (format ~= 1 and format ~= 4) then
+    raise Error { operation = "texture.invalid", message = "texture_create(" .. w .. "x" .. h .. ", format " .. format .. ")" }
+  end
+  const bytes = w * h * format
+  if bytes > MAX_SINK_BYTES then raise Error { operation = "texture.invalid", message = "texture too large" } end
+  self.next_texture = self.next_texture + 1
+  const id = self.next_texture
+  if self.lost then
+    -- No GL objects until the restore; the texture belongs to the lost epoch.
+    self.textures[id] = GlTexture { handle = nil, format = format, width = w, height = h }
+    return id
+  end
+  const tex = handle_of(self:call("createTexture"), "createTexture")
+  do
+    self:i1("activeTexture", GL_TEXTURE0)
+    self:call("bindTexture", BV.is_float(GL_TEXTURE_2D), BV.is_handle(tex))
+    self:unpack_defaults()
+    self:call("texParameteri", BV.is_float(GL_TEXTURE_2D), BV.is_float(GL_TEXTURE_MIN_FILTER), BV.is_float(GL_LINEAR))
+    self:call("texParameteri", BV.is_float(GL_TEXTURE_2D), BV.is_float(GL_TEXTURE_MAG_FILTER), BV.is_float(GL_LINEAR))
+    self:call("texParameteri", BV.is_float(GL_TEXTURE_2D), BV.is_float(GL_TEXTURE_WRAP_S), BV.is_float(GL_CLAMP_TO_EDGE))
+    self:call("texParameteri", BV.is_float(GL_TEXTURE_2D), BV.is_float(GL_TEXTURE_WRAP_T), BV.is_float(GL_CLAMP_TO_EDGE))
+    local internal = GL_RGBA8
+    local fmt = GL_RGBA
+    if format == 1 then
+      internal = GL_R8
+      fmt = GL_RED
+    end
+    local length = 0
+    if pixels ~= nil then length = bytes end
+    browser.webgl_tex_image_2d_ptr(self.gl, GL_TEXTURE_2D, 0, internal, w, h, fmt, GL_UNSIGNED_BYTE, pixels, length)
+    self:call("bindTexture", BV.is_float(GL_TEXTURE_2D), BV.is_nil())
+  catch
+    do self:call("deleteTexture", BV.is_handle(tex)) catch end
+    tex:close()
+    raise
+  end
+  self.textures[id] = GlTexture { handle = tex, format = format, width = w, height = h }
+  self.objects = self.objects + 1
+  return id
+end
+
+local function GlPresenter:texture_update(id: integer, x: integer, y: integer, w: integer, h: integer,
+                                          pixels: foreign const *void, stride: integer)
+  if id > 0 and id < self.first_live then return end -- stale epoch: the pixels died with the context
+  const t? = self.textures[id]
+  if t == nil then raise Error { operation = "texture.invalid", message = "texture_update of unknown texture " .. id } end
+  const bpp = t.format
+  if w < 1 or h < 1 or x < 0 or y < 0 or x + w > t.width or y + h > t.height
+     or stride % bpp ~= 0 or stride < w * bpp or pixels == nil then
+    raise Error { operation = "texture.invalid", message = "texture_update(" .. id .. ": " .. x .. "," .. y .. " " .. w .. "x" .. h
+            .. ", stride " .. stride .. ")" }
+  end
+  const extent = (h - 1) * stride + w * bpp
+  if extent > MAX_SINK_BYTES then raise Error { operation = "texture.invalid", message = "texture update too large" } end
+  const h_tex? = t.handle
+  if h_tex == nil then return end -- made while the context was lost
+  self:i1("activeTexture", GL_TEXTURE0)
+  self:call("bindTexture", BV.is_float(GL_TEXTURE_2D), BV.is_handle(h_tex))
+  self:unpack_defaults()
+  self:i2("pixelStorei", GL_UNPACK_ROW_LENGTH, stride // bpp)
+  local fmt = GL_RGBA
+  if bpp == 1 then fmt = GL_RED end
+  do
+    browser.webgl_tex_sub_image_2d_ptr(self.gl, GL_TEXTURE_2D, 0, x, y, w, h, fmt, GL_UNSIGNED_BYTE, pixels, extent)
+  catch
+    self:i2("pixelStorei", GL_UNPACK_ROW_LENGTH, 0)
+    raise
+  end
+  self:i2("pixelStorei", GL_UNPACK_ROW_LENGTH, 0)
+  self:call("bindTexture", BV.is_float(GL_TEXTURE_2D), BV.is_nil())
+end
+
+local function GlPresenter:texture_destroy(id: integer)
+  const t? = self.textures[id]
+  if t == nil then return end
+  self.textures[id] = nil
+  const h? = t.handle
+  if h ~= nil then
+    self.objects = self.objects - 1
+    do self:call("deleteTexture", BV.is_handle(h)) catch end
+    h:close()
+  end
+end
+
+-- Texture iface trampolines: adopt the context's innermost live publication.
+-- Outside a publication (retirement) they are refused, which CUI sees as a
+-- failed create (0) or a no-op, and no Titan state is touched (design §4.4).
+
+local function texture_owner(serial: integer, presenter: integer): (Context?, GlPresenter?)
+  const ui? = owner_of(serial)
+  const p? = gl_presenters[presenter]
+  return ui, p
+end
+
+local foreign function gl_texture_create_cb(user: *void, w: int, h: int, fmt: cui_texture_format,
+                                            pixels: const *void): cui_texture
+  local u = user as *cui_web_tex_user
+  local result: cui_texture = 0
+  in u.dispatch.token do
+    const ui?, p? = texture_owner(u.dispatch.serial, u.presenter)
+    if ui == nil or p == nil then
+      u.dispatch.refused = u.dispatch.refused + 1
+    else
+      const prev = enter_callback(ui, CALLBACK_TEXTURE)
+      defer leave_callback(ui, prev)
+      result = p:texture_create(w, h, fmt, pixels)
+    end
+  catch
+    record_failure(u.dispatch.serial, error, traceback)
+  else
+    u.dispatch.refused = u.dispatch.refused + 1
+  end
+  return result
+end
+
+local foreign function gl_texture_update_cb(user: *void, tex: cui_texture, x: int, y: int, w: int, h: int,
+                                            pixels: const *void, stride: int)
+  local u = user as *cui_web_tex_user
+  in u.dispatch.token do
+    const ui?, p? = texture_owner(u.dispatch.serial, u.presenter)
+    if ui == nil or p == nil then
+      u.dispatch.refused = u.dispatch.refused + 1
+    else
+      const prev = enter_callback(ui, CALLBACK_TEXTURE)
+      defer leave_callback(ui, prev)
+      p:texture_update(tex, x, y, w, h, pixels, stride)
+    end
+  catch
+    record_failure(u.dispatch.serial, error, traceback)
+  else
+    u.dispatch.refused = u.dispatch.refused + 1
+  end
+end
+
+local foreign function gl_texture_destroy_cb(user: *void, tex: cui_texture)
+  local u = user as *cui_web_tex_user
+  in u.dispatch.token do
+    const ui?, p? = texture_owner(u.dispatch.serial, u.presenter)
+    if ui == nil or p == nil then
+      u.dispatch.refused = u.dispatch.refused + 1
+    else
+      const prev = enter_callback(ui, CALLBACK_TEXTURE)
+      defer leave_callback(ui, prev)
+      p:texture_destroy(tex)
+    end
+  catch
+    record_failure(u.dispatch.serial, error, traceback)
+  else
+    u.dispatch.refused = u.dispatch.refused + 1
+  end
+end
+
+-- Drawing --------------------------------------------------------------------
+
+--- The fixed state every draw sets on entry, whoever touched the context last:
+-- the host's framebuffer, a viewport and scissor box on (x, y, w, h), CUI's
+-- premultiplied blending, no depth/cull/stencil/discard, all channels, this
+-- program and vertex array, texture unit 0, and the unpack defaults (§7.8).
+local function GlPresenter:enter_state(x: integer, y: integer, w: integer, h: integer)
+  self:call("bindFramebuffer", BV.is_float(GL_DRAW_FRAMEBUFFER), BV.is_nil())
+  self:i4("viewport", x, y, w, h)
+  self:i4("scissor", x, y, w, h)
+  self:i1("disable", GL_DEPTH_TEST)
+  self:i1("disable", GL_CULL_FACE)
+  self:i1("disable", GL_STENCIL_TEST)
+  self:i1("disable", GL_RASTERIZER_DISCARD)
+  self:call("colorMask", BV.is_boolean(true), BV.is_boolean(true), BV.is_boolean(true), BV.is_boolean(true))
+  self:i1("enable", GL_BLEND)
+  self:i1("blendEquation", GL_FUNC_ADD)
+  self:i4("blendFuncSeparate", GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
+  self:i1("activeTexture", GL_TEXTURE0)
+  self:unpack_defaults()
+end
+
+--- The documented exit state: no program, vertex array, array buffer or
+-- texture bound; blending and scissoring off; unpack defaults.
+local function GlPresenter:leave_state()
+  self:call("useProgram", BV.is_nil())
+  self:call("bindVertexArray", BV.is_nil())
+  self:call("bindBuffer", BV.is_float(GL_ARRAY_BUFFER), BV.is_nil())
+  self:call("bindTexture", BV.is_float(GL_TEXTURE_2D), BV.is_nil())
+  self:i1("disable", GL_BLEND)
+  self:i1("disable", GL_SCISSOR_TEST)
+end
+
+--- Draws `dd` (the presenter's own copy, with the clear colour already chosen)
+-- into the viewport whose lower-left corner is (x, y). `clear`: clear the
+-- viewport first (premultiplied, as cui_gl_render does). Raises `app.present`.
+local function GlPresenter:render(dd: foreign const *cui_draw_data, x: integer, y: integer, clear: boolean)
+  if self.lost or self.closed then return end
+  const W: integer = dd.width_px
+  const H: integer = dd.height_px
+  const vc: integer = dd.vertex_count
+  const ic: integer = dd.index_count
+  const cc: integer = dd.command_count
+  if W < 1 or H < 1 or vc < 0 or ic < 0 or cc < 0 or vc * VERTEX_BYTES > MAX_SINK_BYTES or ic * 4 > MAX_SINK_BYTES then
+    raise Error { operation = "app.present", message = "invalid draw data (" .. W .. "x" .. H .. ", " .. vc .. " vertices, " .. ic .. " indices)" }
+  end
+  const program? = self.program
+  const vao? = self.vao
+  const vbo? = self.vbo
+  const ebo? = self.ebo
+  if program == nil or vao == nil or vbo == nil or ebo == nil then return end
+  self:enter_state(x, y, W, H)
+  defer self:leave_state()
+  if clear then
+    const cr: integer = dd.clear_color.r
+    const cg: integer = dd.clear_color.g
+    const cb: integer = dd.clear_color.b
+    const ca: integer = dd.clear_color.a
+    const a: float = ca / 255.0
+    self:call("clearColor", BV.is_float(cr / 255.0 * a), BV.is_float(cg / 255.0 * a), BV.is_float(cb / 255.0 * a),
+              BV.is_float(a))
+    self:i1("enable", GL_SCISSOR_TEST)
+    self:i1("clear", GL_COLOR_BUFFER_BIT)
+  end
+  if ic == 0 then return end
+  self:i1("enable", GL_SCISSOR_TEST)
+  self:call("useProgram", BV.is_handle(program))
+  self:call("uniform2f", opt(self.u_viewport), BV.is_float(W), BV.is_float(H))
+  self:call("uniform1i", opt(self.u_tex), BV.is_float(0))
+  self:call("bindVertexArray", BV.is_handle(vao))
+  self:call("bindBuffer", BV.is_float(GL_ARRAY_BUFFER), BV.is_handle(vbo))
+  browser.webgl_buffer_data_ptr(self.gl, GL_ARRAY_BUFFER, dd.vertices, vc * VERTEX_BYTES, GL_STREAM_DRAW)
+  self:call("bindBuffer", BV.is_float(GL_ELEMENT_ARRAY_BUFFER), BV.is_handle(ebo))
+  browser.webgl_buffer_data_ptr(self.gl, GL_ELEMENT_ARRAY_BUFFER, dd.indices, ic * 4, GL_STREAM_DRAW)
+  local sx: foreign int = 0
+  local sy: foreign int = 0
+  local sw: foreign int = 0
+  local sh: foreign int = 0
+  local offset: foreign int = 0
+  local count: foreign int = 0
+  local tex: foreign uintptr_t = 0
+  local bound = -1
+  for i = 0, cc - 1 do
+    if ffi.cui_web_draw_cmd(dd, i, H, x, y, sx, sy, sw, sh, offset, count, tex) ~= 0 then
+      self:i4("scissor", sx, sy, sw, sh)
+      const t: integer = tex
+      if t ~= bound then
+        local handle: browser.BrowserHandle? = nil
+        if t >= self.first_live then
+          const entry? = self.textures[t]
+          if entry ~= nil then handle = entry.handle end
+        end
+        self:call("bindTexture", BV.is_float(GL_TEXTURE_2D), opt(handle))
+        bound = t
+      end
+      self:i4("drawElements", GL_TRIANGLES, count, GL_UNSIGNED_INT, offset)
+    end
+  end
+end
+
+--- Reads the bound framebuffer's (0, 0, w, h) into `rgba` (4*w*h bytes) and
+-- flips it top-down. Needs the cui-capture readback grant.
+local function GlPresenter:read_pixels(w: integer, h: integer, rgba: foreign *unsigned char)
+  self:i2("pixelStorei", GL_PACK_ALIGNMENT, 1)
+  self:i2("pixelStorei", GL_PACK_ROW_LENGTH, 0)
+  self:i2("pixelStorei", GL_PACK_SKIP_ROWS, 0)
+  self:i2("pixelStorei", GL_PACK_SKIP_PIXELS, 0)
+  self:call("bindBuffer", BV.is_float(GL_PIXEL_PACK_BUFFER), BV.is_nil())
+  browser.webgl_read_pixels_ptr(self.gl, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba, 4 * w * h)
+  ffi.cui_web_flip_rows(rgba, w, h)
+end

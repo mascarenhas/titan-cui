@@ -1,0 +1,126 @@
+-- Canvas 2D presenter (browser only, private to module `cui`): CUI's software
+-- renderer draws into a buffer in linear memory, and `putImageData` copies the
+-- damaged rectangle onto the canvas (one host-side copy, inherent to
+-- `putImageData`). One renderer thread: browser linear memory is never shared
+-- with the renderer here, and pixels stay deterministic.
+
+--- The software renderer and pixel buffers of one canvas.
+local record SwPresenter
+  local sw: foreign *cui_sw_renderer
+  local const ctx2d: browser.BrowserHandle
+  local const overlay: boolean
+  local src: owned unsigned char[]
+  local stage: owned unsigned char[]
+  local width: integer
+  local height: integer
+  local full: boolean
+end
+
+local function sw_destroy_renderer(sw: foreign *cui_sw_renderer)
+  if sw ~= nil then ffi.cui_sw_destroy(sw) end
+end
+
+--- A software presenter putting frames on `ctx2d`. `overlay`: keep alpha
+-- (transparent clear; straight-alpha staging for `putImageData`).
+local function sw_presenter_new(ctx2d: browser.BrowserHandle, overlay: boolean): SwPresenter
+  -- Placeholder buffers until the first frame sizes them (width 0 means none yet).
+  const p = SwPresenter { sw = nil, ctx2d = ctx2d, overlay = overlay, src = foreign unsigned char.new_array(4),
+                          stage = foreign unsigned char.new_array(4), width = 0, height = 0, full = true }
+  const sw = ffi.cui_sw_create()
+  if sw == nil then raise Error { operation = "app.create", message = "cui_sw_create failed" } end
+  p.sw = sw
+  ffi.cui_sw_set_threads(sw, 1)
+  ffi.cui_sw_set_incremental(sw, true)
+  return p
+end
+
+--- A new CUI context rendering through the software renderer's own texture
+-- iface (plain C: no publication needed); nil when `cui_create` fails.
+local function SwPresenter:create_context(theme: ThemeMode?, accent: Accent?): foreign *cui_ctx
+  local desc = foreign cui_ctx_desc.new()
+  desc.renderer = ffi.cui_sw_iface(self.sw)
+  if theme ~= nil then desc.theme = theme end
+  if accent ~= nil then desc.accent = accent end
+  return ffi.cui_create(desc)
+end
+
+--- Renders `dd` at its own pixel size and puts the damaged part on the canvas.
+local function SwPresenter:present(dd: foreign const *cui_draw_data)
+  const sw = self.sw
+  if sw == nil then return end
+  const W: integer = dd.width_px
+  const H: integer = dd.height_px
+  if W < 1 or H < 1 or W > MAX_SIDE or H > MAX_SIDE or 4 * W * H > MAX_PIXEL_BYTES then
+    raise Error { operation = "app.present", message = "invalid frame size " .. W .. "x" .. H }
+  end
+  if W ~= self.width or H ~= self.height then
+    -- A new buffer: the incremental renderer redraws everything into it.
+    self.src = foreign unsigned char.new_array(4 * W * H)
+    if self.overlay then self.stage = foreign unsigned char.new_array(4 * W * H) end
+    self.width = W
+    self.height = H
+    self.full = true
+  end
+  const src = self.src
+  local frame = foreign cui_draw_data.new()
+  ffi.cui_web_draw_data_copy(frame, dd, self.overlay)
+  ffi.cui_sw_render(sw, frame, src, W, H, 4 * W, ffi.CUI_SW_RGBA)
+  local dx: foreign int = 0
+  local dy: foreign int = 0
+  local dw: foreign int = W
+  local dh: foreign int = H
+  if not ffi.cui_sw_last_damage(sw, dx, dy, dw, dh) then
+    if not self.full then return end
+    dx = 0
+    dy = 0
+    dw = W
+    dh = H
+  end
+  if self.full then
+    dx = 0
+    dy = 0
+    dw = W
+    dh = H
+  end
+  self.full = false
+  if dw <= 0 or dh <= 0 then return end
+  if self.overlay then
+    const stage = self.stage
+    ffi.cui_web_unpremultiply_rect(stage, src, W, dx, dy, dw, dh)
+    browser.canvas_put_image_data_u8(self.ctx2d, stage, W, H, 0, 0, dx, dy, dw, dh)
+  else
+    -- Opaque frames: alpha is 255 everywhere, so premultiplied equals straight.
+    browser.canvas_put_image_data_u8(self.ctx2d, src, W, H, 0, 0, dx, dy, dw, dh)
+  end
+end
+
+--- The last presented frame as straight RGBA bytes (rows top to bottom), or nil
+-- before the first present.
+local function SwPresenter:capture(): string?
+  if self.width == 0 then return nil end
+  const src = self.src
+  const W = self.width
+  const H = self.height
+  const out: owned unsigned char[] = foreign unsigned char.new_array(4 * W * H)
+  ffi.memcpy(out, src, 4 * W * H)
+  const px: foreign *unsigned char = out
+  unpremultiply_rgba(px, W * H)
+  return out as string
+end
+
+--- Forces the next present to put the whole frame (after a canvas resize the
+-- browser cleared the backing store).
+local function SwPresenter:invalidate()
+  self.full = true
+end
+
+--- Releases the renderer and buffers (idempotent, allocation-free).
+local function SwPresenter:destroy()
+  const sw = self.sw
+  self.sw = nil
+  sw_destroy_renderer(sw)
+  self.src = foreign unsigned char.new_array(4)
+  self.stage = foreign unsigned char.new_array(4)
+  self.width = 0
+  self.height = 0
+end

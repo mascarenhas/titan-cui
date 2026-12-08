@@ -1,0 +1,1164 @@
+--- Browser windows: one CUI canvas per `App`, the frame loop, and its
+-- integration with Titan's async Runtime. The same API as the native module:
+--
+-- ```titan
+-- local a = app.create { title = "Hello", width = 480, height = 360 }
+-- defer a:close()
+-- while a:frame() do
+--   local ui = a:ui()
+--   ...
+-- end
+-- ```
+--
+-- The page composes the generated host bindings (`cui.bindings.mjs` plus one
+-- mount profile) and passes them to the image's `create({ bindings, reflection })`.
+-- Rules as natively: one App open at a time; only the Task that created it
+-- builds frames; the frame body never waits. `frame()` sleeps in the Task
+-- scheduler until input, a resize, a CUI deadline, an animation frame, or
+-- `request_redraw` needs a frame, so an idle app costs no animation frames.
+-- @module cui.app
+local cui = import "cui.titan"
+local async = import "async"
+local gc = import "gc"
+local timer = import "timer"
+local strings = import "string"
+local math = import "math"
+local browser = import "browser"
+local os = import "os"
+foreign import "cui/cui_app.h"
+foreign import "cui/cui_web_platform.h"
+
+local type BV = browser.BrowserValue
+
+-- Host root bindings titan-dts-gen derives for src/web/cui-panel.d.ts,
+-- cui-page.d.ts and cui-clipboard.d.ts (tools/gen_bindings_js.lua checks them).
+local const PANEL_CANVAS: string = "__dts_cui_2epanel_root_canvas"
+local const PANEL_TEXTAREA: string = "__dts_cui_2epanel_root_textarea"
+local const PAGE_ROOT: string = "__dts_cui_2epage_root_root"
+local const CLIPBOARD_ROOT: string = "__dts_cui_2eclipboard_root_clipboard"
+
+-- CSS size of an unsized mount, as CUI's native window defaults.
+local const DEFAULT_WIDTH: integer = 1080
+local const DEFAULT_HEIGHT: integer = 720
+
+-- Largest frame interval reported to CUI (seconds).
+local const MAX_DT: float = 0.25
+
+-- CUI_ACCENT names, in cui_accent order (as cui_app_create reads them).
+local const ACCENT_NAMES: {string} = { "neutral", "violet", "blue", "green", "amber", "orange", "coral", "rose" }
+
+local const CURSOR_CSS: {string} = { "default", "pointer", "text", "ew-resize", "ns-resize", "move", "not-allowed" }
+
+--- What closures given to the host hold instead of the App: an abandoned App
+-- stays collectable while its listeners are registered.
+local record Link
+  const id: integer
+  abandoned: boolean
+end
+
+--- The host registrations of one App (DOM listeners, resize observer,
+-- animation frames, the clipboard write). Owned outside the App's reference
+-- cycle: a finalizer cannot call into the host, so an abandoned App hands its
+-- Hold to the reaper (below), which closes it from an ordinary Task.
+local record Hold
+  local const requests: {browser.BrowserRequest}
+  local raf: browser.BrowserRequest?
+  local clip: browser.BrowserRequest?
+end
+
+--- A canvas and its UI context.
+record App
+  local raw: foreign *cui_ctx
+  local const ctx: cui.Context
+  local phase: integer
+  local const owner: async.Task<|value, value|>?
+  local const link: Link
+  local const token: async.ResumeToken
+  local waiting: boolean
+  local const platform: owned *cui_web_platform
+  local const input: cui.InputQueue
+  local const overlay: boolean
+  local const continuous: boolean
+  local fallback_w: integer
+  local fallback_h: integer
+  local canvas: browser.BrowserHandle?
+  local textarea: browser.BrowserHandle?
+  local canvas_style: browser.BrowserHandle?
+  local textarea_style: browser.BrowserHandle?
+  local container: browser.BrowserHandle?
+  local clipboard: browser.BrowserHandle?
+  local created: boolean
+  local pinned_w: boolean
+  local pinned_h: boolean
+  local gl: cui.GlPresenter?
+  local soft: cui.SwPresenter?
+  local const hold: Hold
+  local raf_gen: integer
+  local tick: boolean
+  local helper: async.Task<|integer, value|>?
+  local helper_gen: integer
+  local helper_deadline: integer
+  local deadline_ns: integer
+  local css_w: float
+  local css_h: float
+  local dpr: float
+  local has_size: boolean
+  local size_dirty: boolean
+  local size_error: string?
+  local width_px: integer
+  local height_px: integer
+  local dirty: boolean
+  local quit_requested: boolean
+  local abort_message: string?
+  local lost: boolean
+  local restored: boolean
+  local presented_once: boolean
+  local last_ns: integer
+  local frames: integer
+  local raf_ticks: integer
+end
+
+-- Open Apps by id, weakly (see the module initializer): an App nobody
+-- references is collected, and its finalizer detaches it, even while host
+-- listeners stay registered.
+local apps: {value: value} = {}
+local next_app_id: integer = 0
+-- Decision 23: one open App per instance.
+local app_active: boolean = false
+
+-- The calling Task, or nil outside a Task.
+local function current_task(): async.Task<|value, value|>?
+  return async.running()
+catch
+  return nil
+end
+
+local function app_fail(operation: string, message: string)
+  raise cui.Error { operation = operation, message = message }
+end
+
+local function close_request(r: browser.BrowserRequest?)
+  if r ~= nil then
+    r:close()
+  catch
+  end
+end
+
+local function close_handle(h: browser.BrowserHandle?)
+  if h ~= nil then
+    h:close()
+  catch
+  end
+end
+
+local function App:wake()
+  if self.waiting then
+    self.waiting = false
+    const owner? = self.owner
+    if owner ~= nil then owner:resume(self.token) end
+  end
+end
+
+local function App:cancel_helper()
+  const h? = self.helper
+  self.helper = nil
+  self.helper_deadline = -1
+  self.helper_gen = self.helper_gen + 1
+  if h ~= nil then
+    h:cancel()
+  catch
+  end
+end
+
+local function App:close_raf()
+  const r? = self.hold.raf
+  self.hold.raf = nil
+  self.raf_gen = self.raf_gen + 1
+  close_request(r)
+end
+
+local function close_hold(hold: Hold)
+  const raf? = hold.raf
+  hold.raf = nil
+  close_request(raf)
+  const clip? = hold.clip
+  hold.clip = nil
+  close_request(clip)
+  const reqs = hold.requests
+  for i = #reqs, 1, -1 do
+    close_request(reqs[i])
+    reqs[i] = nil
+  end
+end
+
+-- Holds of abandoned Apps, waiting for the reaper.
+local graveyard: {Hold} = {}
+local reaping: boolean = false
+
+local function drain_graveyard()
+  while #graveyard > 0 do
+    const hold = graveyard[#graveyard]
+    graveyard[#graveyard] = nil
+    close_hold(hold)
+  end
+end
+
+-- Called from a finalizer: queues the reaper, a one-shot Task that closes the
+-- abandoned registrations at the scheduler's next turn, whether or not the
+-- page ever delivers another event. Scheduling never calls the host. If it
+-- cannot be scheduled, the next `create` drains the graveyard first.
+local function schedule_reaper()
+  if reaping then return end
+  reaping = true
+  do
+    async.run<|integer, value|>(function(): integer
+      reaping = false
+      drain_graveyard()
+      return 0
+    end)
+  catch
+    reaping = false
+  end
+end
+
+-- Listener registrations, the deadline helper and the clipboard request: the
+-- host-side state an App holds open. Closed on every explicit retirement path.
+local function App:detach_host()
+  self:cancel_helper()
+  self.raf_gen = self.raf_gen + 1
+  close_hold(self.hold)
+end
+
+-- The only teardown path for an explicit close. Order: detach host listeners,
+-- destroy queued textures through the live renderer, detach the Context (which
+-- unhooks input), destroy CUI unpublished, then delete GL objects while the GL
+-- context is valid, remove the elements the App created, release handles, and
+-- admit the next `create` (Decision 23).
+local function retire_app(app: App)
+  if app.phase == PHASE_CLOSING or app.phase == PHASE_CLOSED then return end
+  app.phase = PHASE_CLOSING
+  app:wake()
+  app:detach_host()
+  apps[app.link.id] = nil
+  const raw = app.raw
+  app.raw = nil
+  if raw ~= nil then
+    cui.host_begin(app.ctx)
+    do cui.destroy_textures_published(app.ctx) catch end
+  end
+  cui.detach(app.ctx)
+  if raw ~= nil then ffi.cui_destroy(raw) end
+  cui.release_detached(app.ctx)
+  const gl? = app.gl
+  app.gl = nil
+  if gl ~= nil then gl:destroy() end
+  const soft? = app.soft
+  app.soft = nil
+  if soft ~= nil then soft:destroy() end
+  ffi.cui_web_platform_release(app.platform)
+  app.input:clear()
+  if app.created then
+    const canvas? = app.canvas
+    const textarea? = app.textarea
+    if canvas ~= nil then
+      canvas:invoke("remove")
+    catch
+    end
+    if textarea ~= nil then
+      textarea:invoke("remove")
+    catch
+    end
+  end
+  close_handle(app.canvas_style)
+  close_handle(app.textarea_style)
+  close_handle(app.canvas)
+  close_handle(app.textarea)
+  close_handle(app.container)
+  close_handle(app.clipboard)
+  app.canvas_style = nil
+  app.textarea_style = nil
+  app.canvas = nil
+  app.textarea = nil
+  app.container = nil
+  app.clipboard = nil
+  app.link.abandoned = true
+  app.phase = PHASE_CLOSED
+  app_active = false
+end
+
+-- An App dropped without `close`: collected deterministically at the next
+-- collection after its last reference goes, whether or not the host ever
+-- delivers another event. Detaches every listener, destroys the native
+-- context unpublished (texture callbacks are refused and touch nothing), and
+-- admits the next `create`. GL objects and created elements are released
+-- with their handles (each handle has its own finalizer); `close` is the
+-- supported path and also deletes GL objects and removes the elements.
+local function finalize_app(candidate: value)
+  const app: App = candidate
+  if app.phase == PHASE_CLOSING or app.phase == PHASE_CLOSED then return end
+  app.phase = PHASE_CLOSING
+  app.link.abandoned = true
+  -- No host call here (a finalizer can run inside any host call): the Hold
+  -- goes to the reaper. The helper Task, if any, wakes, finds no App and ends.
+  graveyard[#graveyard + 1] = app.hold
+  schedule_reaper()
+  const raw = app.raw
+  app.raw = nil
+  cui.detach(app.ctx)
+  if raw ~= nil then ffi.cui_destroy(raw) end
+  cui.release_detached(app.ctx)
+  const gl? = app.gl
+  app.gl = nil
+  if gl ~= nil then gl:forget() end
+  const soft? = app.soft
+  app.soft = nil
+  if soft ~= nil then soft:destroy() end
+  ffi.cui_web_platform_release(app.platform)
+  app.phase = PHASE_CLOSED
+  app_active = false
+end
+
+-- Guard of every public App method (no `cui_*` call ever sees a NULL context).
+local function App:live(operation: string): foreign *cui_ctx
+  const raw = self.raw
+  if raw == nil or self.phase == PHASE_CLOSING or self.phase == PHASE_CLOSED then
+    raise cui.Error { operation = "app.closed", message = operation .. " after the App was closed" }
+  end
+  return raw
+end
+
+local function App:enter_phase(phase: integer)
+  self.phase = phase
+  if phase == PHASE_OPEN then
+    cui.set_state(self.ctx, cui.STATE_OPEN)
+  else
+    cui.set_state(self.ctx, cui.STATE_IDLE)
+  end
+end
+
+local function px(v: integer): string
+  return v .. "px"
+end
+
+local function set_style(style: browser.BrowserHandle?, property: string, value: string)
+  if style ~= nil then style:invoke("setProperty", BV.is_string(property), BV.is_string(value)) end
+end
+
+local function style_of(element: browser.BrowserHandle): browser.BrowserHandle?
+  const s = element:get("style")
+  case s
+  when is_handle(h) then return h
+  else
+  end
+  return nil
+end
+
+local function handle_result(v: BV): browser.BrowserHandle?
+  case v
+  when is_handle(h) then return h
+  else
+  end
+  return nil
+end
+
+local function float_of(v: BV): float
+  case v
+  when is_float(f) then return f
+  when is_integer(i) then return i
+  else
+  end
+  return 0.0
+end
+
+local function try_binding(name: string): browser.BrowserHandle?
+  return browser.binding(name)
+catch
+  if error is browser.BrowserError then
+    const failure: browser.BrowserError = error
+    failure:close()
+  end
+  return nil
+end
+
+
+-- Sizing ------------------------------------------------------------------------
+
+-- A resize report (CSS pixels, device pixel ratio). The canvas carries
+-- `contain: size`, so its backing store never feeds back into its layout; a
+-- dimension the host left unsized collapses to 0 and is pinned to the App's
+-- fallback CSS size instead.
+local function App:on_resize(cw: float, ch: float, dpr: float)
+  if cw <= 0.0 and not self.pinned_w then
+    self.pinned_w = true
+    set_style(self.canvas_style, "width", px(self.fallback_w))
+  end
+  if ch <= 0.0 and not self.pinned_h then
+    self.pinned_h = true
+    set_style(self.canvas_style, "height", px(self.fallback_h))
+  end
+  if cw <= 0.0 or ch <= 0.0 then return end
+  self.css_w = cw
+  self.css_h = ch
+  self.dpr = dpr
+  self.size_dirty = true
+  self:wake()
+end
+
+-- Applies the last resize before a frame begins: validates the physical size
+-- before any allocation or C call, then sizes the backing store.
+local function App:apply_size()
+  if not self.size_dirty then return end
+  self.size_dirty = false
+  const W = cui.physical_px(self.css_w, self.dpr)
+  const H = cui.physical_px(self.css_h, self.dpr)
+  if W == 0 or H == 0 or 4 * W * H > 2147483647 then
+    self.size_error = "canvas size " .. self.css_w .. "x" .. self.css_h .. " at device pixel ratio " .. self.dpr
+      .. " is outside 1..16384 pixels per side"
+    return
+  end
+  self.size_error = nil
+  self.has_size = true
+  if W ~= self.width_px or H ~= self.height_px then
+    const canvas? = self.canvas
+    if canvas ~= nil then
+      canvas:set("width", BV.is_float(W))
+      canvas:set("height", BV.is_float(H))
+    end
+    self.width_px = W
+    self.height_px = H
+    const soft? = self.soft
+    if soft ~= nil then soft:invalidate() end
+  end
+end
+
+-- Platform queue: cursor, IME caret, clipboard-out (design §7.4) ---------------
+
+local function App:drain_platform()
+  const p = self.platform
+  if p.cursor_pending ~= 0 then
+    p.cursor_pending = 0
+    const c: integer = p.cursor
+    const name? = CURSOR_CSS[c + 1]
+    set_style(self.canvas_style, "cursor", name or "default")
+  end
+  if p.caret_pending ~= 0 then
+    p.caret_pending = 0
+    const x: float = p.caret.x
+    const y: float = p.caret.y
+    const h: float = p.caret.h
+    const ts? = self.textarea_style
+    if ts ~= nil then
+      set_style(ts, "left", x .. "px")
+      set_style(ts, "top", y .. "px")
+      if h > 0.0 then set_style(ts, "height", h .. "px") end
+    end
+  end
+  if p.clip_out_pending ~= 0 then
+    p.clip_out_pending = 0
+    const text = p.clip_out as string
+    const clipboard? = self.clipboard
+    if clipboard ~= nil then
+      close_request(self.hold.clip)
+      self.hold.clip = nil
+      self.hold.clip = clipboard:invoke_async("writeText",
+        function(...: BV): BV return BV.is_nil() end,
+        function(...: BV): BV
+          if #... >= 2 then browser.failure_text(...[1], ...[2]) end
+          return BV.is_nil()
+        end,
+        BV.is_string(text))
+    end
+  end
+end
+
+-- Presenting ------------------------------------------------------------------
+
+local function App:present()
+  const raw = self.raw
+  if raw == nil or not self.has_size or self.lost then return end
+  const dd = ffi.cui_get_draw_data(raw)
+  const gl? = self.gl
+  if gl ~= nil then
+    local frame = foreign cui_draw_data.new()
+    ffi.cui_web_draw_data_copy(frame, dd, self.overlay)
+    gl:render(frame, 0, 0, true)
+  else
+    const soft? = self.soft
+    if soft ~= nil then soft:present(dd) end
+  end
+  self.presented_once = true
+end
+
+-- Host callbacks (outside any Task) ------------------------------------------
+
+local function link_app(link: Link): App?
+  if link.abandoned then return nil end
+  const v = apps[link.id]
+  if v == nil then return nil end
+  return v as App
+end
+
+local function App:abort(message: string)
+  if self.abort_message == nil then self.abort_message = message end
+  self:wake()
+end
+
+local function on_canvas_event(link: Link): function(...: BV): BV
+  return function(...: BV): BV
+    const app? = link_app(link)
+    if app == nil then return BV.is_nil() end
+    if #... >= 1 then
+      case ...[1]
+      when is_string(kind) then
+        if kind == "webglcontextlost" then
+          app.lost = true
+          const gl? = app.gl
+          if gl ~= nil then gl:mark_lost() end
+        elseif kind == "webglcontextrestored" then
+          app.restored = true
+        else
+          const canvas? = app.canvas
+          if canvas ~= nil then app.input:canvas_event(canvas, app.textarea, ...) end
+        end
+      else
+      end
+    end
+    app:wake()
+    return BV.is_nil()
+  end
+end
+
+local function on_textarea_event(link: Link): function(...: BV): BV
+  return function(...: BV): BV
+    const app? = link_app(link)
+    if app == nil then return BV.is_nil() end
+    const textarea? = app.textarea
+    if textarea ~= nil then app.input:textarea_event(textarea, ...) end
+    app:wake()
+    return BV.is_nil()
+  end
+end
+
+-- (message, thrown, is_terminal): overflow releases held input; a terminal
+-- failure (aborted signal, closing state) ends the App at the next frame.
+local function on_listener_error(link: Link): function(...: BV): BV
+  return function(...: BV): BV
+    const app? = link_app(link)
+    if app == nil then return BV.is_nil() end
+    local message = "listener failed"
+    local terminal = false
+    if #... >= 2 then message = browser.failure_text(...[1], ...[2]) or message end
+    if #... >= 3 then
+      case ...[3]
+      when is_boolean(b) then terminal = b
+      else
+      end
+    end
+    if terminal then
+      app:abort(message)
+    else
+      app.input:host_overflow()
+      app:wake()
+    end
+    return BV.is_nil()
+  end
+end
+
+local function on_resize(link: Link): function(float, float, float, float, float): ()
+  return function(cw: float, ch: float, _bw: float, _bh: float, dpr: float)
+    const app? = link_app(link)
+    if app ~= nil then app:on_resize(cw, ch, dpr) end
+  end
+end
+
+local function on_request_error(link: Link): function(string, browser.BrowserHandle, boolean): ()
+  return function(message: string, thrown: browser.BrowserHandle, terminal: boolean)
+    thrown:close()
+    const app? = link_app(link)
+    if app ~= nil and terminal then app:abort(message) end
+  end
+end
+
+local function App:open_raf()
+  if self.hold.raf ~= nil then return end
+  self.raf_gen = self.raf_gen + 1
+  const gen = self.raf_gen
+  const link = self.link
+  self.hold.raf = browser.listen_raf(function(_ts: float, _skipped: integer)
+    const app? = link_app(link)
+    if app == nil or app.raf_gen ~= gen then return end
+    app.raf_ticks = app.raf_ticks + 1
+    app.tick = true
+    app:wake()
+  end, on_request_error(link))
+end
+
+-- One helper Task per armed CUI deadline; a newer arm or a frame cancels it.
+local function App:arm_deadline(at_ns: integer)
+  if self.helper ~= nil and self.helper_deadline == at_ns then return end
+  self:cancel_helper()
+  const gen = self.helper_gen
+  const link = self.link
+  local ms = (at_ns - timer.monotonic_ns() + 999999) // 1000000
+  if ms < 0 then ms = 0 end
+  self.helper_deadline = at_ns
+  self.helper = async.run<|integer, value|>(function(): integer
+    timer.sleep(ms)
+    const app? = link_app(link)
+    if app ~= nil and app.helper_gen == gen then
+      app.helper = nil
+      app:wake()
+    end
+    return 0
+  end)
+end
+
+-- Creation ----------------------------------------------------------------------
+
+local function App:listen(target: browser.BrowserHandle, specs: {browser.DomEventSpec},
+                          on_event: function(...: BV): BV)
+  const reqs = self.hold.requests
+  reqs[#reqs + 1] = browser.listen_dom_events(target, specs, on_event, on_listener_error(self.link),
+                                              browser.DomEventConfig { max_queue = 512, signal = nil })
+end
+
+local function element_from(v: BV, what: string): browser.BrowserHandle
+  case v
+  when is_handle(h) then return h
+  else
+  end
+  raise cui.Error { operation = "app.create", message = "could not create the " .. what }
+end
+
+-- Page profile: the App creates its canvas and textarea in `container`.
+local function App:create_elements(container: browser.BrowserHandle)
+  const doc? = handle_result(container:get("ownerDocument"))
+  if doc == nil then raise cui.Error { operation = "app.create", message = "the mount element has no document" } end
+  defer doc:close()
+  const canvas = element_from(doc:invoke("createElement", BV.is_string("canvas")), "canvas")
+  self.canvas = canvas
+  const textarea = element_from(doc:invoke("createElement", BV.is_string("textarea")), "textarea")
+  self.textarea = textarea
+  self.created = true
+  container:invoke("appendChild", BV.is_handle(canvas))
+  container:invoke("appendChild", BV.is_handle(textarea))
+end
+
+local function App:style_elements(canvas: browser.BrowserHandle, page: boolean)
+  const cs = style_of(canvas)
+  self.canvas_style = cs
+  set_style(cs, "display", "block")
+  set_style(cs, "touch-action", "none")
+  set_style(cs, "outline", "none")
+  set_style(cs, "contain", "size")
+  if page then
+    set_style(cs, "width", "100%")
+    set_style(cs, "height", "100%")
+  end
+  const textarea? = self.textarea
+  if textarea ~= nil then
+    const ts = style_of(textarea)
+    self.textarea_style = ts
+    set_style(ts, "position", "absolute")
+    set_style(ts, "left", "0px")
+    set_style(ts, "top", "0px")
+    set_style(ts, "width", "1px")
+    set_style(ts, "height", "1px")
+    set_style(ts, "opacity", "0")
+    set_style(ts, "pointer-events", "none")
+    set_style(ts, "resize", "none")
+    set_style(ts, "overflow", "hidden")
+    set_style(ts, "border", "0")
+    set_style(ts, "padding", "0")
+    set_style(ts, "margin", "0")
+    set_style(ts, "white-space", "pre")
+    textarea:set("spellcheck", BV.is_boolean(false))
+    textarea:set("autocomplete", BV.is_string("off"))
+    textarea:set("autocapitalize", BV.is_string("off"))
+  end
+end
+
+local function context_options(alpha: boolean, webgl: boolean): browser.BrowserOptions
+  const o = browser.BrowserOptions()
+  o:set_boolean("alpha", alpha)
+  if webgl then
+    o:set_boolean("antialias", false)
+    o:set_boolean("depth", false)
+    o:set_boolean("stencil", false)
+    o:set_boolean("premultipliedAlpha", true)
+    o:set_boolean("preserveDrawingBuffer", false)
+  end
+  return o
+end
+
+-- Picks the presenter: WebGL2 unless software is asked for or WebGL2 is
+-- unavailable (`RENDERER_OPENGL` then fails instead of falling back). As
+-- natively, the instance environment's CUI_RENDERER=software|opengl overrides
+-- an automatic choice.
+local function App:make_presenter(canvas: browser.BrowserHandle, renderer: RendererKind?)
+  local want = renderer or RENDERER_AUTO
+  if want == RENDERER_AUTO or want == RENDERER_GPU then
+    const env? = os.getenv("CUI_RENDERER")
+    if env == "software" then
+      want = RENDERER_SOFTWARE
+    elseif env == "opengl" then
+      want = RENDERER_OPENGL
+    end
+  end
+  if want ~= RENDERER_SOFTWARE then
+    const gl? = handle_result(canvas:invoke("getContext", BV.is_string("webgl2"),
+                                            BV.is_options(context_options(self.overlay, true))))
+    if gl ~= nil then
+      self.gl = cui.gl_presenter_new(self.ctx, gl)
+      return
+    end
+    if want == RENDERER_OPENGL then app_fail("app.create", "WebGL2 is not available on this canvas") end
+  end
+  const ctx2d? = handle_result(canvas:invoke("getContext", BV.is_string("2d"),
+                                             BV.is_options(context_options(self.overlay, false))))
+  if ctx2d == nil then
+    raise cui.Error { operation = "app.create", message = "neither WebGL2 nor Canvas 2D is available on this canvas" }
+  end
+  self.soft = cui.sw_presenter_new(ctx2d, self.overlay)
+end
+
+--- Open an App on the page. Only one App can be open at a time; close the previous one first.
+-- @param title Ignored in the browser (the page owns its title).
+-- @param width CSS fallback width for an unsized mount, 1..16384 (default 1080).
+-- @param height CSS fallback height for an unsized mount, 1..16384 (default 720).
+-- @param min_width Ignored in the browser; validated as natively (0..16384).
+-- @param min_height Ignored in the browser; validated as natively (0..16384).
+-- @param fixed_size Ignored in the browser.
+-- @param continuous Render every animation frame even when idle (games, video).
+-- @param no_vsync Ignored in the browser (frames follow the page's animation frames).
+-- @param hidden Ignored in the browser.
+-- @param renderer `app.RENDERER_*` (default automatic: WebGL2, else Canvas 2D software).
+-- @param theme `cui.THEME_LIGHT` or `cui.THEME_DARK`.
+-- @param accent `cui.ACCENT_*`.
+-- @param follow_system_theme Ignored in the browser.
+-- @param app_id Ignored in the browser.
+-- @param custom_title_bar Ignored in the browser.
+-- @param backdrop Ignored in the browser.
+-- @param backdrop_opacity Validated as natively (0..255), otherwise ignored.
+-- @param mount Name of a host binding holding the container element (trusted page profile);
+--   nil uses the composed mount profile (`cui-panel` canvas + textarea, else the `cui-page` root).
+-- @param overlay Transparent canvas with a transparent clear (a HUD over page content).
+-- @param async_poll_ms Validated as natively (> 0); the browser frame loop never polls.
+-- @param async_idle_ms Validated as natively (> 0); the browser frame loop never polls.
+-- @param backend Ignored in the browser.
+-- @return App; close it with `defer a:close()`.
+function create(title: string?, width: integer?, height: integer?, min_width: integer?, min_height: integer?,
+                fixed_size: boolean, continuous: boolean, no_vsync: boolean, hidden: boolean,
+                renderer: RendererKind?, theme: cui.ThemeMode?, accent: cui.Accent?, follow_system_theme: boolean,
+                app_id: string?, custom_title_bar: boolean, backdrop: WindowBackdrop?, backdrop_opacity: integer?,
+                mount: string?, overlay: boolean, async_poll_ms: integer?, async_idle_ms: integer?,
+                backend: string?): App
+  check_caps(async_poll_ms or DEFAULT_POLL_MS, async_idle_ms or DEFAULT_IDLE_MS)
+  if width ~= nil then cui.check_side("app.create", "width", width, 1) end
+  if height ~= nil then cui.check_side("app.create", "height", height, 1) end
+  if min_width ~= nil then cui.check_side("app.create", "min_width", min_width, 0) end
+  if min_height ~= nil then cui.check_side("app.create", "min_height", min_height, 0) end
+  if backdrop_opacity ~= nil and (backdrop_opacity < 0 or backdrop_opacity > 255) then
+    app_fail("app.create", "backdrop_opacity must be between 0 and 255")
+  end
+  drain_graveyard()
+  if app_active then app_fail("app.active", "another cui.app.App is open; close it first") end
+  -- Everything Titan-side is allocated before any host or native acquisition.
+  next_app_id = next_app_id + 1
+  const ctx = cui.new_context(false)
+  const platform: owned *cui_web_platform = foreign cui_web_platform.new()
+  const app = App {
+    raw = nil, ctx = ctx, phase = PHASE_CLOSED, owner = current_task(),
+    link = Link { id = next_app_id, abandoned = false },
+    token = async.ResumeToken { source = "cui.app frame" }, waiting = false, platform = platform,
+    input = cui.input_queue_new(), overlay = overlay, continuous = continuous,
+    fallback_w = width or DEFAULT_WIDTH, fallback_h = height or DEFAULT_HEIGHT,
+    canvas = nil, textarea = nil, canvas_style = nil, textarea_style = nil, container = nil, clipboard = nil,
+    created = false, pinned_w = false, pinned_h = false, gl = nil, soft = nil,
+    hold = Hold { requests = {}, raf = nil, clip = nil }, raf_gen = 0, tick = false, helper = nil, helper_gen = 0, helper_deadline = -1, deadline_ns = -1,
+    css_w = 0.0, css_h = 0.0, dpr = 1.0, has_size = false, size_dirty = false, size_error = nil, width_px = 0,
+    height_px = 0, dirty = false, quit_requested = false, abort_message = nil, lost = false, restored = false,
+    presented_once = false, last_ns = 0, frames = 0, raf_ticks = 0,
+  }
+  cui.set_owner(ctx, app)
+  gc.finalizable<|value|>(app, finalize_app)
+  -- From here on every acquisition is owned by `app`: a failure retires it.
+  app_active = true
+  app.phase = PHASE_IDLE
+  local ok = false
+  defer if not ok then retire_app(app) end
+  local page = false
+  if mount ~= nil then
+    const c? = try_binding(mount)
+    if c == nil then app_fail("app.create", "no host binding '" .. mount .. "' (the mount container)") end
+    app.container = c
+    page = true
+  else
+    const canvas? = try_binding(PANEL_CANVAS)
+    if canvas ~= nil then
+      app.canvas = canvas
+      app.textarea = try_binding(PANEL_TEXTAREA)
+    else
+      const root? = try_binding(PAGE_ROOT)
+      if root == nil then
+        app_fail("app.create", "no mount: compose cui.bindings.mjs with cui-panel.bindings.mjs (a host canvas and "
+          .. "textarea) or cui-page.bindings.mjs (a container root)")
+      end
+      app.container = root
+      page = true
+    end
+  end
+  const container? = app.container
+  if container ~= nil then app:create_elements(container) end
+  const canvas? = app.canvas
+  if canvas == nil then raise cui.Error { operation = "app.create", message = "no canvas to draw on" } end
+  app:style_elements(canvas, page)
+  app.clipboard = try_binding(CLIPBOARD_ROOT)
+  app:make_presenter(canvas, renderer)
+  -- CUI_THEME=dark|light and CUI_ACCENT=<name> override the app's choice, as natively.
+  local mode: cui.ThemeMode? = theme
+  const env_theme? = os.getenv("CUI_THEME")
+  if env_theme == "dark" then mode = cui.THEME_DARK elseif env_theme == "light" then mode = cui.THEME_LIGHT end
+  local tint: cui.Accent? = accent
+  const env_accent? = os.getenv("CUI_ACCENT")
+  if env_accent ~= nil then
+    for i = 1, #ACCENT_NAMES do
+      if ACCENT_NAMES[i] == env_accent then tint = i - 1 end
+    end
+  end
+  local raw: foreign *cui_ctx = nil
+  const gl? = app.gl
+  const soft? = app.soft
+  if gl ~= nil then
+    cui.publish(ctx, function() raw = gl:create_context(mode, tint) end)
+    cui.rethrow(ctx)
+  elseif soft ~= nil then
+    raw = soft:create_context(mode, tint)
+  end
+  if raw == nil then app_fail("app.create", "cui_create failed") end
+  app.raw = raw
+  ffi.cui_web_platform_install(raw, app.platform)
+  cui.attach(ctx, raw)
+  apps[app.link.id] = app
+  app:listen(canvas, cui.canvas_event_specs(app.gl ~= nil), on_canvas_event(app.link))
+  const textarea? = app.textarea
+  if textarea ~= nil then app:listen(textarea, cui.textarea_event_specs(), on_textarea_event(app.link)) end
+  app.hold.requests[#app.hold.requests + 1] = browser.listen_resize(canvas, on_resize(app.link), on_request_error(app.link),
+                                                          "device-pixel-content-box")
+  -- The keyboard target starts unfocused until the user clicks the canvas.
+  app.input:focus_event(false)
+  app.last_ns = timer.monotonic_ns()
+  ok = true
+  return app
+end
+
+-- Frame loop (design §7.7, addendum §5) -----------------------------------------
+
+-- Ends the open frame, presents it, and applies the platform queue. Leaves the
+-- App IDLE whether or not the present succeeds, then raises any failure.
+local function App:finish_frame()
+  cui.end_frame_published(self.ctx)
+  self:enter_phase(PHASE_IDLE)
+  local present_error: string? = nil
+  do
+    self:present()
+    self:drain_platform()
+  catch
+    present_error = cui.error_text(error)
+  end
+  -- CUI wants the next frame `wakeup` seconds after this one ended: anchor that once.
+  const wake: float = ffi.cui_next_wakeup(self.raw)
+  if wake < 0.0 then
+    self.deadline_ns = -1
+  else
+    self.deadline_ns = timer.monotonic_ns() + (math.tointeger(math.floor(wake * 1e9)) or 0)
+  end
+  self.tick = false
+  cui.rethrow(self.ctx)
+  if present_error ~= nil then app_fail("app.present", present_error) end
+end
+
+-- Terminal outcomes, checked before and after every wait: false for quit and
+-- close; a raise (once) for an aborted host, after which the App is closed.
+local function App:terminal(): boolean
+  if self.phase == PHASE_CLOSING or self.phase == PHASE_CLOSED then return true end
+  if self.quit_requested then return true end
+  const message? = self.abort_message
+  if message ~= nil then
+    retire_app(self)
+    app_fail("app.abort", message)
+  end
+  return false
+end
+
+-- Whether a frame is due now; arms what the wait needs otherwise. Consumes the
+-- dirty latch unconditionally.
+local function App:due(): boolean
+  const dirty = self.dirty
+  self.dirty = false
+  if self.restored then return true end
+  if not self.has_size then return self.size_dirty end
+  if self.size_dirty or dirty or self.input:pending() > 0 then return true end
+  if not self.presented_once then return true end
+  if self.continuous or ffi.cui_needs_redraw(self.raw) then
+    -- Paced: wait for an animation frame after the last present.
+    self:open_raf()
+    if self.tick then return true end
+    return false
+  end
+  -- Idle: no animation frames.
+  self:close_raf()
+  const deadline = self.deadline_ns
+  if deadline < 0 then
+    self:cancel_helper()
+    return false
+  end
+  if timer.monotonic_ns() >= deadline then return true end
+  self:arm_deadline(deadline)
+  return false
+end
+
+local function App:sleep()
+  self.waiting = true
+  const app = self
+  async.suspend(self.token, function() app.waiting = false end)
+  self.waiting = false
+end
+
+-- After `webglcontextrestored`: new GL objects, and CUI remakes its textures.
+local function App:restore_context()
+  self.restored = false
+  const gl? = self.gl
+  if gl == nil then return end
+  const raw = self.raw
+  gl:restore()
+  self.lost = false
+  cui.publish(self.ctx, function() gl:set_renderer(raw) end)
+  self.width_px = 0
+  self.size_dirty = true
+end
+
+--- Present the previous frame, wait for input or work, and begin the next frame.
+-- @return False once `quit` or `close` was called.
+function App:frame(): boolean
+  self:live("App:frame")
+  cui.check_host(self.ctx, "App:frame")
+  cui.check_no_scope(self.ctx, "App:frame")
+  const task? = current_task()
+  if task == nil or task ~= self.owner then
+    raise cui.Error { operation = "app.owner", message = "App:frame called from a Task that does not own the App" }
+  end
+  cui.host_begin(self.ctx)
+  if self.phase == PHASE_OPEN then self:finish_frame() end
+  while true do
+    if self:terminal() then return false end
+    const err? = self.size_error
+    if err ~= nil then
+      self.size_error = nil
+      app_fail("app.present", err)
+    end
+    if self.restored then self:restore_context() end
+    if self:due() then
+      self:apply_size()
+      if self.has_size then break end
+    else
+      self:sleep()
+    end
+  end
+  self:cancel_helper()
+  const raw = self.raw
+  if self.input:feed(self.ctx, self.platform) then self.dirty = true end
+  ffi.cui_set_viewport(raw, self.css_w, self.css_h, self.dpr)
+  const now = timer.monotonic_ns()
+  local dt = (now - self.last_ns) / 1e9
+  if not (dt > 0.0) then dt = 1.0 / 60.0 end
+  if dt > MAX_DT then dt = MAX_DT end
+  self.last_ns = now
+  cui.begin_frame_published(self.ctx, dt)
+  self.phase = PHASE_OPEN
+  self.frames = self.frames + 1
+  cui.rethrow(self.ctx)
+  return true
+end
+
+--- Call `body(ui)` for every frame until the App closes (does not close the App).
+-- @param body Builds one frame.
+function App:run(body: function(cui.Context))
+  while self:frame() do body(self.ctx) end
+end
+
+--- The App's UI context (valid until `close`).
+function App:ui(): cui.Context
+  self:live("App:ui")
+  return self.ctx
+end
+
+--- Ask for another frame soon (callable from any Task).
+function App:request_redraw()
+  ffi.cui_request_redraw(self:live("App:request_redraw"))
+  self.dirty = true
+  self:wake()
+end
+
+--- End the loop: the next `frame()` returns false.
+function App:quit()
+  self:live("App:quit")
+  self.quit_requested = true
+  self:wake()
+end
+
+--- Close the App (idempotent): listeners, the CUI context, GL objects, and the
+-- elements the App created are released.
+function App:close()
+  if self.phase == PHASE_CLOSING or self.phase == PHASE_CLOSED then return end
+  cui.check_host(self.ctx, "App:close")
+  cui.check_no_scope(self.ctx, "App:close")
+  retire_app(self)
+end
+
+--- Whether `close` ran.
+function App:is_closed(): boolean
+  return self.phase == PHASE_CLOSING or self.phase == PHASE_CLOSED
+end
+
+--- Capture the current frame as straight RGBA. Call it last in a frame body: it ends the frame.
+-- Under WebGL2 the page must compose `cui-capture.bindings.mjs` (readback grant).
+-- @return Screenshot, or nil when the canvas has no valid size.
+function App:screenshot(): Screenshot?
+  self:live("App:screenshot")
+  if self.phase ~= PHASE_OPEN then
+    raise cui.Error { operation = "frame.closed", message = "App:screenshot needs an open frame" }
+  end
+  cui.check_host(self.ctx, "App:screenshot")
+  cui.check_no_scope(self.ctx, "App:screenshot")
+  cui.host_begin(self.ctx)
+  self:finish_frame()
+  if not self.has_size or self.lost then return nil end
+  const dd = ffi.cui_get_draw_data(self.raw)
+  const w: integer = dd.width_px
+  const h: integer = dd.height_px
+  if w ~= self.width_px or h ~= self.height_px or w < 1 or h < 1 then return nil end
+  const gl? = self.gl
+  if gl ~= nil then
+    -- Same task as the draw: the drawing buffer is not presented (or cleared) yet.
+    local frame = foreign cui_draw_data.new()
+    ffi.cui_web_draw_data_copy(frame, dd, self.overlay)
+    gl:render(frame, 0, 0, true)
+    const buf: owned unsigned char[] = foreign unsigned char.new_array(w * h * 4)
+    do
+      gl:read_pixels(w, h, buf)
+    catch
+      -- A refused grant (the page did not compose cui-capture.bindings.mjs) is
+      -- `app.screenshot`; anything else is a readback failure.
+      const text = cui.error_text(error)
+      if strings.find(text, "denies") ~= nil or strings.find(text, "reflection") ~= nil then
+        raise cui.Error { operation = "app.screenshot",
+                          message = "WebGL readback is not granted: compose cui-capture.bindings.mjs (" .. text .. ")" }
+      end
+      raise cui.Error { operation = "app.present", message = "WebGL readback failed: " .. text }
+    end
+    const pixels: foreign *unsigned char = buf
+    cui.unpremultiply_rgba(pixels, w * h)
+    return Screenshot(w, h, buf as string)
+  end
+  const soft? = self.soft
+  if soft == nil then return nil end
+  const rgba? = soft:capture()
+  if rgba == nil then return nil end
+  return Screenshot(w, h, rgba)
+end
+
+--- Canvas size in CSS pixels (logical points).
+function App:size(): cui.Vec2
+  self:live("App:size")
+  return cui.Vec2 { x = self.css_w, y = self.css_h }
+end
+
+--- Resize the canvas (CSS pixels, 1..16384 each) when it uses the fallback size;
+-- a canvas the page sizes keeps the page's layout.
+function App:set_size(width: integer, height: integer)
+  self:live("App:set_size")
+  cui.check_side("app.set_size", "width", width, 1)
+  cui.check_side("app.set_size", "height", height, 1)
+  self.fallback_w = width
+  self.fallback_h = height
+  if self.pinned_w then set_style(self.canvas_style, "width", px(width)) end
+  if self.pinned_h then set_style(self.canvas_style, "height", px(height)) end
+end
+
+--- No-op in the browser: the page owns its title.
+function App:set_title(title: string)
+  self:live("App:set_title")
+  local _ = title
+end
+
+--- How the frame loop sleeps: always "browser" here (the Task scheduler, woken
+-- by DOM events, animation frames and timers).
+function App:wake_mode(): string
+  self:live("App:wake_mode")
+  return "browser"
+end
+
+--- True when the Canvas 2D software presenter draws.
+function App:is_software(): boolean
+  self:live("App:is_software")
+  return self.soft ~= nil
+end
+
+--- Active presenter: "webgl2" or "canvas2d".
+function App:backend(): string
+  self:live("App:backend")
+  if self.gl ~= nil then return "webgl2" end
+  return "canvas2d"
+end
+
+--- No-op in the browser.
+function App:maximize()
+  self:live("App:maximize")
+end
+
+--- No-op in the browser.
+function App:minimize()
+  self:live("App:minimize")
+end
+
+--- No-op in the browser.
+function App:restore()
+  self:live("App:restore")
+end
+
+--- Always `app.WINDOW_NORMAL` in the browser.
+function App:window_state(): WindowState
+  self:live("App:window_state")
+  return WINDOW_NORMAL
+end
+
+--- No-op in the browser (no authority over the page's color scheme is granted).
+function App:follow_system_theme(follow: boolean)
+  self:live("App:follow_system_theme")
+  local _ = follow
+end
+
+--- Always false in the browser (window materials do not exist).
+function App:set_backdrop(backdrop: WindowBackdrop): boolean
+  self:live("App:set_backdrop")
+  local _ = backdrop
+  return false
+end
+
+--- Always nil in the browser (no file dialog authority is granted).
+function App:file_dialog(kind: FileDialogKind?, title: string?, filter_name: string?, filter: string?,
+                         default_name: string?): string?
+  self:live("App:file_dialog")
+  return nil
+end
+
+--- Always false in the browser (opening windows from deferred events is not allowed).
+function open_url(url: string): boolean
+  local _ = url
+  return false
+end
+
+do
+  gc.weak(apps)
+end

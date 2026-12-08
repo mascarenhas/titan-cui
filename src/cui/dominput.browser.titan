@@ -1,0 +1,519 @@
+-- DOM → CUI input (browser only, private to module `cui`; design §7.9).
+--
+-- DOM listeners run outside any Task and never call into CUI: they decode the
+-- event tuple and append ordered entries to an `InputQueue`. The owner feeds
+-- the queue to CUI inside `App:frame`, before `begin_frame_published`, so input
+-- hooks run in a publication on the owner Task, in event order.
+--
+-- Text has one authoritative path: the hidden textarea's value. Each `input`
+-- event carries a snapshot of it; what an event inserted is that snapshot past
+-- the part already accounted for (insertions always append: the textarea never
+-- receives clicks, and the navigation keys are prevented). The textarea is
+-- cleared only when every queued change is accounted for. This needs neither
+-- `beforeinput.data` (absent for pastes and replacements) nor timing between
+-- composition and input events, and it can neither drop nor repeat text.
+-- Pastes go through CUI's own paste (synthetic primary+V reading the platform
+-- clipboard), one per frame, in order.
+local browser = import "browser"
+local iteration = import "iteration"
+
+local type DomValue = browser.BrowserValue
+
+-- Queue entry kinds: the `cui.INPUT_*` kinds `input_published` takes, and
+-- PASTE (ours, outside CUI's enum).
+local const Q_PASTE: integer = 200
+
+-- Entries the queue holds between frames. Two slots stay free for the
+-- overflow release (focus out, then back in).
+local const INPUT_CAPACITY: integer = 1024
+local const INPUT_RESERVE: integer = 2
+
+-- Wheel deltas per CUI line: Chromium reports 100 pixels or 3 lines per notch.
+local const WHEEL_PIXELS_PER_LINE: float = 100.0
+local const WHEEL_LINES_PER_LINE: float = 3.0
+local const WHEEL_PAGE_LINES: float = 10.0
+
+-- KeyboardEvent.code → cui_key, built on first use (the key constants are
+-- declared by a later contributor). Keys absent here are not forwarded (their
+-- text, if any, arrives through the textarea).
+local key_codes: {string: integer}? = nil
+
+local function key_code_of(code: string): integer?
+  local map? = key_codes
+  if map == nil then
+    const m: {string: integer} = {
+      ["Tab"] = KEY_TAB, ["Enter"] = KEY_ENTER, ["NumpadEnter"] = KEY_ENTER, ["Escape"] = KEY_ESCAPE,
+      ["Backspace"] = KEY_BACKSPACE, ["Delete"] = KEY_DELETE, ["Space"] = KEY_SPACE,
+      ["ArrowLeft"] = KEY_LEFT, ["ArrowRight"] = KEY_RIGHT, ["ArrowUp"] = KEY_UP, ["ArrowDown"] = KEY_DOWN,
+      ["Home"] = KEY_HOME, ["End"] = KEY_END, ["PageUp"] = KEY_PAGE_UP, ["PageDown"] = KEY_PAGE_DOWN,
+      ["KeyA"] = KEY_A, ["KeyB"] = KEY_B, ["KeyC"] = KEY_C, ["KeyD"] = KEY_D, ["KeyE"] = KEY_E, ["KeyF"] = KEY_F,
+      ["KeyG"] = KEY_G, ["KeyH"] = KEY_H, ["KeyI"] = KEY_I, ["KeyJ"] = KEY_J, ["KeyK"] = KEY_K, ["KeyL"] = KEY_L,
+      ["KeyM"] = KEY_M, ["KeyN"] = KEY_N, ["KeyO"] = KEY_O, ["KeyP"] = KEY_P, ["KeyQ"] = KEY_Q, ["KeyR"] = KEY_R,
+      ["KeyS"] = KEY_S, ["KeyT"] = KEY_T, ["KeyU"] = KEY_U, ["KeyV"] = KEY_V, ["KeyW"] = KEY_W, ["KeyX"] = KEY_X,
+      ["KeyY"] = KEY_Y, ["KeyZ"] = KEY_Z,
+      ["Digit0"] = KEY_0, ["Digit1"] = KEY_1, ["Digit2"] = KEY_2, ["Digit3"] = KEY_3, ["Digit4"] = KEY_4,
+      ["Digit5"] = KEY_5, ["Digit6"] = KEY_6, ["Digit7"] = KEY_7, ["Digit8"] = KEY_8, ["Digit9"] = KEY_9,
+      ["Minus"] = KEY_MINUS, ["Equal"] = KEY_EQUAL, ["Comma"] = KEY_COMMA, ["Period"] = KEY_PERIOD,
+      ["Slash"] = KEY_SLASH, ["BracketLeft"] = KEY_LEFT_BRACKET, ["BracketRight"] = KEY_RIGHT_BRACKET,
+      ["Semicolon"] = KEY_SEMICOLON, ["Quote"] = KEY_APOSTROPHE, ["Backslash"] = KEY_BACKSLASH,
+      ["Backquote"] = KEY_GRAVE,
+      ["F1"] = KEY_F1, ["F2"] = KEY_F2, ["F3"] = KEY_F3, ["F4"] = KEY_F4, ["F5"] = KEY_F5, ["F6"] = KEY_F6,
+      ["F7"] = KEY_F7, ["F8"] = KEY_F8, ["F9"] = KEY_F9, ["F10"] = KEY_F10, ["F11"] = KEY_F11, ["F12"] = KEY_F12,
+    }
+    key_codes = m
+    map = m
+  end
+  return map[code]
+end
+
+--- KeyboardEvent.code values whose default action the textarea must not take
+-- (focus moves, caret moves, deletions): applied declaratively by the host.
+local const PREVENTED_KEY_CODES: string =
+  "Tab,Enter,NumpadEnter,Escape,Backspace,Delete,ArrowLeft,ArrowRight,ArrowUp,ArrowDown,Home,End,PageUp,PageDown"
+
+--- Ordered DOM input waiting for the next frame, and the DOM-side state that
+-- decoding needs (held buttons, focus, modifiers, the textarea's accounted text).
+local record InputQueue
+  local const kinds: {integer}
+  local const xs: {float}
+  local const ys: {float}
+  local const codes: {integer}
+  local const mods: {integer}
+  local const downs: {boolean}
+  local const texts: {string}
+  local head: integer
+  local count: integer
+  local const held: {boolean}
+  local focused: boolean
+  local modifiers: integer
+  local base: string
+  local composing: boolean
+  local paste: string
+  local restore_mods: boolean
+  local overflows: integer
+end
+
+local function input_queue_new(): InputQueue
+  const q = InputQueue {
+    kinds = {}, xs = {}, ys = {}, codes = {}, mods = {}, downs = {}, texts = {}, head = 1, count = 0,
+    held = { false, false, false }, focused = false, modifiers = 0, base = "", composing = false, paste = "",
+    restore_mods = false, overflows = 0,
+  }
+  for i = 1, INPUT_CAPACITY do
+    q.kinds[i] = 0
+    q.xs[i] = 0.0
+    q.ys[i] = 0.0
+    q.codes[i] = 0
+    q.mods[i] = 0
+    q.downs[i] = false
+  end
+  return q
+end
+
+--- Entries waiting.
+local function InputQueue:pending(): integer
+  return self.count
+end
+
+--- The last paste CUI's paste reads (`get_clipboard`): the presenter roots it here.
+local function InputQueue:current_paste(): string
+  return self.paste
+end
+
+local function InputQueue:put(kind: integer, x: float, y: float, code: integer, mods: integer, down: boolean,
+                              text: string?)
+  const slot = (self.head + self.count - 1) % INPUT_CAPACITY + 1
+  self.kinds[slot] = kind
+  self.xs[slot] = x
+  self.ys[slot] = y
+  self.codes[slot] = code
+  self.mods[slot] = mods
+  self.downs[slot] = down
+  if text ~= nil then self.texts[slot] = text else self.texts[slot] = nil end
+  self.count = self.count + 1
+end
+
+-- Overflow: drop what is queued, release every held key and button (focus
+-- out), and come back focused if the textarea still has focus.
+local function InputQueue:overflow()
+  self.overflows = self.overflows + 1
+  self.count = 0
+  for i = 1, INPUT_CAPACITY do self.texts[i] = nil end
+  for b = 1, #self.held do self.held[b] = false end
+  self:put(INPUT_FOCUS, 0.0, 0.0, 0, 0, false, nil)
+  if self.focused then self:put(INPUT_FOCUS, 0.0, 0.0, 0, 0, true, nil) end
+end
+
+local function InputQueue:push(kind: integer, x: float, y: float, code: integer, mods: integer, down: boolean,
+                               text: string?)
+  if self.count >= INPUT_CAPACITY - INPUT_RESERVE then
+    self:overflow()
+    return
+  end
+  self:put(kind, x, y, code, mods, down, text)
+end
+
+--- The host dropped events (`TITAN_BROWSER_OVERFLOW`): release and reconcile focus.
+local function InputQueue:host_overflow()
+  self:overflow()
+end
+
+--- Times input was lost to overflow (tests).
+local function InputQueue:overflow_count(): integer
+  return self.overflows
+end
+
+-- Tuple decoding ---------------------------------------------------------------
+
+local function dom_str(v: DomValue): string
+  case v
+  when is_string(s) then return s
+  else
+  end
+  return ""
+end
+
+local function dom_num(v: DomValue): float
+  case v
+  when is_float(f) then return f
+  when is_integer(i) then return i
+  else
+  end
+  return 0.0
+end
+
+local function dom_bool(v: DomValue): boolean
+  case v
+  when is_boolean(b) then return b
+  else
+  end
+  return false
+end
+
+local function dom_opt_str(v: DomValue): string?
+  case v
+  when is_string(s) then return s
+  else
+  end
+  return nil
+end
+
+-- CUI modifiers from (shift, ctrl, alt, meta). CUI's primary shortcut modifier
+-- is Ctrl in a WebAssembly build, so Meta also counts as Ctrl: Command+C/V/Z
+-- work on Apple keyboards and Ctrl+C/V/Z everywhere else.
+local function dom_mods(shift: boolean, ctrl: boolean, alt: boolean, meta: boolean): integer
+  local m = 0
+  if shift then m = m | MOD_SHIFT end
+  if ctrl then m = m | MOD_CTRL end
+  if alt then m = m | MOD_ALT end
+  if meta then m = m | MOD_SUPER | MOD_CTRL end
+  return m
+end
+
+-- DOM button (0 left, 1 middle, 2 right) → CUI button, or -1.
+local function dom_button(b: integer): integer
+  if b == 0 then return MOUSE_LEFT end
+  if b == 1 then return MOUSE_MIDDLE end
+  if b == 2 then return MOUSE_RIGHT end
+  return -1
+end
+
+-- Number of UTF-8 characters in `s` (lead bytes).
+local function utf8_chars(s: string): integer
+  local n = 0
+  for i = 1, #s do
+    const b: integer = strings.byte(s, i)
+    if b < 0x80 or b >= 0xC0 then n = n + 1 end
+  end
+  return n
+end
+
+--- Where the canvas sits in the viewport (pointer events report client coordinates).
+local function canvas_origin(canvas: browser.BrowserHandle): (float, float)
+  local x = 0.0
+  local y = 0.0
+  const r = canvas:invoke("getBoundingClientRect")
+  case r
+  when is_handle(rect) then
+    defer rect:close()
+    x = dom_num(rect:get("left"))
+    y = dom_num(rect:get("top"))
+  else
+  end
+  return x, y
+end
+
+-- Pointer family: (type, ts, prevented, clientX, clientY, button, buttons, pointerId, pointerType,
+-- shift, ctrl, alt, meta, matchedAttr).
+local function InputQueue:pointer_event(kind: string, canvas: browser.BrowserHandle,
+                                        focus_target: browser.BrowserHandle?, ...: DomValue)
+  if #... < 13 then return end
+  const ox, oy = canvas_origin(canvas)
+  const x = dom_num(...[4]) - ox
+  const y = dom_num(...[5]) - oy
+  const button = dom_button(math.tointeger(dom_num(...[6])) or -1)
+  const pointer = math.tointeger(dom_num(...[8])) or 0
+  if kind == "pointermove" then
+    self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil)
+  elseif kind == "pointerdown" then
+    if focus_target ~= nil then
+      focus_target:invoke("focus", DomValue.is_options(browser.BrowserOptions():set_boolean("preventScroll", true)))
+    catch
+    end
+    -- Capture keeps moves and the release coming when the pointer leaves the
+    -- canvas; it fails harmlessly when the pointer is already up.
+    do canvas:invoke("setPointerCapture", DomValue.is_float(pointer)) catch end
+    self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil)
+    if button >= 0 and not self.held[button + 1] then
+      self.held[button + 1] = true
+      self:push(INPUT_MOUSE_BUTTON, x, y, button, 0, true, nil)
+    end
+  elseif kind == "pointerup" then
+    self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil)
+    if button >= 0 and self.held[button + 1] then
+      self.held[button + 1] = false
+      self:push(INPUT_MOUSE_BUTTON, x, y, button, 0, false, nil)
+    end
+  elseif kind == "pointercancel" or kind == "lostpointercapture" then
+    -- Exactly one release per press, whatever ended the gesture.
+    for b = 1, #self.held do
+      if self.held[b] then
+        self.held[b] = false
+        self:push(INPUT_MOUSE_BUTTON, x, y, b - 1, 0, false, nil)
+      end
+    end
+  elseif kind == "pointerleave" then
+    local any = false
+    for b = 1, #self.held do
+      if self.held[b] then any = true end
+    end
+    if not any then self:push(INPUT_MOUSE_LEAVE, 0.0, 0.0, 0, 0, false, nil) end
+  end
+end
+
+-- Wheel family: (type, ts, prevented, dX, dY, dZ, deltaMode, clientX, clientY, shift, ctrl, alt, meta, count).
+local function InputQueue:wheel_event(...: DomValue)
+  if #... < 7 then return end
+  local scale = WHEEL_PIXELS_PER_LINE
+  const mode = math.tointeger(dom_num(...[7])) or 0
+  if mode == 1 then scale = WHEEL_LINES_PER_LINE elseif mode == 2 then scale = 1.0 / WHEEL_PAGE_LINES end
+  -- DOM deltas grow downward/rightward; CUI scrolls up/left for positive values.
+  const dx = -dom_num(...[4]) / scale
+  const dy = -dom_num(...[5]) / scale
+  if dx ~= 0.0 or dy ~= 0.0 then self:push(INPUT_SCROLL, dx, dy, 0, 0, false, nil) end
+end
+
+-- Keyboard family: (type, ts, prevented, code, key, repeat, shift, ctrl, alt, meta, isComposing).
+local function InputQueue:key_event(down: boolean, ...: DomValue)
+  if #... < 11 then return end
+  const code = dom_str(...[4])
+  const key = dom_str(...[5])
+  const mods = dom_mods(dom_bool(...[7]), dom_bool(...[8]), dom_bool(...[9]), dom_bool(...[10]))
+  self.modifiers = mods
+  if dom_bool(...[11]) or key == "Unidentified" or key == "Process" or key == "Dead" then return end
+  -- Paste arrives through the textarea; forwarding primary+V too would paste twice.
+  if code == "KeyV" and mods & MOD_CTRL ~= 0 then return end
+  const k? = key_code_of(code)
+  if k ~= nil then
+    self:push(INPUT_KEY, 0.0, 0.0, k, mods, down, nil)
+  else
+    -- Modifier-only (and unmapped) keys still update CUI's modifier state.
+    self:push(INPUT_KEY, 0.0, 0.0, KEY_NONE, mods, down, nil)
+  end
+end
+
+local function InputQueue:press(key: integer)
+  self:push(INPUT_KEY, 0.0, 0.0, key, self.modifiers, true, nil)
+  self:push(INPUT_KEY, 0.0, 0.0, key, self.modifiers, false, nil)
+end
+
+-- Commits what the textarea gained since `base` (its snapshot is `value`).
+local function InputQueue:commit_value(value: string, input_type: string)
+  const base = self.base
+  if #value >= #base and strings.sub(value, 1, #base) == base then
+    const inserted = strings.sub(value, #base + 1)
+    self.base = value
+    if inserted == "" then return end
+    if input_type == "insertFromPaste" or input_type == "insertFromDrop" or input_type == "insertFromYank" then
+      self:push(Q_PASTE, 0.0, 0.0, 0, 0, false, inserted)
+    elseif input_type == "insertLineBreak" or input_type == "insertParagraph" then
+      self:press(KEY_ENTER)
+    else
+      self:push(INPUT_TEXT, 0.0, 0.0, 0, 0, false, inserted)
+    end
+  else
+    -- The textarea lost text (a virtual keyboard's deletion): replay it as Backspace.
+    local keep = 0
+    local n = #value
+    if #base < n then n = #base end
+    while keep < n and strings.byte(value, keep + 1) == strings.byte(base, keep + 1) do keep = keep + 1 end
+    const removed = utf8_chars(strings.sub(base, keep + 1))
+    local left = removed
+    while left > 0 do
+      self:press(KEY_BACKSPACE)
+      left = left - 1
+    end
+    self.base = strings.sub(value, 1, keep)
+    if #value > keep then
+      self:commit_value(value, input_type)
+    end
+  end
+end
+
+-- Clears the textarea once every queued change is accounted for.
+local function InputQueue:settle_textarea(textarea: browser.BrowserHandle)
+  if self.composing then return end
+  if dom_str(textarea:get("value")) == self.base and self.base ~= "" then
+    textarea:set("value", DomValue.is_string(""))
+    self.base = ""
+  end
+end
+
+-- Input family: (type, ts, prevented, value, checked, inputType, matchedAttr, data, isComposing).
+local function InputQueue:input_event(textarea: browser.BrowserHandle, ...: DomValue)
+  if #... < 9 then return end
+  if self.composing or dom_bool(...[9]) then return end
+  self:commit_value(dom_str(...[4]), dom_str(...[6]))
+  self:settle_textarea(textarea)
+end
+
+-- Composition family: (type, ts, prevented, matchedAttr, data).
+local function InputQueue:composition_event(kind: string, textarea: browser.BrowserHandle, ...: DomValue)
+  if kind == "compositionstart" then
+    self.composing = true
+    return
+  end
+  if kind ~= "compositionend" then return end
+  self.composing = false
+  local data: string? = nil
+  if #... >= 5 then data = dom_opt_str(...[5]) end
+  if data ~= nil and data ~= "" then
+    -- The textarea now holds base .. data; commit exactly the composed text.
+    self:push(INPUT_TEXT, 0.0, 0.0, 0, 0, false, data)
+    self.base = self.base .. data
+  else
+    -- No data on the event: the textarea itself says what was composed.
+    self:commit_value(dom_str(textarea:get("value")), "insertCompositionText")
+  end
+  self:settle_textarea(textarea)
+end
+
+--- Focus of the keyboard target.
+local function InputQueue:focus_event(focused: boolean)
+  self.focused = focused
+  if not focused then
+    for b = 1, #self.held do self.held[b] = false end
+  end
+  self:push(INPUT_FOCUS, 0.0, 0.0, 0, 0, focused, nil)
+end
+
+--- Decodes one textarea event tuple.
+local function InputQueue:textarea_event(textarea: browser.BrowserHandle, ...: DomValue)
+  if #... < 1 then return end
+  const kind = dom_str(...[1])
+  if kind == "keydown" then
+    self:key_event(true, ...)
+  elseif kind == "keyup" then
+    self:key_event(false, ...)
+  elseif kind == "input" then
+    self:input_event(textarea, ...)
+  elseif kind == "compositionstart" or kind == "compositionend" then
+    self:composition_event(kind, textarea, ...)
+  elseif kind == "focus" then
+    self:focus_event(true)
+  elseif kind == "blur" then
+    self:focus_event(false)
+  end
+end
+
+--- Decodes one canvas event tuple (pointer and wheel families).
+local function InputQueue:canvas_event(canvas: browser.BrowserHandle, focus_target: browser.BrowserHandle?,
+                                       ...: DomValue)
+  if #... < 1 then return end
+  const kind = dom_str(...[1])
+  if kind == "wheel" then
+    self:wheel_event(...)
+  elseif strings.sub(kind, 1, 7) == "pointer" or kind == "lostpointercapture" then
+    self:pointer_event(kind, canvas, focus_target, ...)
+  end
+end
+
+--- The textarea's event specs: keys with navigation defaults prevented, text, IME, focus.
+local function textarea_event_specs(): {browser.DomEventSpec}
+  return {
+    browser.DomEventSpec { type = "keydown", prevent_codes = PREVENTED_KEY_CODES },
+    browser.DomEventSpec { type = "keyup" },
+    browser.DomEventSpec { type = "input" },
+    browser.DomEventSpec { type = "compositionstart" },
+    browser.DomEventSpec { type = "compositionend" },
+    browser.DomEventSpec { type = "focus" },
+    browser.DomEventSpec { type = "blur" },
+  }
+end
+
+--- The canvas's pointer and wheel specs. The wheel never scrolls the page over
+-- the canvas (the canvas is the app); the context menu is suppressed; the
+-- mouse-down default is prevented, so a press on the canvas never takes focus
+-- from the textarea (a blur would release the button just pressed).
+local function canvas_event_specs(webgl: boolean): {browser.DomEventSpec}
+  const specs = {
+    browser.DomEventSpec { type = "pointerdown" },
+    browser.DomEventSpec { type = "mousedown", prevent_default = true },
+    browser.DomEventSpec { type = "pointermove", coalesce = "replace" },
+    browser.DomEventSpec { type = "pointerup" },
+    browser.DomEventSpec { type = "pointercancel" },
+    browser.DomEventSpec { type = "lostpointercapture" },
+    browser.DomEventSpec { type = "pointerleave" },
+    browser.DomEventSpec { type = "wheel", passive = false, prevent_default = true },
+    browser.DomEventSpec { type = "contextmenu", prevent_default = true },
+  }
+  if webgl then
+    specs[#specs + 1] = browser.DomEventSpec { type = "webglcontextlost", prevent_default = true }
+    specs[#specs + 1] = browser.DomEventSpec { type = "webglcontextrestored" }
+  end
+  return specs
+end
+
+-- Feeding -----------------------------------------------------------------------
+
+--- Feeds queued input to `ui` in order (the owner calls this before beginning a
+-- frame). A paste is CUI's own paste: primary+V while the platform clipboard
+-- serves the pasted text, read by the focused field during this frame's widget
+-- pass. So a paste ends the frame's input, and the modifiers it forces stay
+-- until the next frame restores the keyboard's real ones. Returns true when the next frame has
+-- work left (queued entries or the modifier restore).
+local function InputQueue:feed(ui: Context, platform: foreign *cui_web_platform): boolean
+  if self.restore_mods then
+    self.restore_mods = false
+    input_published(ui, INPUT_KEY, 0.0, 0.0, KEY_NONE, self.modifiers, false, nil)
+  end
+  while self.count > 0 do
+    const slot = self.head
+    const kind = self.kinds[slot]
+    const text? = self.texts[slot]
+    self.texts[slot] = nil
+    self.head = slot % INPUT_CAPACITY + 1
+    self.count = self.count - 1
+    if kind == Q_PASTE then
+      const paste = text or ""
+      self.paste = paste
+      platform.clip_in = paste
+      input_published(ui, INPUT_KEY, 0.0, 0.0, KEY_V, MOD_CTRL, true, nil)
+      input_published(ui, INPUT_KEY, 0.0, 0.0, KEY_V, MOD_CTRL, false, nil)
+      -- Nothing else this frame: a later key would replace the forced modifiers
+      -- before the field reads the shortcut, and later text belongs after the paste.
+      self.restore_mods = true
+      return true
+    else
+      input_published(ui, kind, self.xs[slot], self.ys[slot], self.codes[slot], self.mods[slot], self.downs[slot],
+                      text)
+    end
+  end
+  return self.restore_mods
+end
+
+--- Forgets queued input (retirement).
+local function InputQueue:clear()
+  self.count = 0
+  for i = 1, INPUT_CAPACITY do self.texts[i] = nil end
+end

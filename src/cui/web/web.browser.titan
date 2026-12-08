@@ -1,0 +1,212 @@
+--- A CUI overlay drawn into a WebGL2 context the host page owns (browser only).
+--
+-- ```titan
+-- local hud = web.attach_hud(gl)   -- gl: a WebGL2RenderingContext the page lends
+-- defer hud:close()
+-- hud:begin_frame(css_w, css_h, dpr, dt)
+-- local ui = hud:ui()
+-- ...                              -- widgets, as in any frame
+-- hud:end_frame()
+-- hud:render(0, 0, w_px, h_px)     -- after every scene redraw, until the next begin_frame
+-- ```
+--
+-- The host drives everything: it owns the canvas, its events, and the frame
+-- timing (forward input with `hud:ui():input_*` between frames). The Hud owns
+-- no listeners and no animation frames.
+--
+-- GL state contract. `render` reads no host state. On entry it binds or sets
+-- everything it uses (the default draw framebuffer, viewport and scissor box,
+-- blending, depth/cull/stencil/discard off, color mask, its program and vertex
+-- array, texture unit 0, unpack defaults). On exit, including exits by raise,
+-- it leaves: no program, vertex array, array buffer or 2D texture bound;
+-- blending and scissoring off; texture unit 0; no unpack buffer; and the
+-- unpack pixel-store state UNPACK_ALIGNMENT 1, UNPACK_ROW_LENGTH and the
+-- UNPACK_SKIP_* values 0, no Y flip and no premultiplication. It never
+-- clears. Texture uploads CUI makes at any other time (`begin_frame`,
+-- `end_frame`, image calls) change only the active texture unit (to 0), the 2D
+-- texture binding (to none), the unpack buffer (to none) and the same unpack
+-- pixel-store state. Re-establish the scene's own state after any Hud call.
+--
+-- The `gl` handle stays the host's: the Hud never closes it, and the host
+-- must keep the context alive until `close`, which deletes exactly the GL
+-- objects the Hud created (never host objects).
+-- @module cui.web
+local cui = import "cui.titan"
+local gc = import "gc"
+local browser = import "browser"
+foreign import "cui/cui_web_platform.h"
+
+local const HUD_IDLE: integer = 0
+local const HUD_OPEN: integer = 1
+local const HUD_CLOSED: integer = 2
+
+--- A CUI context drawing into a host WebGL2 context.
+record Hud
+  local raw: foreign *cui_ctx
+  local const ctx: cui.Context
+  local gl: cui.GlPresenter?
+  local state: integer
+  local ended: boolean
+end
+
+local function hud_fail(operation: string, message: string)
+  raise cui.Error { operation = operation, message = message }
+end
+
+-- Explicit close: textures queued for destruction go through the live
+-- renderer, then the context is detached and destroyed unpublished, then the
+-- presenter deletes the program, buffers, vertex array and textures it made.
+local function retire_hud(hud: Hud)
+  if hud.state == HUD_CLOSED then return end
+  hud.state = HUD_CLOSED
+  const raw = hud.raw
+  hud.raw = nil
+  if raw ~= nil then
+    cui.host_begin(hud.ctx)
+    do cui.destroy_textures_published(hud.ctx) catch end
+  end
+  cui.detach(hud.ctx)
+  if raw ~= nil then ffi.cui_destroy(raw) end
+  cui.release_detached(hud.ctx)
+  const gl? = hud.gl
+  hud.gl = nil
+  if gl ~= nil then gl:destroy() end
+end
+
+-- A Hud dropped without `close`: the native context goes (texture callbacks
+-- are refused, so no GL call runs in a finalizer); the Hud's GL objects are
+-- left to the host context.
+local function finalize_hud(candidate: value)
+  const hud: Hud = candidate
+  if hud.state == HUD_CLOSED then return end
+  hud.state = HUD_CLOSED
+  const raw = hud.raw
+  hud.raw = nil
+  cui.detach(hud.ctx)
+  if raw ~= nil then ffi.cui_destroy(raw) end
+  cui.release_detached(hud.ctx)
+  const gl? = hud.gl
+  hud.gl = nil
+  if gl ~= nil then gl:forget() end
+end
+
+local function Hud:live(operation: string): foreign *cui_ctx
+  const raw = self.raw
+  if raw == nil or self.state == HUD_CLOSED then hud_fail("hud.closed", operation .. " after the Hud was closed") end
+  return raw
+end
+
+--- Attach a CUI overlay to the host's WebGL2 context `gl` (borrowed: the host keeps owning it).
+-- Builds the Hud's program and buffers in `gl`; raises `hud.create` when that fails.
+-- @param gl A WebGL2RenderingContext handle the page lends (its methods granted by `cui.bindings.mjs`).
+-- @param theme `cui.THEME_LIGHT` (default) or `cui.THEME_DARK`.
+-- @param accent `cui.ACCENT_*`.
+-- @return Hud; close it with `defer hud:close()`.
+function attach_hud(gl: browser.BrowserHandle, theme: cui.ThemeMode?, accent: cui.Accent?): Hud
+  const ctx = cui.new_context(false)
+  const hud = Hud { raw = nil, ctx = ctx, gl = nil, state = HUD_IDLE, ended = false }
+  cui.set_owner(ctx, hud)
+  gc.finalizable<|value|>(hud, finalize_hud)
+  local ok = false
+  defer if not ok then retire_hud(hud) end
+  local p: cui.GlPresenter
+  do
+    p = cui.gl_presenter_new(ctx, gl)
+  catch
+    raise cui.Error { operation = "hud.create", message = "WebGL2 setup failed: " .. cui.error_text(error) }
+  end
+  hud.gl = p
+  local raw: foreign *cui_ctx = nil
+  cui.publish(ctx, function() raw = p:create_context(theme, accent) end)
+  cui.rethrow(ctx)
+  if raw == nil then hud_fail("hud.create", "cui_create failed") end
+  hud.raw = raw
+  cui.attach(ctx, raw)
+  ok = true
+  return hud
+end
+
+--- The Hud's UI context (widgets between `begin_frame` and `end_frame`; input between frames).
+function Hud:ui(): cui.Context
+  self:live("Hud:ui")
+  return self.ctx
+end
+
+--- Begin a frame of `css_width` x `css_height` points at `dpr` pixels per point.
+-- @param css_width Width in CSS pixels (points), 1..16384.
+-- @param css_height Height in CSS pixels (points), 1..16384.
+-- @param dpr Device pixels per CSS pixel, finite in (0, 16]; each physical side stays within 16384.
+-- @param dt Seconds since the previous frame.
+function Hud:begin_frame(css_width: float, css_height: float, dpr: float, dt: float)
+  const raw = self:live("Hud:begin_frame")
+  cui.check_host(self.ctx, "Hud:begin_frame")
+  if self.state == HUD_OPEN then hud_fail("frame.open", "Hud:begin_frame while a frame is open") end
+  if cui.physical_px(css_width, dpr) == 0 or cui.physical_px(css_height, dpr) == 0 then
+    hud_fail("hud.begin_frame", "size " .. css_width .. "x" .. css_height .. " at " .. dpr
+      .. " pixels per point is outside 1..16384 pixels per side")
+  end
+  local step = dt
+  if not (step > 0.0 and step < 3600.0) then step = 1.0 / 60.0 end
+  cui.host_begin(self.ctx)
+  ffi.cui_set_viewport(raw, css_width, css_height, dpr)
+  cui.begin_frame_published(self.ctx, step)
+  self.state = HUD_OPEN
+  self.ended = false
+  cui.rethrow(self.ctx)
+end
+
+--- End the frame: layout, paint callbacks, and texture uploads run here.
+function Hud:end_frame()
+  self:live("Hud:end_frame")
+  cui.check_host(self.ctx, "Hud:end_frame")
+  cui.check_no_scope(self.ctx, "Hud:end_frame")
+  if self.state ~= HUD_OPEN then hud_fail("frame.closed", "Hud:end_frame without an open frame") end
+  cui.host_begin(self.ctx)
+  cui.end_frame_published(self.ctx)
+  self.state = HUD_IDLE
+  self.ended = true
+  cui.rethrow(self.ctx)
+end
+
+--- Draw the last ended frame into the default framebuffer's viewport (x, y, w, h)
+-- (pixels, lower-left origin). `w` and `h` are the frame's pixel size. One pass,
+-- no clear; repeatable after every host redraw until the next `begin_frame`.
+function Hud:render(x: integer, y: integer, w: integer, h: integer)
+  const raw = self:live("Hud:render")
+  cui.check_host(self.ctx, "Hud:render")
+  if self.state ~= HUD_IDLE or not self.ended then
+    hud_fail("frame.none", "Hud:render needs an ended frame (call it after end_frame)")
+  end
+  const dd = ffi.cui_get_draw_data(raw)
+  const fw: integer = dd.width_px
+  const fh: integer = dd.height_px
+  if w ~= fw or h ~= fh then
+    hud_fail("hud.render", "viewport " .. w .. "x" .. h .. " does not match the frame's " .. fw .. "x" .. fh
+      .. " pixels")
+  end
+  const gl? = self.gl
+  if gl == nil then return end
+  local frame = foreign cui_draw_data.new()
+  ffi.cui_web_draw_data_copy(frame, dd, true)
+  gl:render(frame, x, y, false)
+end
+
+--- GL objects the Hud currently owns (program, vertex array, buffers, textures).
+function Hud:object_count(): integer
+  const gl? = self.gl
+  if gl == nil then return 0 end
+  return gl:object_count()
+end
+
+--- Close the Hud (idempotent): deletes the GL objects it created, never the host's.
+function Hud:close()
+  if self.state == HUD_CLOSED then return end
+  cui.check_host(self.ctx, "Hud:close")
+  cui.check_no_scope(self.ctx, "Hud:close")
+  retire_hud(self)
+end
+
+--- Whether `close` ran.
+function Hud:is_closed(): boolean
+  return self.state == HUD_CLOSED
+end
