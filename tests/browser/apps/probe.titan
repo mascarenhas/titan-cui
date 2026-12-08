@@ -1,0 +1,282 @@
+--- Browser test app (tests/browser/run.mjs drives it through CDP).
+-- `probe <mode>`; it prints `key=value` lines the harness waits for:
+--   basic       a field, a button, a switch; prints text=, clicks=, frames=
+--   screenshot  basic, then App:screenshot() after the first frames: shot= or shot-error=
+--   abandon     two frames, the App dropped without close, then create again (P2D-8)
+--   image       an image create/update/close cycle across frames (texture iface)
+--   overlay     create { overlay = true } with one button
+--   denied      a manifest-absent member through the mount binding must raise
+-- @module probe
+
+local cui = import "cui"
+local app = import "cui.app"
+local layout = import "cui.layout"
+local controls = import "cui.controls"
+local inputs = import "cui.inputs"
+local draw = import "cui.draw"
+local io = import "io"
+local gc = import "gc"
+local timer = import "timer"
+local async = import "async"
+local browser = import "browser"
+local strings = import "string"
+local math = import "math"
+
+-- Input events the trace hook saw since the last frame.
+local trace_log: {string} = {}
+
+--- What the basic scene shows and edits.
+record State
+  const text: cui.TextBuffer
+  clicks: integer
+  notify: boolean
+  frames: integer
+  last_text: string
+  last_held: string
+  const rects: {string: string}
+end
+
+local function new_state(): State
+  return { text = cui.TextBuffer(nil, 256), clicks = 0, notify = false, frames = 0, last_text = "", last_held = "", rects = {} }
+end
+
+-- Prints a widget's rect (CSS pixels) whenever it changes, once layout has placed it.
+local function print_rect(s: State, name: string, r: cui.Rect)
+  if r.w <= 0.0 or r.h <= 0.0 then return end
+  const text = strings.format("%d,%d,%d,%d", math.tointeger(math.floor(r.x)) or 0, math.tointeger(math.floor(r.y)) or 0,
+    math.tointeger(math.floor(r.w)) or 0, math.tointeger(math.floor(r.h)) or 0)
+  if s.rects[name] ~= text then
+    s.rects[name] = text
+    io.print(name .. "=" .. text)
+  end
+end
+
+local function scene(ui: cui.Context, s: State)
+  s.frames = s.frames + 1
+  layout.column { ui = ui, pad = 24.0, gap = 12.0, width = cui.FILL, body = function ()
+    controls.heading(ui, "Probe", 2)
+    inputs.input { ui = ui, id = "field", buffer = s.text, placeholder = "Type here" }
+    print_rect(s, "field", ui:last_rect())
+    layout.row { ui = ui, gap = 8.0, body = function ()
+      if controls.button { ui = ui, label = "Click me", variant = cui.BUTTON_PRIMARY } then
+        s.clicks = s.clicks + 1
+        io.print("clicks=" .. s.clicks)
+      end
+      print_rect(s, "button", ui:last_rect())
+      const changed, notify = controls.switch(ui, "Notify", s.notify)
+      if changed then
+        s.notify = notify
+        io.print("notify=" .. (notify and "on" or "off"))
+      end
+      print_rect(s, "switch", ui:last_rect())
+    end }
+  end }
+  const held = (ui:mouse_down(cui.MOUSE_LEFT) and "button" or "-") .. "," .. (ui:key_down(cui.KEY_A) and "key" or "-")
+  if held ~= s.last_held then
+    s.last_held = held
+    io.print("held=" .. held)
+  end
+  const t = s.text:text()
+  if t ~= s.last_text then
+    s.last_text = t
+    io.print("text=" .. t .. "|")
+  end
+end
+
+-- Reports the frame count every 250 ms from its own Task (it never wakes the App).
+local function report_frames(s: State): async.Task<|integer, value|>
+  return async.run<|integer, value|>(function (): integer
+    local last = -1
+    while true do
+      timer.sleep(250)
+      if s.frames ~= last then
+        last = s.frames
+        io.print("frames=" .. s.frames)
+      end
+    end
+    return 0
+  end)
+end
+
+local function basic(a: app.App, shot: boolean): integer
+  const s = new_state()
+  const reporter = report_frames(s)
+  defer reporter:cancel()
+  io.print("backend=" .. a:backend())
+  local shots = 0
+  while a:frame() do
+    scene(a:ui(), s)
+    for i = 1, #trace_log do io.print(trace_log[i]) end
+    for i = #trace_log, 1, -1 do trace_log[i] = nil end
+    if shot and shots == 0 and s.frames < 3 then a:request_redraw() end
+    if shot and shots == 0 and s.frames == 3 then
+      shots = 1
+      do
+        const img? = a:screenshot()
+        if img == nil then
+          io.print("shot=nil")
+        else
+          local fg = 0
+          const px = img.rgba
+          for i = 1, #px, 4 do
+            if strings.byte(px, i) < 200 then fg = fg + 1 end
+          end
+          io.print(strings.format("shot=%dx%d fg=%d sum=%d", img.width, img.height, fg, img:checksum()))
+        end
+      catch
+        if error is cui.Error then
+          const e: cui.Error = error
+          io.print("shot-error=" .. e.operation .. ": " .. e.message)
+        else
+          raise
+        end
+      end
+    end
+  end
+  return 0
+end
+
+local function frames(a: app.App, n: integer)
+  local i = 0
+  while i < n and a:frame() do
+    controls.text(a:ui(), "frame " .. i)
+    i = i + 1
+  end
+end
+
+-- Opens an App, builds two frames with no input, and drops it without close.
+local function open_and_drop()
+  const a = app.create { title = "abandon", width = 320, height = 200 }
+  frames(a, 2)
+  io.print("still=2")
+  timer.sleep(500)
+end
+
+local function abandon(): integer
+  open_and_drop()
+  gc.collect()
+  gc.collect()
+  io.print("dropped")
+  timer.sleep(1500)
+  const b = app.create { title = "reopen", width = 320, height = 200 }
+  defer b:close()
+  frames(b, 2)
+  io.print("reopened")
+  while b:frame() do controls.text(b:ui(), "reopened") end
+  return 0
+end
+
+local function image_cycle(a: app.App): integer
+  const ui = a:ui()
+  const px = strings.rep("\xff\x00\x00\xff", 16 * 16)
+  local img: draw.Image? = nil
+  local step = 0
+  while a:frame() do
+    step = step + 1
+    if step == 2 then img = draw.create_image(ui, 16, 16, px) end
+    if step == 3 and img ~= nil then img:update(0, 0, 8, 8, strings.rep("\x00\xff\x00\xff", 64)) end
+    if img ~= nil and step < 5 then
+      const im = img
+      draw.canvas { ui = ui, id = "img", width = cui.px(64), height = cui.px(64),
+                    paint = function (d: draw.DrawList, _w: float, _h: float)
+                      d:image(im, 0.0, 0.0, 64.0, 64.0)
+                    end }
+    end
+    if step == 5 and img ~= nil then
+      img:close()
+      img = nil
+    end
+    if step == 7 then
+      io.print("image=ok")
+      do
+        const bad = draw.create_image(ui, 4, 4, strings.rep("\x00", 64))
+        bad:update(2, 2, 4, 4, strings.rep("\x00", 64))
+        io.print("image-invalid=none")
+      catch
+        if error is cui.Error then
+          const e: cui.Error = error
+          io.print("image-invalid=" .. e.operation)
+        else
+          raise
+        end
+      end
+    end
+    controls.text(ui, "step " .. step)
+    if step < 8 then a:request_redraw() end
+  end
+  return 0
+end
+
+-- BW-7: an image made before a context loss reports is_lost after the restore;
+-- its update and close are no-ops, and a new image is not lost.
+local function lost_cycle(a: app.App): integer
+  const ui = a:ui()
+  const s = new_state()
+  const px = strings.rep("\xff\x00\x00\xff", 16 * 16)
+  local img = draw.create_image(ui, 16, 16, px)
+  local replaced = false
+  io.print("image=made")
+  while a:frame() do
+    scene(ui, s)
+    if not replaced and img:is_lost() then
+      replaced = true
+      img:update(0, 0, 4, 4, strings.rep("\x00\xff\x00\xff", 16))
+      img:close()
+      io.print("image-lost=true")
+      img = draw.create_image(ui, 16, 16, px)
+      io.print("image-new-lost=" .. (img:is_lost() and "true" or "false"))
+    end
+    const im = img
+    draw.canvas { ui = ui, id = "img", width = cui.px(32), height = cui.px(32),
+                  paint = function (d: draw.DrawList, _w: float, _h: float)
+                    d:image(im, 0.0, 0.0, 32.0, 32.0)
+                  end }
+  end
+  return 0
+end
+
+local function denied(): integer
+  const a = app.create { title = "denied", width = 320, height = 200 }
+  defer a:close()
+  frames(a, 1)
+  do
+    const canvas = browser.binding("__dts_cui_2epanel_root_canvas")
+    defer canvas:close()
+    const doc = canvas:get("ownerDocument")
+    local _ = doc
+    io.print("denied=no")
+  catch
+    if error is browser.BrowserError then
+      const failure: browser.BrowserError = error
+      io.print("denied=" .. failure.message)
+      failure:close()
+    else
+      raise
+    end
+  end
+  while a:frame() do controls.text(a:ui(), "denied") end
+  return 0
+end
+
+function main(args: {string}): integer
+  local mode = "basic"
+  if #args >= 1 then mode = args[1] end
+  if mode == "abandon" then return abandon() end
+  if mode == "denied" then return denied() end
+  const a = app.create { title = "probe", width = 480, height = 360, overlay = mode == "overlay" }
+  defer a:close()
+  if mode == "trace" then
+    -- Every input CUI receives, as the hook sees it (never consumed). A callback
+    -- must not wait, and printing may: the frame loop prints the log.
+    a:ui():set_input_hook(function (e: cui.InputEvent): boolean
+      if e.kind ~= cui.INPUT_MOUSE_MOVE then
+        trace_log[#trace_log + 1] = strings.format("ev=%d,%d,%d,%s,%s", e.kind, e.button, e.key,
+          e.down and "down" or "up", e.focused and "focused" or "-")
+      end
+      return false
+    end)
+  end
+  if mode == "image" then return image_cycle(a) end
+  if mode == "lost" then return lost_cycle(a) end
+  return basic(a, mode == "screenshot")
+end

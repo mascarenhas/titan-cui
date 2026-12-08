@@ -22,11 +22,14 @@ local function describe(err: value): string
   return strings.tostring(err)
 end
 
+-- Test windows animate continuously unless `still`: an embedded frame() (X11, Wayland, headless)
+-- returns only on input, a redraw request or a deadline, so a static scene would park forever.
 local function create_app(title: string, width: integer?, height: integer?, idle_ms: integer?,
-                          min_side: integer?): app.App
+                          min_side: integer?, still: boolean?): app.App
   do
     return app.create { title = title, width = width or 320, height = height or 240, hidden = true,
-                        async_idle_ms = idle_ms, min_width = min_side, min_height = min_side }
+                        async_idle_ms = idle_ms, min_width = min_side, min_height = min_side,
+                        continuous = not still }
   catch
     if os.getenv("CUI_REQUIRE_APP") == "1" then
       raise "app.create failed in a required cell: " .. describe(error)
@@ -63,9 +66,10 @@ local function run_for(window: app.App, ms: integer, body: function(cui.Context)
   return frames
 end
 
--- Settle a fresh window: a few frames, the last one left open.
+-- Settle a fresh window: a few frames (each one requested, so still windows return), the last one left open.
 local function settle(window: app.App, n: integer, body: function(cui.Context))
   for _ = 1, n do
+    window:request_redraw()
     test.assert(window:frame(), "window frame")
     body(window:ui())
   end
@@ -189,6 +193,9 @@ function test_resize_and_failed_capture(_: test.Context)
       break
     end
   end
+  if not resized and window:backend() == "wayland" then
+    test.skip("the compositor did not apply set_size (kiosk compositors such as cage keep windows fullscreen)")
+  end
   test.assert(resized, "the viewport follows set_size")
   const failed? = window:screenshot()
   test.assert(failed == nil, "the capture of the first resized frame fails")
@@ -238,6 +245,9 @@ function test_hidpi_capture(_: test.Context)
   end
   const window = create_app("hidpi", 200, 150, nil, 100)
   defer window:close()
+  if window:backend() == "wayland" then
+    test.skip("the Wayland backend takes its scale from the compositor; CUI_SCALE applies to X11, headless and Windows")
+  end
   settle(window, 3, label_body)
   const scale = window:ui():dpi_scale()
   test.assert(scale == 2.0, "CUI_SCALE=2 gives dpi scale 2, got " .. scale)
@@ -306,7 +316,8 @@ function test_app_transitions_refused_inside_scopes(_: test.Context)
   test.assert(shot ~= nil and count_content(shot) > 100, "the following frames render normally")
 end
 
--- P1D-4: App entry points invoked inside a paint closure raise and do not corrupt the frame.
+-- §4.6: App entry points invoked inside a paint callback (which now runs in the App's present)
+-- raise callback.reentry and do not corrupt the frame; requests and window ops still work.
 function test_app_reentry_inside_paint(_: test.Context)
   const window = create_app("reentry")
   defer window:close()
@@ -327,13 +338,17 @@ function test_app_reentry_inside_paint(_: test.Context)
     attempt(function () window:close() end)
     attempt(function () window:frame() end)
     attempt(function () window:screenshot() end)
-    attempt(function () window:set_title("x") end)
-    attempt(function () window:quit() end)
+    attempt(function () window:file_dialog() end)
+    attempt(function () window:set_title("reentry") end)
+    attempt(function () window:request_redraw() end)
     d:rect(0.0, 0.0, w, h, cui.COLOR_DANGER)
   end)
-  test.assert(#results == 5, "five attempts")
-  for i = 1, #results do
-    test.assert(results[i] == "draw.reentry", "attempt " .. i .. " raised draw.reentry, got " .. results[i])
+  test.assert(window:frame(), "the present ran the paint callback")
+  const expected = { "callback.reentry", "callback.reentry", "callback.reentry", "callback.reentry", "no error",
+                     "no error" }
+  test.assert(#results == #expected, "six attempts, got " .. #results)
+  for i = 1, #expected do
+    test.assert(results[i] == expected[i], "attempt " .. i .. " raised " .. expected[i] .. ", got " .. results[i])
   end
   test.assert(not window:is_closed(), "the App survived the attempts")
   settle(window, 3, painted_body)
@@ -341,10 +356,11 @@ function test_app_reentry_inside_paint(_: test.Context)
   test.assert(shot ~= nil and count_content(shot) > 100, "the following frames render normally")
 end
 
--- P1D-8: idle frames are bounded by async_idle_ms (no indefinite platform wait inside a Task).
+-- P1D-8 (N1 path): idle frames are bounded by async_idle_ms (no indefinite platform wait inside a Task).
 function test_idle_cap_bounds_frames(_: test.Context)
-  const window = create_app("idle", 320, 240, 100)
+  const window = create_app("idle", 320, 240, 100, nil, true)
   defer window:close()
+  if window:wake_mode() ~= "n1" then test.skip("N1 path only (CUI_TEST_FORCE_N1=1)") end
   theme.set_reduced_motion(window:ui(), true)
   settle(window, 5, label_body)
   const frames = run_for(window, 1000, label_body)
@@ -401,9 +417,9 @@ function test_ready_only_producer_after_screenshot(_: test.Context)
   test.assert(yields >= 8, "the yield-driven producer progressed, got " .. yields)
 end
 
--- A timer Task wakes the loop within its deadline (plus the cap).
+-- A timer Task wakes a still window within its deadline (plus the N1 cap).
 function test_timer_producer_wakes_loop(_: test.Context)
-  const window = create_app("timer")
+  const window = create_app("timer", nil, nil, nil, nil, true)
   defer window:close()
   theme.set_reduced_motion(window:ui(), true)
   settle(window, 5, label_body)

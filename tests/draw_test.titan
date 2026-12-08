@@ -1,4 +1,4 @@
---- cui.draw: record-and-replay canvas, revocable DrawList (P1D-4), shapes (P1D-6), images (P1D-5).
+--- cui.draw: direct paint at end of frame, revocable DrawList (P1D-4), clips, shapes (P1D-6), images (P1D-5).
 
 local cui = import "cui"
 local draw = import "cui.draw"
@@ -25,30 +25,33 @@ local function fill_canvas(color: integer): function(cui.Context)
   end
 end
 
-function test_canvas_replays_at_final_rect(_: test.Context)
+function test_canvas_paints_at_final_rect(_: test.Context)
   const ui = off.context()
   defer ui:close()
-  off.frames(ui, 2, fill_canvas(RED))
+  ui:frame(fill_canvas(RED))
   const rgba = ui:render_rgba()
-  test.assert(off.near(off.pixel(rgba, 480, 50, 50), RED, 2), "canvas interior is red")
+  test.assert(off.near(off.pixel(rgba, 480, 50, 50), RED, 2), "canvas interior is red in the first frame")
   test.assert(not off.near(off.pixel(rgba, 480, 150, 150), RED, 2), "outside the canvas is not red")
 end
 
-function test_fill_canvas_size_settles(_: test.Context)
+-- Paint runs after layout: it sees the laid-out size in the very first frame and after a resize.
+function test_paint_sees_laid_out_size(_: test.Context)
   const ui = off.context()
   defer ui:close()
   const sizes: {float} = {}
-  off.frames(ui, 3, function (u: cui.Context)
+  const body = function (u: cui.Context)
     layout.column { ui = u, width = cui.FILL, height = cui.FILL, body = function ()
       draw.canvas(u, "fill", cui.FILL, cui.px(80.0), function (_: draw.DrawList, w: float, _h: float)
         sizes[#sizes + 1] = w
       end)
     end }
-  end)
-  test.assert(#sizes == 3, "paint ran every frame")
-  test.assert(sizes[1] == 0.0, "first frame has no previous rectangle")
-  test.assert(sizes[3] > 400.0, "later frames see the laid-out width, got " .. sizes[3])
-  test.assert(ui:needs_redraw() or sizes[2] == sizes[3], "a size change requested another frame")
+  end
+  ui:frame(body)
+  ui:set_viewport(300, 200)
+  ui:frame(body)
+  test.assert(#sizes == 2, "paint ran once per frame")
+  test.assert(sizes[1] > 400.0 and sizes[1] <= 480.0, "the first frame sees the laid-out width, got " .. sizes[1])
+  test.assert(sizes[2] > 200.0 and sizes[2] <= 300.0, "the resized frame sees the new width, got " .. sizes[2])
 end
 
 function test_all_primitives_and_many_ops(_: test.Context)
@@ -122,12 +125,13 @@ function test_escaped_drawlist_expires_during_next_paint(_: test.Context)
   test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 50), RED, 2), "the live handle still draws")
 end
 
--- P1D-4: nothing that could invalidate the frame or the arena may run inside paint.
+-- §4.6: nothing that could invalidate the frame or the arena may run inside paint.
 function test_reentry_inside_paint_raises(_: test.Context)
   const ui = off.context()
   defer ui:close()
   const results: {string} = {}
   local after_ok = false
+  local query_ok = false
   const attempt = function (action: function ())
     local got = "no error"
     do action() catch got = error is cui.Error and (error as cui.Error).operation or "other" end
@@ -138,36 +142,71 @@ function test_reentry_inside_paint_raises(_: test.Context)
       attempt(function () layout.column { ui = u, body = function () end } end)
       attempt(function () draw.canvas(u, "nested", cui.px(10.0), cui.px(10.0), nil) end)
       attempt(function () u:end_frame() end)
+      attempt(function () u:begin_frame() end)
       attempt(function () u:close() end)
-      attempt(function () u:time() end)
+      attempt(function () draw.create_image(u, 1, 1, "\0\0\0\0") end)
+      attempt(function () u:input_key(cui.KEY_A, true) end)
+      query_ok = u:time() >= 0.0 and u:frame_count() >= 1
+      u:request_redraw()
       d:rect(0.0, 0.0, w, h, RED)
     end)
-    layout.column { ui = u, body = function () after_ok = true end }   -- state back to OPEN
+    layout.column { ui = u, body = function () after_ok = true end }
   end)
-  test.assert(#results == 5, "five attempts")
-  for i = 1, #results do
-    test.assert(results[i] == "draw.reentry", "attempt " .. i .. " raised draw.reentry, got " .. results[i])
+  const expected = { "callback.reentry", "callback.reentry", "callback.reentry", "callback.reentry",
+                     "callback.reentry", "callback.reentry", "input.reentry" }
+  test.assert(#results == #expected, "seven attempts, got " .. #results)
+  for i = 1, #expected do
+    test.assert(results[i] == expected[i], "attempt " .. i .. " raised " .. expected[i] .. ", got " .. results[i])
   end
-  test.assert(after_ok, "widgets work again after paint returns")
+  test.assert(query_ok, "read-only queries work inside paint")
+  test.assert(after_ok, "widgets were usable in the body")
+  test.assert(ui:is_closed() == false, "the context survived")
   test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 50), RED, 2), "the canvas still painted")
+  ui:frame(fill_canvas(BLUE))
+  test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 50), BLUE, 2), "the next frame paints normally")
 end
 
-function test_raising_paint_draws_nothing_then_recovers(_: test.Context)
+-- A paint error is raised from end_frame, as the same value with its trace, after the frame ended.
+function test_raising_paint_propagates_from_end_frame(_: test.Context)
   const ui = off.context()
   defer ui:close()
-  local caught = false
-  ui:frame(function (u: cui.Context)
-    draw.canvas(u, "c", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
-      d:rect(0.0, 0.0, w, h, BLUE)
-      raise "paint failed"
-    end)
-  catch
-    caught = error == "paint failed"
+  local caught: value = nil
+  local trace = ""
+  ui:begin_frame()
+  draw.canvas(ui, "c", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
+    d:rect(0.0, 0.0, w, h, BLUE)
+    raise "paint failed"
   end)
-  test.assert(caught, "paint error propagates out of draw.canvas")
-  test.assert(not off.near(off.pixel(ui:render_rgba(), 480, 50, 50), BLUE, 2), "the failed paint drew nothing")
+  do ui:end_frame() catch caught = error; trace = traceback end
+  test.assert(caught == "paint failed", "the paint error is raised from end_frame")
+  test.assert(strings.find(trace, "draw_test", 1, true) ~= nil, "the trace points into the paint function")
+  -- Geometry drawn before the error stays (CUI has no rollback); the frame ended.
+  test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 50), BLUE, 2), "the frame ended with what was drawn")
   ui:frame(fill_canvas(RED))
   test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 50), RED, 2), "the next frame paints normally")
+end
+
+-- Clips left pushed by a raising paint are popped; they never clip an independent canvas.
+function test_clips_are_owned_by_their_paint(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local extra = "none"
+  do
+    ui:frame(function (u: cui.Context)
+      draw.canvas(u, "a", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, _w: float, _h: float)
+        d:push_clip(0.0, 0.0, 1.0, 1.0)
+        raise "leave the clip pushed"
+      end)
+      draw.canvas(u, "b", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
+        d:rect(0.0, 0.0, w, h, RED)
+        do d:pop_clip() catch extra = (error as cui.Error).operation end
+      end)
+    end)
+  catch
+    test.assert(error == "leave the clip pushed", "the first paint's error propagates")
+  end
+  test.assert(extra == "draw.clip", "an unmatched pop_clip raises draw.clip, got " .. extra)
+  test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 150), RED, 2), "the second canvas is not clipped")
 end
 
 -- P1D-5: textures closed during a frame live until nothing reads that frame's draw data.
@@ -176,6 +215,7 @@ function test_image_retirement_barriers(_: test.Context)
   defer ui:close()
   const image = draw.create_image(ui, 2, 2, red_square())
   test.assert(image.width == 2 and image.height == 2, "image size")
+  test.assert(not image:is_lost(), "a renderer that never lost its context loses no image")
   ui:frame(function (u: cui.Context)
     draw.canvas(u, "img", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
       d:image(image, 0.0, 0.0, w, h)
@@ -186,7 +226,7 @@ function test_image_retirement_barriers(_: test.Context)
   const second = ui:render_rgba()
   test.assert(first == second, "repeated renders of the same frame are identical")
   test.assert(off.near(off.pixel(first, 480, 50, 50), RED, 4), "image closed mid-frame is still drawn")
-  test.assert(image:is_closed(), "image reports closed")
+  test.assert(image:is_closed() and not image:is_lost(), "image reports closed, not lost")
   off.expect_error("image.closed", function ()
     ui:frame(function (u: cui.Context)
       draw.canvas(u, "img", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)

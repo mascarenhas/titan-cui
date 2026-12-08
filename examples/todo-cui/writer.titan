@@ -37,6 +37,7 @@ record Writer
   local failure_message: string?
   local stopping: boolean
   local waiter_token: async.ResumeToken?
+  local failure_listener: function()?   -- told once when the first failure latches
   local task: async.Task<|integer, value|>?
   local final_status: async.TaskStatus<|integer, value|>?
 end
@@ -73,6 +74,8 @@ local function run_writer(w: Writer): integer
         w.applied_count = w.applied_count + 1
       catch
         w.failure_message = describe(error)
+        const listener? = w.failure_listener
+        if listener ~= nil then listener() end
       end
       w.slots[slot] = nil      -- release the payload; the intent stayed pending until now
       w.head = slot % w.max_pending + 1
@@ -117,7 +120,8 @@ function start(db: store.Store, max_pending: integer?): Writer
   if capacity < 1 then raise "writer queue capacity must be positive" end
   const w: Writer = {
     db = db, max_pending = capacity, slots = {}, head = 1, count = 0, applied_count = 0, dropped_count = 0,
-    failure_message = nil, stopping = false, waiter_token = nil, task = nil, final_status = nil,
+    failure_message = nil, stopping = false, waiter_token = nil, failure_listener = nil, task = nil,
+    final_status = nil,
   }
   w.task = async.run(function (): integer return run_writer(w) end)
   return w
@@ -160,6 +164,14 @@ end
 -- @return Error message or `nil`.
 function Writer:failure(): string?
   return self.failure_message
+end
+
+--- Call `listener` from the writer Task once, when the first execution failure latches.
+-- A UI uses it to repaint an idle window (for example with `App:request_redraw`). The
+-- listener must not wait; an error it raises fails the writer Task.
+-- @param listener The callback, or `nil` to remove it.
+function Writer:on_failure(listener: function()?)
+  self.failure_listener = listener
 end
 
 --- Whether the writer Task has finished.

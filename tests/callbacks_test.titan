@@ -1,0 +1,406 @@
+--- Synchronous C callbacks through state scopes (design §4, binding addendum §2): input hooks
+-- and routes, exact-owner routing across nested contexts, error and refusal propagation,
+-- publication rollback, label/file-list/tree trampolines, and the no-hook zero-allocation path.
+
+local cui = import "cui"
+local draw = import "cui.draw"
+local layout = import "cui.layout"
+local controls = import "cui.controls"
+local gc = import "gc"
+local strings = import "string"
+local test = import "test"
+local off = import "support.offscreen"
+local cbw = import "support.cbwidgets"
+
+const RED: integer = 0xff0000ff
+const BLUE: integer = 0x0000ffff
+
+local function operation_of(err: value): string
+  if err is cui.Error then return (err as cui.Error).operation end
+  return "non-cui error: " .. strings.tostring(err)
+end
+
+-- Input hook --------------------------------------------------------------------------
+
+function test_hook_sees_copies_and_consumes(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const seen: {cui.InputEvent} = {}
+  ui:set_input_hook(function (ev: cui.InputEvent): boolean
+    seen[#seen + 1] = ev
+    return ev.kind == cui.INPUT_MOUSE_MOVE and ev.x == 10.0
+  end)
+  ui:input_mouse_move(10.0, 20.0)                  -- consumed: CUI never sees this position
+  ui:input_key(cui.KEY_A, true, cui.MOD_SHIFT)
+  ui:input_text("h\u{E9}llo")
+  ui:input_focus(true)
+  local pos = cui.Vec2(0.0, 0.0)
+  ui:frame(function (u: cui.Context) pos = u:mouse_pos() end)
+  test.assert(#seen == 4, "the hook saw four events, got " .. #seen)
+  test.assert(seen[1].kind == cui.INPUT_MOUSE_MOVE and seen[1].x == 10.0 and seen[1].y == 20.0, "mouse move")
+  test.assert(seen[2].kind == cui.INPUT_KEY and seen[2].key == cui.KEY_A and seen[2].down
+    and seen[2].mods == cui.MOD_SHIFT, "key with modifiers")
+  test.assert(seen[3].kind == cui.INPUT_TEXT and seen[3].text == "h\u{E9}llo", "text is copied")
+  test.assert(seen[4].kind == cui.INPUT_FOCUS and seen[4].focused, "focus")
+  test.assert(pos.x ~= 10.0, "a consumed move does not reach CUI")
+  ui:input_mouse_move(30.0, 40.0)                  -- not consumed
+  ui:frame(function (u: cui.Context) pos = u:mouse_pos() end)
+  test.assert(pos.x == 30.0 and pos.y == 40.0, "an unconsumed move reaches CUI")
+  ui:set_input_hook(nil)
+  ui:input_mouse_move(50.0, 50.0)
+  test.assert(#seen == 5, "no events after the hook was removed")
+end
+
+function test_hook_error_is_raised_after_delivery(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:set_input_hook(function (ev: cui.InputEvent): boolean
+    if ev.kind == cui.INPUT_KEY then raise "hook failed" end
+    return false
+  end)
+  local caught: value = nil
+  local trace = ""
+  do ui:input_key(cui.KEY_B, true) catch caught = error; trace = traceback end
+  test.assert(caught == "hook failed", "the hook error is raised from input_key")
+  test.assert(strings.find(trace, "callbacks_test", 1, true) ~= nil, "with the hook's own trace")
+  ui:input_mouse_move(5.0, 5.0)
+  ui:frame(function (u: cui.Context) controls.label(u, "still usable") end)
+end
+
+-- Addendum §2: `raise nil` arrives as Lua's "<no error object>", `raise false` as false.
+function test_raise_nil_and_false_keep_their_value_and_trace(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local mode = 0
+  ui:set_input_hook(function (_: cui.InputEvent): boolean
+    if mode == 1 then raise nil end
+    raise false
+  end)
+  mode = 1
+  local nil_error: value = "untouched"
+  local nil_trace = ""
+  do ui:input_mouse_leave() catch nil_error = error; nil_trace = traceback end
+  test.assert(nil_error == "<no error object>", "raise nil arrives as <no error object>")
+  test.assert(strings.find(nil_trace, "callbacks_test", 1, true) ~= nil, "raise nil keeps its trace")
+  mode = 2
+  local false_error: value = "untouched"
+  local raised = false
+  local false_trace = ""
+  do ui:input_mouse_leave() catch raised = true; false_error = error; false_trace = traceback end
+  test.assert(raised and false_error == false, "raise false arrives as false")
+  test.assert(strings.find(false_trace, "callbacks_test", 1, true) ~= nil, "raise false keeps its trace")
+  ui:set_input_hook(nil)
+end
+
+function test_hook_guards(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const results: {string} = {}
+  local queries = false
+  ui:set_input_hook(function (_: cui.InputEvent): boolean
+    const attempt = function (action: function ())
+      local got = "no error"
+      do action() catch got = operation_of(error) end
+      results[#results + 1] = got
+    end
+    attempt(function () layout.column { ui = ui, body = function () end } end)
+    attempt(function () ui:input_text("nested") end)
+    attempt(function () ui:set_input_hook(nil) end)
+    attempt(function () ui:end_frame() end)
+    attempt(function () ui:close() end)
+    ui:request_redraw()
+    queries = ui:time() >= 0.0
+    return false
+  end)
+  ui:frame(function (u: cui.Context)
+    u:input_mouse_move(1.0, 1.0)
+    controls.label(u, "after the hook")
+  end)
+  const expected = { "callback.reentry", "input.reentry", "input.hook", "callback.reentry", "callback.reentry" }
+  test.assert(#results == #expected, "five attempts, got " .. #results)
+  for i = 1, #expected do
+    test.assert(results[i] == expected[i], "attempt " .. i .. " raised " .. expected[i] .. ", got " .. results[i])
+  end
+  test.assert(queries, "requests and queries work inside the hook")
+end
+
+function test_dispatch_input_routes_and_restores_the_hook(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local hooked = 0
+  ui:set_input_hook(function (_: cui.InputEvent): boolean
+    hooked = hooked + 1
+    return false
+  end)
+  off.expect_error("frame.closed", function ()
+    ui:dispatch_input(cui.InputEvent { kind = cui.INPUT_KEY, key = cui.KEY_C, down = true },
+      function (_: cui.InputEvent): boolean return true end)
+  end)
+  local routed: cui.InputEvent? = nil
+  local route_error: value = nil
+  ui:frame(function (u: cui.Context)
+    u:dispatch_input(cui.InputEvent { kind = cui.INPUT_TEXT, text = "routed" }, function (ev: cui.InputEvent): boolean
+      routed = ev
+      return true
+    end)
+    do
+      u:dispatch_input(cui.InputEvent { kind = cui.INPUT_KEY, key = cui.KEY_D, down = true },
+        function (_: cui.InputEvent): boolean raise "route failed" end)
+    catch
+      route_error = error
+    end
+  end)
+  test.assert(hooked == 0, "the hook is suspended while routing")
+  const ev? = routed
+  test.assert(ev ~= nil and ev.kind == cui.INPUT_TEXT and ev.text == "routed", "the route saw the event")
+  test.assert(route_error == "route failed", "a route error is raised from dispatch_input")
+  ui:input_mouse_move(2.0, 2.0)
+  test.assert(hooked == 1, "the hook is restored afterwards")
+end
+
+-- M4: no hook means no publication and no allocation per input.
+function test_input_without_hook_does_not_allocate(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  for i = 1, 10 do ui:input_mouse_move(i, i) end   -- warm up
+  gc.pause()
+  defer gc.resume()
+  const before = gc.count()
+  for i = 1, 500 do
+    ui:input_mouse_move(i, 2 * i)
+    ui:input_scroll(0.0, 1.0)
+  end
+  const after = gc.count()
+  test.assert(after == before, "no allocation without a hook, got " .. (after - before) .. " bytes")
+  local hooked = 0
+  ui:set_input_hook(function (_: cui.InputEvent): boolean hooked = hooked + 1; return false end)
+  const with_hook = gc.count()
+  for i = 1, 10 do ui:input_mouse_move(i, i) end
+  test.assert(hooked == 10 and gc.count() > with_hook, "one event allocation per hooked input")
+end
+
+-- Exact owner -----------------------------------------------------------------------------
+
+-- A -> B -> A: A's paint frames an offscreen B whose paint uses A's live DrawList and is refused
+-- A's widget API; collections at every level never misroute a callback.
+function test_nested_contexts_route_to_the_exact_owner(_: test.Context)
+  const a = off.context()
+  defer a:close()
+  const b = off.context(100, 100)
+  defer b:close()
+  local refused = "none"
+  local both_published = false
+  local b_painted = false
+  a:frame(function (au: cui.Context)
+    draw.canvas(au, "outer", cui.px(100.0), cui.px(100.0), function (ad: draw.DrawList, w: float, h: float)
+      gc.collect()
+      b:frame(function (bu: cui.Context)
+        draw.canvas(bu, "inner", cui.px(100.0), cui.px(100.0), function (bd: draw.DrawList, bw: float, bh: float)
+          gc.collect()
+          both_published = cbw.published(a) and cbw.published(b)
+          do layout.column { ui = a, body = function () end } catch refused = operation_of(error) end
+          bd:rect(0.0, 0.0, bw, bh, BLUE)
+          ad:rect(0.0, 0.0, w, h, RED)               -- A's own DrawList is still live
+          b_painted = true
+        end)
+      end)
+      gc.collect()
+    end)
+  end)
+  test.assert(b_painted, "B's paint ran inside A's paint")
+  test.assert(both_published, "both contexts were published while B painted")
+  test.assert(refused == "callback.reentry", "A's widgets are refused inside its paint, got " .. refused)
+  test.assert(not cbw.published(a) and not cbw.published(b), "nothing stays registered")
+  test.assert(off.near(off.pixel(a:render_rgba(), 480, 50, 50), RED, 2), "A drew through its own list")
+  test.assert(off.near(off.pixel(b:render_rgba(), 100, 50, 50), BLUE, 2), "B drew through its own list")
+end
+
+-- Addendum §2: a publication the runtime refuses to enter leaves no registry entry behind.
+function test_failed_publication_entry_rolls_back(_: test.Context)
+  const a = off.context()
+  defer a:close()
+  const b = off.context()
+  defer b:close()
+  const err, registered, reached = cbw.exhaust_publications(a, b, 500)
+  test.assert(err ~= nil, "the runtime refused a publication before 500 levels")
+  test.assert(reached > 1 and reached < 500, "the refusal came after some nesting, at " .. reached)
+  test.assert(not registered, "the refused context was never registered")
+  test.assert(not cbw.published(a) and not cbw.published(b), "the registry is empty after unwinding")
+  test.assert(cbw.depth(a) == 0 and cbw.depth(b) == 0, "depths are back to zero")
+  a:frame(function (u: cui.Context)
+    draw.canvas(u, "c", cui.px(10.0), cui.px(10.0), function (d: draw.DrawList, w: float, h: float)
+      d:rect(0.0, 0.0, w, h, RED)
+    end)
+  end)
+end
+
+-- Refusals ---------------------------------------------------------------------------------
+
+function test_unpublished_callbacks_are_refused_and_reported(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local painted = false
+  ui:begin_frame()
+  draw.canvas(ui, "c", cui.px(10.0), cui.px(10.0), function (_: draw.DrawList, _w: float, _h: float)
+    painted = true
+  end)
+  off.expect_error("callback.refused", function () cbw.end_frame_unpublished(ui) end)
+  test.assert(not painted, "a refused paint never ran")
+  test.assert(not cbw.published(ui), "nothing registered")
+  ui:frame(function (u: cui.Context)
+    draw.canvas(u, "c", cui.px(10.0), cui.px(10.0), function (_: draw.DrawList, _w: float, _h: float)
+      painted = true
+    end)
+  end)
+  test.assert(painted, "the next frame paints normally")
+end
+
+function test_stale_userdata_is_refused(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local called = false
+  local text = "unset"
+  off.expect_error("callback.refused", function ()
+    text = cbw.stale_label(ui, function (_: float): string called = true; return "stale" end)
+  end)
+  test.assert(not called, "a callback from a previous frame never runs")
+end
+
+-- Labels, tree tables, file lists ---------------------------------------------------------
+
+function test_label_marshalling_truncates_whole_utf8(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:begin_frame()
+  defer ui:end_frame()
+  const label = function (v: float): string return "h\u{E9}llo " .. v end
+  test.assert(cbw.label(ui, label, 2.5, 32, true) == "h\u{E9}llo 2.5", "fits")
+  test.assert(cbw.label(ui, label, 2.5, 7, true) == "h\u{E9}llo", "truncated to 6 bytes")
+  test.assert(cbw.label(ui, label, 2.5, 3, true) == "h", "never splits a UTF-8 sequence")
+  test.assert(cbw.label(ui, label, 2.5, 1, true) == "", "room only for the terminator")
+  local text = "unset"
+  off.expect_error("callback.refused", function () text = cbw.label(ui, label, 1.0, 16, false) end)
+  local caught: value = nil
+  do
+    cbw.label(ui, function (_: float): string raise "label failed" end, 1.0, 16, true)
+  catch
+    caught = error
+  end
+  test.assert(caught == "label failed", "a label error is raised after the call")
+end
+
+function test_axis_labels_run_inside_end_frame(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local calls = 0
+  ui:frame(function (u: cui.Context)
+    cbw.event_track(u, "track", function (v: float): string
+      calls = calls + 1
+      return "t" .. v
+    end)
+  end)
+  test.assert(calls > 0, "the axis labels were produced while the frame ended")
+  local caught: value = nil
+  do
+    ui:frame(function (u: cui.Context)
+      cbw.event_track(u, "track", function (_: float): string raise "axis failed" end)
+    end)
+  catch
+    caught = error
+  end
+  test.assert(caught == "axis failed", "a paint-time label error is raised from the frame end")
+end
+
+function test_tree_callbacks_share_one_userdata(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:begin_frame()
+  defer ui:end_frame()
+  local seen_target = -1
+  local seen_where = -1
+  const text, allowed = cbw.tree(ui, function (node: integer): string return "node" .. node end,
+    function (target: integer, where: integer): boolean
+      seen_target = target
+      seen_where = where
+      return target == 7
+    end, 5, 7, 2)
+  test.assert(text == "node5", "label through slot 0, got " .. text)
+  test.assert(allowed and seen_target == 7 and seen_where == 2, "can_drop through slot 1")
+end
+
+function test_file_list_fills_entries_and_names(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:begin_frame()
+  defer ui:end_frame()
+  local seen_path = ""
+  const list = function (path: string, _hidden: boolean): {cui.FileEntry}
+    seen_path = path
+    return { cui.FileEntry("a.txt", false, 10, 0), cui.FileEntry("docs", true, 0, 0),
+             cui.FileEntry("b.png", false, 20, 0) }
+  end
+  const n, names = cbw.file_list(ui, list, 8, 64)
+  test.assert(seen_path == "/data", "the list closure got the path")
+  test.assert(n == 3 and names[1] == "a.txt" and names[2] == "docs" and names[3] == "b.png", "three entries")
+  const capped, capped_names = cbw.file_list(ui, list, 2, 64)
+  test.assert(capped == 2 and #capped_names == 2, "at most cap entries")
+  const overflow, _ = cbw.file_list(ui, list, 8, 8)
+  test.assert(overflow == -1, "a full name buffer reports -1")
+end
+
+function test_file_browser_lists_through_the_closure(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const path = cui.TextBuffer("/virtual")
+  const asked: {string} = {}
+  const list = function (dir: string, _hidden: boolean): {cui.FileEntry}
+    asked[#asked + 1] = dir
+    return { cui.FileEntry("one.txt", false, 1, 0), cui.FileEntry("two", true, 0, 0) }
+  end
+  local failed = true
+  off.frames(ui, 2, function (u: cui.Context) failed = cbw.file_browser(u, "fb", path, list) end)
+  test.assert(#asked > 0, "the browser listed through the Titan closure")
+  test.assert(strings.find(asked[1], "virtual", 1, true) ~= nil, "for the browsed folder, got " .. asked[1])
+  test.assert(not failed, "the folder was readable")
+end
+
+-- §4.7: with a hook, a canvas and an image installed, every public Context method completes
+-- without a refused callback (a refusal would raise callback.refused).
+function test_every_context_method_is_published(_: test.Context)
+  const ui = off.context()
+  local focus_events = 0
+  ui:set_input_hook(function (ev: cui.InputEvent): boolean
+    if ev.kind == cui.INPUT_FOCUS then focus_events = focus_events + 1 end
+    return false
+  end)
+  const image = draw.create_image(ui, 1, 1, "\xff\x00\x00\xff")
+  image:update(0, 0, 1, 1, "\x00\xff\x00\xff")
+  const body = function (u: cui.Context)
+    draw.canvas(u, "c", cui.px(20.0), cui.px(20.0), function (d: draw.DrawList, w: float, h: float)
+      d:image(image, 0.0, 0.0, w, h)
+    end)
+  end
+  ui:input_mouse_move(3.0, 3.0)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  ui:input_scroll(0.0, 1.0)
+  ui:input_key(cui.KEY_A, true)
+  ui:input_key(cui.KEY_A, false)
+  ui:input_text("t")
+  ui:input_focus(false)
+  ui:input_focus(true)
+  ui:input_touch(1, true, 4.0, 4.0)
+  ui:input_touch_move(1, 5.0, 5.0)
+  ui:input_touch_cancel(1)
+  ui:input_mouse_leave()
+  ui:frame(body)
+  ui:begin_frame()
+  body(ui)
+  image:close()
+  ui:end_frame()
+  test.assert(#ui:render_rgba() == 480 * 360 * 4, "render")
+  ui:set_viewport(200, 100)
+  ui:frame(function (u: cui.Context) controls.label(u, "resized") end)   -- the image is closed now
+  ui:close()
+  test.assert(focus_events == 2, "the hook saw both focus changes, got " .. focus_events)
+end

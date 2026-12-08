@@ -1,0 +1,377 @@
+--- N2 embedded waits (design §5.4, binding addendum §3-§4): the owner Task waits for input inside
+-- the async scheduler, wakes for redraw requests from other Tasks and threads, for close and for
+-- cancellation, and never starves other Tasks while animating. Native windows (the headless
+-- backend, X11 under Xvfb, Wayland under a compositor); every case skips unless `frame()` waits
+-- embedded. Run this executable under an external watchdog (`timeout 120`): without the
+-- embedded wait, the first cases block in C forever.
+
+local async = import "async"
+local cui = import "cui"
+local app = import "cui.app"
+local controls = import "cui.controls"
+local draw = import "cui.draw"
+local os = import "os"
+local strings = import "string"
+local test = import "test"
+local theme = import "cui.theme"
+local thread = import "thread"
+local timer = import "timer"
+
+local function describe(err: value): string
+  if err is cui.Error then return (err as cui.Error):text() end
+  return strings.tostring(err)
+end
+
+local function now_ms(): integer
+  return timer.monotonic_ns() // 1000000
+end
+
+local function no_backend(err: value)
+  if os.getenv("CUI_REQUIRE_APP") == "1" then
+    raise "app.create failed in a required cell: " .. describe(err)
+  end
+  test.skip("no window backend available: " .. describe(err))
+end
+
+-- A hidden window that skips the case unless frame() waits embedded. Still windows
+-- (`continuous` false) return from frame() only on input, a redraw request or a deadline.
+local function open(title: string, continuous: boolean): app.App
+  do
+    const window = app.create { title = title, width = 320, height = 240, hidden = true, continuous = continuous }
+    const mode = window:wake_mode()
+    if mode ~= "embedded" then
+      window:close()
+      test.skip("embedded waits only (X11, Wayland, headless), got " .. mode)
+    end
+    theme.set_reduced_motion(window:ui(), true)
+    return window
+  catch
+    if error is cui.Error then no_backend(error) end
+    raise error, traceback
+  end
+  raise "unreachable"
+end
+
+local function label_body(ui: cui.Context)
+  controls.label(ui, "wake test")
+end
+
+-- A few requested frames, the last one left open.
+local function settle(window: app.App)
+  for _ = 1, 3 do
+    window:request_redraw()
+    test.assert(window:frame(), "settle frame")
+    label_body(window:ui())
+  end
+end
+
+-- Quits `window` after `ms` unless stopped first, so a lost wake fails the case instead of hanging it.
+local function watchdog(window: app.App, ms: integer): async.Task<|integer, value|>
+  return async.run<|integer, value|>(function (): integer
+    timer.sleep(ms)
+    if not window:is_closed() then window:quit() end
+    return 0
+  end)
+end
+
+local function stop(task: async.Task<|integer, value|>)
+  task:cancel()
+  async.join(task)
+end
+
+-- E1: a Task made ready by the frame body (no input, timer or I/O) runs while the owner waits,
+-- and its request_redraw ends the wait.
+function test_ready_task_behind_owner_wakes_frame(_: test.Context)
+  const window = open("e1", false)
+  defer window:close()
+  settle(window)
+  local flag = false
+  const producer = async.run<|integer, value|>(function (): integer
+    flag = true
+    window:request_redraw()
+    return 0
+  end)
+  const dog = watchdog(window, 3000)
+  const t0 = now_ms()
+  const ok = window:frame()
+  const elapsed = now_ms() - t0
+  stop(dog)
+  async.join(producer)
+  test.assert(ok and flag, "the producer ran and the frame began")
+  test.assert(elapsed < 500, "the redraw request ended the wait after " .. elapsed .. " ms")
+end
+
+-- E2: an idle window takes no frames and (almost) no CPU.
+function test_idle_window_sleeps(_: test.Context)
+  const window = open("e2", false)
+  defer window:close()
+  settle(window)
+  const closer = async.run<|integer, value|>(function (): integer
+    timer.sleep(1000)
+    window:quit()
+    return 0
+  end)
+  const cpu0 = os.clock()
+  local frames = 0
+  while window:frame() do
+    frames = frames + 1
+    label_body(window:ui())
+  end
+  const cpu_ms = (os.clock() - cpu0) * 1000.0
+  async.join(closer)
+  test.assert(frames <= 1, "frames while idle for 1 s: " .. frames)
+  test.assert(cpu_ms < 50.0, "process CPU while idle for 1 s: " .. cpu_ms .. " ms")
+end
+
+-- E3 (binding addendum §3): after a slow present, an overdue timer's Task runs before the next
+-- frame of a continuously animating window begins.
+function test_overdue_timer_runs_before_next_frame(_: test.Context)
+  const window = open("e3", true)
+  defer window:close()
+  settle(window)
+  local ran = false
+  local armed_at = 0
+  local ran_at = 0
+  -- A ticker, not timer.sleep: sleep closes its timer (one more loop turn) before returning.
+  const sleeper = async.run<|integer, value|>(function (): integer
+    const ticker = timer.ticker(60)
+    defer ticker:close()
+    armed_at = now_ms()
+    if ticker:tick() then
+      ran = true
+      ran_at = now_ms()
+    end
+    return 0
+  end)
+  test.assert(window:frame(), "a frame that lets the sleeper arm its timer")
+  label_body(window:ui())
+  test.assert(armed_at > 0 and not ran, "the timer is armed and not due yet")
+  local painted_at = 0
+  draw.canvas(window:ui(), "slow", cui.px(10.0), cui.px(10.0), function (_: draw.DrawList, _w: float, _h: float)
+    const deadline = now_ms() + 120
+    while now_ms() < deadline do end                    -- the present takes 120 ms
+    painted_at = now_ms()
+  end)
+  test.assert(window:frame(), "the frame after the slow present")
+  const began_at = now_ms()
+  test.assert(ran, "the overdue timer's Task ran before the next frame began (armed " .. armed_at .. ", painted "
+    .. (painted_at - armed_at) .. " ms later, frame began at +" .. (began_at - armed_at) .. ", ran at +"
+    .. (ran_at - armed_at) .. ")")
+  async.join(sleeper)
+end
+
+-- Binding addendum §3 (mandatory): continuous animation, a ready-only peer and a timer peer all
+-- make progress.
+function test_continuous_animation_shares_the_scheduler(_: test.Context)
+  const window = open("fair", true)
+  defer window:close()
+  settle(window)
+  local running = true
+  local yields = 0
+  local ticks = 0
+  const yielder = async.run<|integer, value|>(function (): integer
+    while running do
+      yields = yields + 1
+      async.yield()
+    end
+    return 0
+  end)
+  const ticker = async.run<|integer, value|>(function (): integer
+    while running do
+      timer.sleep(5)
+      ticks = ticks + 1
+    end
+    return 0
+  end)
+  const start = now_ms()
+  local frames = 0
+  while now_ms() - start < 600 do
+    test.assert(window:frame(), "animation frame")
+    frames = frames + 1
+    const phase = (frames % 10) / 10.0
+    draw.canvas(window:ui(), "spin", cui.px(40.0), cui.px(40.0), function (d: draw.DrawList, w: float, h: float)
+      d:rect(0.0, 0.0, w * phase, h, cui.COLOR_ACCENT)
+    end)
+  end
+  running = false
+  async.join(yielder)
+  async.join(ticker)
+  test.assert(frames >= 10, "frames in 600 ms: " .. frames)
+  test.assert(yields >= 10, "the ready-only peer progressed: " .. yields)
+  test.assert(ticks >= 10, "the timer peer progressed: " .. ticks)
+end
+
+-- E4: libuv activity that does not ask for a frame does not wake a still window.
+function test_unrelated_activity_does_not_wake(_: test.Context)
+  const window = open("e4", false)
+  defer window:close()
+  settle(window)
+  local running = true
+  local ticks = 0
+  const ticker = async.run<|integer, value|>(function (): integer
+    while running do
+      timer.sleep(10)
+      ticks = ticks + 1
+    end
+    return 0
+  end)
+  const closer = async.run<|integer, value|>(function (): integer
+    timer.sleep(500)
+    window:quit()
+    return 0
+  end)
+  local frames = 0
+  while window:frame() do
+    frames = frames + 1
+    label_body(window:ui())
+  end
+  running = false
+  async.join(ticker)
+  async.join(closer)
+  test.assert(ticks >= 20, "the timer Task ran: " .. ticks)
+  test.assert(frames <= 1, "frames woken by unrelated timers: " .. frames)
+end
+
+-- Redraw requests from another Task drive one frame each.
+function test_redraw_requests_drive_frames(_: test.Context)
+  const window = open("redraws", false)
+  defer window:close()
+  settle(window)
+  local requests = 0
+  const requester = async.run<|integer, value|>(function (): integer
+    for _ = 1, 10 do
+      timer.sleep(30)
+      requests = requests + 1
+      window:request_redraw()
+    end
+    timer.sleep(30)
+    window:quit()
+    return 0
+  end)
+  local frames = 0
+  while window:frame() do
+    frames = frames + 1
+    label_body(window:ui())
+  end
+  async.join(requester)
+  test.assert(requests == 10, "requests: " .. requests)
+  test.assert(frames >= 8 and frames <= 13, "one frame per request, got " .. frames)
+end
+
+-- E5: a request made before the wait (here in the frame body) is not lost.
+function test_request_before_wait_is_kept(_: test.Context)
+  const window = open("e5", false)
+  defer window:close()
+  settle(window)
+  window:request_redraw()
+  const dog = watchdog(window, 3000)
+  const t0 = now_ms()
+  const ok = window:frame()
+  const elapsed = now_ms() - t0
+  stop(dog)
+  test.assert(ok and elapsed < 200, "the earlier request began a frame after " .. elapsed .. " ms")
+end
+
+-- E6: close from another Task while the owner waits: frame() returns false, the window gate is free.
+function test_close_while_parked(_: test.Context)
+  const window = open("e6", false)
+  defer window:close()
+  settle(window)
+  const closer = async.run<|integer, value|>(function (): integer
+    timer.sleep(100)
+    window:close()
+    return 0
+  end)
+  const t0 = now_ms()
+  const ok = window:frame()
+  const elapsed = now_ms() - t0
+  async.join(closer)
+  test.assert(not ok and window:is_closed(), "frame() returned false for the closed window")
+  test.assert(elapsed >= 80 and elapsed < 1000, "returned after " .. elapsed .. " ms")
+  const again = app.create { title = "e6-again", width = 160, height = 120, hidden = true }
+  again:close()
+end
+
+-- Window calls from another Task while the owner waits (they cancel CUI's prepared wait) wake
+-- the owner, which prepares again and keeps waiting. (`set_title` would also ask for a frame.)
+function test_window_calls_while_parked(_: test.Context)
+  const window = open("calls", false)
+  defer window:close()
+  settle(window)
+  local calls = 0
+  const caller = async.run<|integer, value|>(function (): integer
+    for _ = 1, 5 do
+      timer.sleep(20)
+      const size = window:size()
+      const state = window:window_state()                -- (kiosk compositors report fullscreen windows)
+      if size.x > 0.0 and state >= 0 then calls = calls + 1 end
+    end
+    timer.sleep(20)
+    window:request_redraw()
+    return 0
+  end)
+  const dog = watchdog(window, 3000)
+  const t0 = now_ms()
+  const ok = window:frame()
+  const elapsed = now_ms() - t0
+  stop(dog)
+  async.join(caller)
+  test.assert(ok and calls == 5, "the owner kept waiting through 5 window calls (ok " .. strings.tostring(ok)
+    .. ", calls " .. calls .. ", " .. elapsed .. " ms)")
+  test.assert(elapsed >= 100 and elapsed < 1000, "and began the frame on the redraw request after " .. elapsed .. " ms")
+end
+
+-- E7: a worker thread's completion reaches the window through a Task's request_redraw.
+function test_thread_completion_wakes_frame(_: test.Context)
+  const window = open("e7", false)
+  defer window:close()
+  settle(window)
+  local requested_at = 0
+  const relay = async.run<|integer, value|>(function (): integer
+    const worker = thread.spawn(function (): integer
+      const deadline = timer.monotonic_ns() + 50000000
+      while timer.monotonic_ns() < deadline do end
+      return 1
+    end)
+    async.join(worker:task())
+    requested_at = now_ms()
+    window:request_redraw()
+    return 0
+  end)
+  const dog = watchdog(window, 3000)
+  const ok = window:frame()
+  const latency = now_ms() - requested_at
+  stop(dog)
+  async.join(relay)
+  test.assert(ok and requested_at > 0, "the relay requested the frame")
+  test.assert(latency <= 40, "the frame began " .. latency .. " ms after the request")
+end
+
+-- Cancelling the owner while it waits stops the wait; its `defer close()` frees the window gate.
+function test_cancelled_owner_releases_the_window(_: test.Context)
+  local mode = ""
+  local create_error: value = nil
+  const owner = async.run<|integer, value|>(function (): integer
+    local window: app.App? = nil
+    do
+      window = app.create { title = "cancel", width = 320, height = 240, hidden = true }
+    catch
+      create_error = error
+      return 0
+    end
+    const w = window as app.App
+    defer w:close()
+    mode = w:wake_mode()
+    while w:frame() do controls.label(w:ui(), "parked") end
+    return 0
+  end)
+  timer.sleep(300)
+  owner:cancel()
+  const st = async.join(owner)
+  if create_error ~= nil then no_backend(create_error) end
+  if mode ~= "embedded" then test.skip("embedded waits only, got " .. mode) end
+  const cancelled, _ = st:has_cancelled()
+  test.assert(cancelled, "the waiting owner was cancelled: " .. st:as_string())
+  const again = app.create { title = "cancel-again", width = 160, height = 120, hidden = true }
+  again:close()
+end

@@ -1,0 +1,96 @@
+--- `app.create { backend = ... }` (design §6.5, Titan side): an explicit backend is honored or
+-- refused with CUI's reason, and a refusal leaves the window gate free.
+
+local cui = import "cui"
+local app = import "cui.app"
+local os = import "os"
+local strings = import "string"
+local test = import "test"
+
+local function describe(err: value): string
+  if err is cui.Error then return (err as cui.Error):text() end
+  return strings.tostring(err)
+end
+
+-- The backend `auto` selects, or a skip when no window can be opened here.
+local function auto_backend(): string
+  do
+    const window = app.create { title = "auto", width = 160, height = 120, hidden = true }
+    const name = window:backend()
+    window:close()
+    return name
+  catch
+    if os.getenv("CUI_REQUIRE_APP") == "1" then
+      raise "app.create failed in a required cell: " .. describe(error)
+    end
+    test.skip("no window backend available: " .. describe(error))
+  end
+  raise "unreachable"
+end
+
+function test_explicit_backend_is_honored(_: test.Context)
+  const name = auto_backend()
+  test.assert(name ~= "", "auto selected a backend")
+  const window = app.create { title = "explicit", width = 160, height = 120, hidden = true, backend = name }
+  const selected = window:backend()
+  window:close()
+  test.assert(selected == name, "explicit " .. name .. " selected " .. selected)
+  const again = app.create { title = "auto-name", width = 160, height = 120, hidden = true, backend = "auto" }
+  const auto_selected = again:backend()
+  again:close()
+  test.assert(auto_selected == name, "\"auto\" selects " .. name .. ", got " .. auto_selected)
+end
+
+function test_unknown_backend_is_refused_and_frees_the_gate(_: test.Context)
+  const name = auto_backend()
+  local op = "<no error>"
+  local message = ""
+  do
+    const window = app.create { title = "nosuch", width = 160, height = 120, hidden = true, backend = "nosuch" }
+    window:close()
+  catch
+    if error is cui.Error then
+      op = (error as cui.Error).operation
+      message = (error as cui.Error).message
+    end
+  end
+  test.assert(op == "app.create", "an unknown backend raises app.create, got " .. op)
+  test.assert(strings.find(message, "nosuch", 1, true) ~= nil, "the message names the request: " .. message)
+  const window = app.create { title = "after", width = 160, height = 120, hidden = true }
+  test.assert(window:backend() == name, "the gate was released and auto still selects " .. name)
+  window:close()
+end
+
+-- Each Linux backend asked for by name either opens (and is the one used) or is refused with
+-- `app.create` and a reason naming it (no compositor, no display, a single-backend build);
+-- either way the gate stays usable. In a `linux` build, headless opens in any environment.
+function test_each_named_backend_opens_or_explains(_: test.Context)
+  const name = auto_backend()
+  const opened: {string} = {}
+  const names: {string} = { "wayland", "x11", "headless" }
+  for i = 1, #names do
+    const want = names[i]
+    local op = "<no error>"
+    local message = ""
+    do
+      const window = app.create { title = want, width = 160, height = 120, hidden = true, backend = want }
+      defer window:close()
+      test.assert(window:backend() == want, "backend " .. want .. " opened " .. window:backend())
+      window:request_redraw()
+      test.assert(window:frame(), "a frame on " .. want)
+      opened[#opened + 1] = want
+    catch
+      if not (error is cui.Error) then raise error, traceback end
+      op = (error as cui.Error).operation
+      message = (error as cui.Error).message
+    end
+    if op ~= "<no error>" then
+      test.assert(op == "app.create", want .. ": refused with app.create, got " .. op)
+      test.assert(strings.find(message, want, 1, true) ~= nil, want .. ": the reason names it: " .. message)
+    end
+  end
+  test.assert(#opened >= 1, "at least the auto backend (" .. name .. ") opens by name")
+  const window = app.create { title = "after-all", width = 160, height = 120, hidden = true }
+  test.assert(window:backend() == name, "auto still selects " .. name)
+  window:close()
+end

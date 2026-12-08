@@ -1,0 +1,215 @@
+--- Test-only, header-ful access to titan-cui's callback dispatch (private `import "cui.titan"`):
+-- drives CUI widgets that take C callbacks, calls trampolines the way CUI does, and inspects
+-- the exact-owner registry. Public signatures stay header-free.
+-- @module support.cbwidgets
+local cui = import "cui.titan"
+
+--- Whether `ui` currently has a live publication (is in the exact-owner registry).
+-- @param ui Context.
+-- @return True while published.
+function published(ui: cui.Context): boolean
+  const serial: integer = ui.dispatch.serial
+  return cui.owner_of(serial) ~= nil
+end
+
+--- Live publications of `ui` (the C-visible depth).
+-- @param ui Context.
+-- @return Depth.
+function depth(ui: cui.Context): integer
+  return ui.dispatch.depth
+end
+
+local function try_inner(inner: cui.Context, state: {string: value})
+  do
+    cui.publish(inner, function () end)
+  catch
+    state["error"] = error
+    state["inner_registered"] = published(inner)
+  end
+end
+
+local function nest(outer: cui.Context, inner: cui.Context, n: integer, state: {string: value})
+  try_inner(inner, state)
+  if state["error"] ~= nil or n == 0 then
+    state["depth"] = depth(outer)
+    return
+  end
+  cui.publish(outer, function () nest(outer, inner, n - 1, state) end)
+end
+
+--- Publish `outer` ever deeper, trying one publication of `inner` at every level, until the
+-- runtime refuses to publish (or `limit` levels). Returns the refusal error (nil if none), whether
+-- `inner` was registered when its publication failed, and the outer depth reached.
+-- @param outer Context nested repeatedly.
+-- @param inner Context whose publication eventually fails.
+-- @param limit Maximum nesting.
+-- @return Error or nil, inner registered at failure, depth reached.
+function exhaust_publications(outer: cui.Context, inner: cui.Context, limit: integer): (value, boolean, integer)
+  const state: {string: value} = {}
+  state["inner_registered"] = false
+  state["depth"] = 0
+  nest(outer, inner, limit, state)
+  const registered: boolean = state["inner_registered"]
+  const reached: integer = state["depth"]
+  return state["error"], registered, reached
+end
+
+--- End the open frame of an offscreen context WITHOUT publishing it, so CUI's paint callbacks
+-- are refused, then consume the latch as the real entry points do (raises callback.refused).
+-- @param ui Offscreen context with an open frame.
+function end_frame_unpublished(ui: cui.Context)
+  cui.host_begin(ui)
+  ffi.cui_end_frame(ui.raw)
+  cui.set_state(ui, cui.STATE_IDLE)
+  ui.ended_once = true
+  cui.release_roots(ui)
+  cui.rethrow(ui)
+end
+
+-- Labels ---------------------------------------------------------------------------
+
+local function read_label(user: foreign *void, v: float, cap: integer): string
+  const out: owned char[] = foreign char.new_array(cap + 1)
+  cui.label_tramp(user, v, out, cap)
+  const p: foreign *char = out
+  return p as string
+end
+
+--- Register `label` for this frame and call it through `label_tramp` with a `cap`-byte buffer,
+-- inside a publication when `publish` (as CUI's paint does), else unpublished. The latch is
+-- consumed afterwards (raises the label's error, or callback.refused).
+-- @param ui Context with an open frame.
+-- @param label Label closure.
+-- @param v Value passed to it.
+-- @param cap Output capacity including the terminator.
+-- @param publish Whether the call runs inside a publication.
+-- @return The text CUI received.
+function label(ui: cui.Context, label: function(float): string, v: float, cap: integer, publish: boolean): string
+  const user = cui.axis_user(ui, label)
+  local text = ""
+  cui.host_begin(ui)
+  if publish then
+    cui.publish(ui, function () text = read_label(user, v, cap) end)
+  else
+    text = read_label(user, v, cap)
+  end
+  cui.rethrow(ui)
+  return text
+end
+
+--- Register `label` in this frame and keep a copy of its userdata, call it from the NEXT frame
+-- (a stale generation, published), then consume the latch (raises callback.refused).
+-- @param ui Offscreen context, IDLE.
+-- @param label Label closure.
+-- @return The text CUI received (refusal default).
+function stale_label(ui: cui.Context, label: function(float): string): string
+  ui:begin_frame()
+  const copy: owned *cui_titan_cb_user = foreign cui_titan_cb_user.new()
+  const user = cui.axis_user(ui, label)
+  ffi.memcpy(copy, user, foreign cui_titan_cb_user.sizeof)
+  ui:end_frame()
+  ui:begin_frame()
+  defer ui:end_frame()
+  local text = "unchanged"
+  cui.host_begin(ui)
+  cui.publish(ui, function () text = read_label(copy, 1.0, 16) end)
+  cui.rethrow(ui)
+  return text
+end
+
+-- Tree tables ----------------------------------------------------------------------
+
+--- One userdata for both tree callbacks; calls `label(node)` and `can_drop(target, where)` through
+-- the trampolines CUI uses, inside one publication, then consumes the latch.
+-- @param ui Context with an open frame.
+-- @return The label text and the drop answer.
+function tree(ui: cui.Context, label: (function(integer): string)?, can_drop: (function(integer, integer): boolean)?,
+              node: integer, target: integer, where: integer): (string, boolean)
+  const user = cui.tree_user(ui, label, can_drop)
+  local text = ""
+  local allowed = false
+  cui.host_begin(ui)
+  cui.publish(ui, function ()
+    const p = cui.tree_label_tramp(user, node)
+    text = p as string
+    allowed = cui.tree_drop_tramp(user, target, where)
+  end)
+  cui.rethrow(ui)
+  return text, allowed
+end
+
+-- File lists ----------------------------------------------------------------------
+
+--- `cui_file_browser_ex` on `path` with a Titan file-list closure, published like a generated
+-- widget call. Returns whether the folder could not be read.
+-- @param ui Context with an open frame.
+-- @param id Widget id.
+-- @param path Folder storage (edited by the browser).
+-- @param list File-list closure.
+-- @return The browser's error flag.
+function file_browser(ui: cui.Context, id: string, path: cui.TextBuffer,
+                      list: function(string, boolean): {cui.FileEntry}): boolean
+  const raw = cui.raw_of(ui)
+  const user = cui.file_list_user(ui, list)
+  const key = cui.cstr(raw, id)
+  local failed = false
+  cui.host_begin(ui)
+  cui.publish(ui, function ()
+    local o = foreign cui_file_browser_opts.new()
+    o.list = cui.file_list_tramp
+    o.list_user = user
+    o.no_places = true
+    const r = ffi.cui_file_browser_ex(raw, key, path:c_ptr(), path:c_cap(), o)
+    failed = r.error
+  end)
+  path:after_edit()
+  cui.rethrow(ui)
+  return failed
+end
+
+--- Fill `cap` entries and `names_cap` name bytes through `file_list_tramp` (published) and
+-- return the count it reports plus the names it wrote.
+-- @param ui Context with an open frame.
+-- @param list File-list closure.
+-- @param cap Entry capacity.
+-- @param names_cap Name buffer capacity.
+-- @return Count (-1 on error) and the names.
+function file_list(ui: cui.Context, list: function(string, boolean): {cui.FileEntry}, cap: integer,
+                   names_cap: integer): (integer, {string})
+  const user = cui.file_list_user(ui, list)
+  const names: {string} = {}
+  local count = 0
+  cui.host_begin(ui)
+  cui.publish(ui, function ()
+    const out: owned cui_file_entry[] = foreign cui_file_entry.new_array(cap)
+    const buf: owned char[] = foreign char.new_array(names_cap)
+    const n: integer = cui.file_list_tramp(user, "/data", out, cap, buf, names_cap, false)
+    count = n
+    for i = 1, n do
+      const p: foreign const *char = out[i - 1].name
+      names[i] = p as string
+    end
+  end)
+  cui.rethrow(ui)
+  return count, names
+end
+
+-- Event track (an axis-label callback CUI calls while painting, inside end_frame) -----------
+
+--- `cui_event_track_ex` with a Titan axis-label closure; the labels are produced during the
+-- frame's end.
+-- @param ui Context with an open frame.
+-- @param id Widget id.
+-- @param label Axis-label closure.
+function event_track(ui: cui.Context, id: string, label: function(float): string)
+  const raw = cui.raw_of(ui)
+  const user = cui.axis_user(ui, label)
+  const times: owned double[] = foreign double.new_array(4)
+  times[0] = 8.0
+  times[1] = 12.0
+  local count: foreign int = 2
+  local o = foreign cui_event_track_opts.new()
+  o.label = cui.label_tramp
+  o.label_user = user
+  ffi.cui_event_track_ex(raw, cui.cstr(raw, id), times, count, 4, 6.0, 30.0, o)
+end
