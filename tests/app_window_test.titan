@@ -13,6 +13,7 @@ local os = import "os"
 local strings = import "string"
 local test = import "test"
 local theme = import "cui.theme"
+local thread = import "thread"
 local timer = import "timer"
 local off = import "support.offscreen"
 
@@ -204,10 +205,37 @@ function test_resize_and_failed_capture(_: test.Context)
   end
 end
 
--- §11.2: with CUI_SCALE=2 the window reports dpi scale 2 and captures its physical size.
+-- §11.2 / P1C-11: with CUI_SCALE=2 present BEFORE process startup (required on Windows so UCRT
+-- getenv observes it, without mutating the parent process's environment), the window reports
+-- dpi scale 2 and captures its physical size.
 function test_hidpi_capture(_: test.Context)
-  os.setenv("CUI_SCALE", "2")
-  defer os.unsetenv("CUI_SCALE")
+  if os.getenv("CUI_HIDPI_CHILD") ~= "1" then
+    const proc = os.spawn(
+      os.exepath(),
+      { "--filter=^app_window_test[.]test_hidpi_capture$" },
+      os.with_parent_stdin,
+      os.with_merged_output,
+      os.with_env("CUI_SCALE", "2"),
+      os.with_env("CUI_HIDPI_CHILD", "1")
+    )
+    const buf = strings.writer()
+    const stdout? = proc.stdout
+    if stdout ~= nil then
+      defer stdout:close()
+      while true do
+        const chunk? = stdout:read()
+        if chunk == nil then break end
+        buf:write(chunk)
+      end
+    end
+    const out = buf:drain()
+    const st = proc:wait()
+    test.assert(st.code == 0 and st.signal_number == 0,
+      "HiDPI child failed (code=" .. st.code .. ", sig=" .. st.signal_number .. "):\n" .. out)
+    test.assert(strings.find(out, "0 tests ran", 1, true) == nil,
+      "HiDPI child ran no tests:\n" .. out)
+    return
+  end
   const window = create_app("hidpi", 200, 150, nil, 100)
   defer window:close()
   settle(window, 3, label_body)
@@ -220,6 +248,26 @@ function test_hidpi_capture(_: test.Context)
     test.assert(shot.width == (size.x * 2.0 + 0.5) // 1 and shot.height == (size.y * 2.0 + 0.5) // 1,
       "capture " .. shot.width .. "x" .. shot.height .. " is twice the " .. size.x .. "x" .. size.y .. " points")
   end
+end
+
+-- P1C-1: atomic process-wide single-App slot refuses a concurrent native worker OS thread.
+function test_single_app_refuses_other_os_thread(_: test.Context)
+  const window = create_app("thread-gate")
+  defer window:close()
+  settle(window, 2, label_body)
+  const worker = thread.spawn(function (): string
+    local op = "<no error>"
+    do
+      const second = app.create { title = "worker-second", width = 160, height = 120, hidden = true }
+      second:close()
+    catch
+      op = error is cui.Error and (error as cui.Error).operation or "other"
+    end
+    return op
+  end)
+  const st = async.join(worker:task())
+  const ok, op? = st:has_succeeded()
+  test.assert(ok and op == "app.active", "other OS thread must see app.active, got " .. (op or "<failed>"))
 end
 
 -- P1C-6: window dimensions are validated before they reach a C int.

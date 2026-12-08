@@ -523,30 +523,32 @@ end
 
 -- Invocations sharing an output directory (`make -j build test examples`)
 -- update its archive and provider one at a time. The lock is the directory
--- <out>/.build_cui.lock, created atomically; its `owner` file names the
--- holder. A lock left by a killed holder is broken: on POSIX the recorded
--- process must still exist (`kill -0`); on Windows the holder keeps `owner`
--- open, and Windows refuses to delete an open file. The holder releases it on
--- success, on fail() and on a Lua error (see the end of this file).
+-- <out>/.build_cui.lock, created atomically via mkdir; its `owner` file names
+-- the holder for diagnostics. Waiters NEVER delete an existing lock (fail-closed:
+-- avoids any reclamation/handoff race); if the timeout expires, we print the
+-- recorded owner and ask the operator to verify no builder is running and remove
+-- the lock directory manually.
 local lock = { depth = 0 }
-
-local function lock_holder_alive(dir)   -- true, false (gone), nil (not recorded yet)
-   local owner = dir .. "/owner"
-   if WINDOWS then
-      if not exists(owner) then return nil end
-      return not os.remove(owner)
-   end
-   local pid = tonumber((read_file(owner) or ""):match("^(%d+)"))
-   if not pid then return nil end
-   return os.execute("kill -0 " .. pid .. " 2>/dev/null") == true
-end
 
 release_lock = function()
    if not lock.dir then return end
+   local dir, tok = lock.dir, lock.token
+   lock.dir, lock.token, lock.depth = nil, nil, 0
    if lock.file then lock.file:close(); lock.file = nil end
-   os.remove(lock.dir .. "/owner")
-   remove_dir(lock.dir)
-   lock.dir, lock.depth = nil, 0
+   local owner = read_file(dir .. "/owner")
+   if owner == nil or (tok and owner:find(tok, 1, true)) then
+      os.remove(dir .. "/owner")
+      remove_dir(dir)
+   end
+end
+
+local function lock_timeout_seconds()
+   local raw = os.getenv("CUI_LOCK_TIMEOUT")
+   if raw and raw ~= "" then
+      local n = tonumber(raw)
+      if n and n >= 0 then return n end
+   end
+   return 120
 end
 
 local function with_output_lock(o, fn)
@@ -554,29 +556,32 @@ local function with_output_lock(o, fn)
    if lock.depth == 1 then
       mkdir_p(o.out)
       local dir = o.out .. "/.build_cui.lock"
+      local timeout = lock_timeout_seconds()
       local waited, told = 0, false
       while not make_dir(dir) do
-         local alive = lock_holder_alive(dir)
-         if alive == false or (alive == nil and waited >= 10) then
-            os.remove(dir .. "/owner")
-            remove_dir(dir)
-         else
-            if waited >= 2 and not told then
-               io.stderr:write("build_cui: waiting for another build_cui using ", o.out,
-                  " (if none is running, remove ", dir, ")\n")
-               told = true
-            end
-            if WINDOWS then os.execute("ping -n 2 127.0.0.1 >NUL") else os.execute("sleep 0.2") end
-            waited = waited + (WINDOWS and 1 or 0.2)
+         if waited >= timeout then
+            local owner = (read_file(dir .. "/owner") or "unknown"):gsub("%s+$", "")
+            fail(("timed out after %.1fs waiting for output lock %s (owner: %s); "
+               .. "verify no build_cui/titanc process is still running, then remove %s"):format(
+               waited, dir, owner, dir))
          end
+         if waited >= 2 and not told then
+            io.stderr:write("build_cui: waiting for another build_cui using ", o.out,
+               " (lock: ", dir, ")\n")
+            told = true
+         end
+         if WINDOWS then os.execute("ping -n 2 127.0.0.1 >NUL") else os.execute("sleep 0.2") end
+         waited = waited + (WINDOWS and 1 or 0.2)
       end
       lock.dir = dir
+      lock.token = invocation_token()
+      local stamp = ("pid=%s token=%s\n"):format(process_id(), lock.token)
       if WINDOWS then
          lock.file = io.open(dir .. "/owner", "w") or fail("cannot write " .. dir .. "/owner")
-         lock.file:write(invocation_token(), "\n")
+         lock.file:write(stamp)
          lock.file:flush()
       else
-         write_file(dir .. "/owner", process_id() .. "\n")
+         write_file(dir .. "/owner", stamp)
       end
    end
    local result = fn()
@@ -731,7 +736,7 @@ local function cmd_libcui(o)
       local p = SOURCES.platforms[o.platform]
       local argv = { o.titanc, "-q", "-c", "--incremental", "-j", tostring(o.jobs), "-o", objdir }
       if o.target == "browser" then append(argv, { "-T", "browser" }) end
-      append(argv, { "-I", vend .. "/include", "-I", vend .. "/src" })
+      append(argv, { "-I", vend .. "/include", "-I", vend .. "/src", "-I", ROOT .. "/src" })
       local extra_c = {}
       if p and p.wayland_protocols then
          local gen, srcs = wayland_protocols(o, p)
@@ -745,6 +750,7 @@ local function cmd_libcui(o)
       append(argv, { "--cflag=-Wno-unused-parameter", "--cflag=-Wno-missing-field-initializers" })
       local srcs = {}
       for _, rel in ipairs(c_sources(o)) do srcs[#srcs + 1] = vend .. "/" .. rel end
+      if o.target ~= "browser" then srcs[#srcs + 1] = ROOT .. "/src/cui/app/app_gate.c" end
       append(srcs, extra_c)
       for _, s in ipairs(srcs) do append(argv, { "--c-source", s }) end
       argv[#argv + 1] = "--print-c-objects"
@@ -1167,6 +1173,29 @@ local function cmd_self_test(o)
       else
          io.write("self-test: ", ar, " takes no response files; it gets the objects as arguments\n")
       end
+   end
+   -- fail-closed output lock: a pre-existing lock times out cleanly and is NEVER deleted by a waiter
+   do
+      local lroot = o.out .. "/self-test/lock-check"
+      local ldir = lroot .. "/.build_cui.lock"
+      mkdir_p(ldir)
+      local marker = "pid=999999 token=external-holder\n"
+      write_file(ldir .. "/owner", marker)
+      local prev_out = o.out
+      local ok_l, err_l = xpcall(function()
+         local ok_sub = run({ arg[-1] or "lua", ROOT .. "/scripts/build_cui.lua", "libcui",
+            "--output", lroot, "--titanc", o.titanc }, {
+            env = { "CUI_LOCK_TIMEOUT=0" },
+            allow_fail = true,
+            quiet = true,
+         })
+         same({ ok_sub and "acquired" or "timed-out" }, { "timed-out" }, "fail-closed lock refuses held dir")
+         same({ read_file(ldir .. "/owner") or "" }, { marker }, "fail-closed lock never deletes holder owner")
+      end, debug.traceback)
+      o.out = prev_out
+      os.remove(ldir .. "/owner")
+      remove_dir(ldir)
+      if not ok_l then fail(tostring(err_l)) end
    end
    if failures > 0 then fail(("self-test: %d of %d checks failed"):format(failures, checks)) end
    io.write(("self-test: %d checks passed\n"):format(checks))

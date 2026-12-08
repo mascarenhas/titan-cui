@@ -13,7 +13,7 @@ Programs that import `cui.app` run `main` as an async Task (the module imports `
 
 CUI's `cui_app_frame` ends the previous frame, presents it, waits for input or animation, and begins the next frame, all in one call. The wait happens inside C, so while it blocks, no other Titan Task runs. When `frame()` is called from a Task, before entering the wait it:
 
-1. lets the scheduler run: one `async.yield()` for every ready Task, then a zero-length timer wait so Tasks whose timers are already due run too, then up to 8 more passes while libuv still reports due work;
+1. lets the scheduler run: one `async.yield()` for every ready Task, then a zero-length timer wait so Tasks whose timers are already due run too, then up to 6 more passes (8 total) while libuv still reports due work;
 2. asks CUI to wake up within a bound: the next libuv timer deadline, capped at `async_poll_ms` (default 16 ms) when libuv has work pending, and `async_idle_ms` (default 100 ms) otherwise.
 
 The idle cap exists because a Task that is only waiting for the scheduler (not for a timer or I/O) is invisible to libuv; without the cap it could wait until the next input event.

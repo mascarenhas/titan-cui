@@ -82,6 +82,8 @@ windows_sdk() {
   : > "$priv/installer/titan_install.lua"
   printf 'return { tree = "%s", lua_dir = "%s", luarocks = "%s/bin/luarocks.exe", digests = "lib/titan/0.6/sdk-digests" }\n' \
     "${w//\\//}" "${w//\\//}" "${w//\\//}" > "$priv/installer/location.lua"
+  printf 'rocks_trees = { { name = "system", root = "%s" } }\nvariables = { LUA = "%s/bin/lua.exe" }\n' \
+    "${w//\\//}" "${w//\\//}" > "$p/etc/luarocks/config-5.5.lua"
   cat > "$p/bin/titanc.exe" << EOF
 #!/bin/sh
 if [ "\$1" = --print-root ]; then printf '%s\r\n' '$w'; exit 0; fi
@@ -89,6 +91,10 @@ touch $p/EXECUTED; exit 1
 EOF
   cat > "$p/bin/luarocks.exe" << EOF
 #!/bin/sh
+if [ "\${LUAROCKS_CONFIG:-}" != "${w//\\//}/etc/luarocks/config-5.5.lua" ]; then
+  echo "luarocks.exe: expected LUAROCKS_CONFIG=${w//\\//}/etc/luarocks/config-5.5.lua, got '\${LUAROCKS_CONFIG:-}'" >&2
+  exit 1
+fi
 case "\$*" in
   *"config deploy_bin_dir") printf '%s\r\n' '$w\\bin' ;;
   *"config deploy_lib_dir") printf '%s\r\n' '$w\\lib\\lua\\5.5' ;;
@@ -206,6 +212,11 @@ refuses "a missing titan-uninstall.bat (an extensionless script is not what runs
 wfresh; w=${s##*/}; sed -i.bak "s#tree = \"Z:/$w\"#tree = \"Z:/other\"#" "$s/lib/luarocks/rocks-5.5/titan/$version/installer/location.lua"
 rm "$s/lib/luarocks/rocks-5.5/titan/$version/installer/location.lua.bak"
 refuses "Windows installer state recording another tree" "location.lua refers to Z:/other" "$s" windows
+wfresh; LUAROCKS_CONFIG="Z:/other/etc/luarocks/config-5.5.lua" accepts "Windows ambient LUAROCKS_CONFIG scrubbed and rebound to scratch SDK config" "$s" windows
+wfresh; rm "$s/etc/luarocks/config-5.5.lua"
+refuses "Windows SDK missing etc/luarocks/config-5.5.lua" "missing Z:/${s##*/}/etc/luarocks/config-5.5.lua" "$s" windows
+wfresh; printf 'variables = { LUA = "Z:/other/bin/lua.exe" }\n' > "$s/etc/luarocks/config-5.5.lua"
+refuses "Windows config-5.5.lua pointing at another tree" "config-5.5.lua refers to Z:/other/bin/lua.exe" "$s" windows
 
 if ((failures)); then
   echo "package-smoke self-test: $failures check(s) failed" >&2

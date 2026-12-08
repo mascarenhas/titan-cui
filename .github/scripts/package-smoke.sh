@@ -229,11 +229,23 @@ root_c=$(canon_dir "$root") || die "titanc --print-root printed $root"
 
 # 6. LuaRocks, forced to this tree, deploys only inside it, runs the hooks'
 #    $(SCRIPTS_DIR) launchers checked above, and builds with this tree's Lua.
-#    (Unrelated default user-tree entries in its config are ignored: --tree is
-#    always passed.)
+#    On Windows the standalone luarocks.exe does not automatically locate
+#    <sdk>/etc/luarocks/config-5.5.lua after LUAROCKS_CONFIG was scrubbed, so
+#    verify that config file inside $sdk and bind LUAROCKS_CONFIG explicitly.
+lr_cfg=""
+if ((windows)); then
+  lr_cfg_raw="$sdk_u/etc/luarocks/config-5.5.lua"
+  [ -f "$lr_cfg_raw" ] || die "missing $sdk/etc/luarocks/config-5.5.lua"
+  lr_cfg=$(canon_file "$lr_cfg_raw") || die "cannot resolve $sdk/etc/luarocks/config-5.5.lua"
+  within "$lr_cfg" "$sdk" || die "$sdk/etc/luarocks/config-5.5.lua resolves to $lr_cfg, outside $sdk"
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    inside "$p" || die "$sdk/etc/luarocks/config-5.5.lua refers to $p, outside $sdk"
+  done < <(launcher_paths "$(to_unix "$lr_cfg")")
+fi
 lr() {
   if ((windows)); then
-    "$bin_u/luarocks.exe" --lua-version=5.5 --tree="$sdk" "$@"
+    LUAROCKS_CONFIG="$lr_cfg" "$bin_u/luarocks.exe" --lua-version=5.5 --tree="$sdk" "$@"
   else
     "$bin_u/luarocks" --tree="$sdk" "$@"
   fi
