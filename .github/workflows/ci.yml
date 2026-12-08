@@ -286,7 +286,7 @@ jobs:
 
       - name: Build, lint, and test
         run: |
-          make check-sources
+          make check-sources self-test
           make build
           make lint
           make test
@@ -471,6 +471,9 @@ jobs:
           unset LD
           sdk=$(cygpath -u "$TITAN_PREFIX")
           export PATH="$sdk/bin:/clang64/bin:$PATH"
+          # llvm-ar response files with Windows quoting (the package-smoke
+          # self-test emulates the Windows layout on Linux and macOS instead)
+          "$sdk/bin/lua.exe" scripts/build_cui.lua self-test
           make LUA="$sdk/bin/lua.exe" TITANC="$sdk/bin/titanc.exe" check-sources build test
 
       - name: Install, consume, and uninstall the titan-cui rock
@@ -512,3 +515,8 @@ jobs:
         run: |
           make LUA="$LUA" check-sources
           make LUA="$LUA" gen-check
+
+      # Flag splitting, response files and the archiver; package-smoke's
+      # preflight refusals on stand-in SDKs (Unix and emulated Windows layouts).
+      - name: Build script and package-smoke self-tests
+        run: make LUA="$LUA" self-test
