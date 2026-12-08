@@ -11,9 +11,15 @@ defer window:close()
 
 `close()` is idempotent. A garbage-collection finalizer is only a backstop for programs that forget; it goes through the same teardown as `close()`.
 
+Only one `App` can be open at a time: `app.create` raises `app.active` until the previous window is closed. An `App` you drop without closing keeps its window, and blocks the next `create`, until the collector finalizes it, so always close windows explicitly. Offscreen contexts have no such limit.
+
 ## Borrowed contexts
 
 `window:ui()` lends the window's `Context`. It keeps its `App` alive while you hold it, but you cannot close it or frame it yourself: `Context:close`, `begin_frame`, `end_frame`, `set_viewport` and `render_rgba` raise `context.borrowed` on a borrowed context. After `window:close()`, every use of the old context raises `context.closed`, and every `App` method except `close` and `is_closed` raises `app.closed`.
+
+## Closure scopes
+
+Closure containers (`layout.column { body = ... }`, `layout.split`, `ui:id_scope`, `overlay.dialog`, …) run your body between CUI's begin and end calls. While a body runs, the frame it belongs to cannot end or change: `frame()`, `screenshot()`, `close()`, `Context:end_frame()` and `Context:close()` raise `frame.scope`. This keeps every pointer CUI holds for the open container valid until its end call. With the `begin_*`/`end_*` pairs, keep each pair inside one frame yourself.
 
 ## Per-frame memory
 

@@ -49,13 +49,13 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
                 mount: string?, overlay: boolean, async_poll_ms: integer?, async_idle_ms: integer?): App
 ```
 
-Open a window.
+Open a window. Only one App can be open at a time in a process: while one is open, `create` raises `cui.Error` with operation `app.active` (close the first App, then create the next). Offscreen contexts are not limited.
 
 - `title`: Window title (default "CUI").
-- `width`: Logical width (default 1080).
-- `height`: Logical height (default 720).
-- `min_width`: Minimum width (default 360).
-- `min_height`: Minimum height (default 280).
+- `width`: Logical width, 1..16384 (default 1080).
+- `height`: Logical height, 1..16384 (default 720).
+- `min_width`: Minimum width, 0..16384 (default 360).
+- `min_height`: Minimum height, 0..16384 (default 280).
 - `fixed_size`: Not resizable.
 - `continuous`: Render every frame even when idle (games, video).
 - `no_vsync`: Do not wait for the display (OpenGL).
@@ -73,7 +73,7 @@ Open a window.
 - `async_poll_ms`: Wake cap while Titan async work is pending (default 16, > 0).
 - `async_idle_ms`: Wake cap otherwise (default 100, > 0).
 
-Returns: App; close it with `defer a:close()`.
+Returns: App; close it with `defer a:close()`. Out-of-range sizes or `backdrop_opacity` raise `app.create` before a window is created.
 
 ### `App:frame`
 
@@ -125,7 +125,7 @@ End the loop after the current frame.
 function App:close()
 ```
 
-Close the window (idempotent).
+Close the window (idempotent). Inside a closure scope body (`layout.column { body = ... }` and the like) it raises `frame.scope`; call `quit()` there instead.
 
 ### `App:is_closed`
 
@@ -141,9 +141,9 @@ Whether `close` ran.
 function App:screenshot(): Screenshot?
 ```
 
-Capture the current frame. Call it last in a frame body: on success it ends the frame.
+Capture the current frame as straight (not premultiplied) RGBA. Call it last in a frame body, outside closure scope bodies (inside one it raises `frame.scope`): on success it ends the frame.
 
-Returns: Screenshot, or nil when unavailable (the frame then stays open).
+Returns: Screenshot, or nil when unavailable, for example on the first frame after a resize, when the previous frame no longer fits (the frame then stays open).
 
 ### `App:size`
 
@@ -159,7 +159,7 @@ Window size in logical points.
 function App:set_size(width: integer, height: integer)
 ```
 
-Resize the window (logical points).
+Resize the window (logical points, 1..16384 each; other values raise `app.set_size`).
 
 ### `App:set_title`
 

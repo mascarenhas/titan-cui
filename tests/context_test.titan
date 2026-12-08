@@ -2,6 +2,8 @@
 
 local cui = import "cui"
 local controls = import "cui.controls"
+local layout = import "cui.layout"
+local theme = import "cui.theme"
 local test = import "test"
 local off = import "support.offscreen"
 
@@ -55,6 +57,43 @@ function test_set_viewport_and_scale(_: test.Context)
   test.assert(w == 600 and h == 300, "pixel size follows scale, got " .. w .. "x" .. h)
 end
 
+-- P1C-6: non-finite, non-positive, or oversized viewports are rejected before any C conversion.
+function test_viewport_validation_precedes_c(_: test.Context)
+  const nan = 0.0 / 0.0
+  const inf = 1.0 / 0.0
+  off.expect_error("context.offscreen", function () cui.Context.offscreen(100, 100, nan) end)
+  off.expect_error("context.offscreen", function () cui.Context.offscreen(100, 100, inf) end)
+  off.expect_error("context.offscreen", function () cui.Context.offscreen(100, 100, -1.0) end)
+  off.expect_error("context.offscreen", function () cui.Context.offscreen(100, 100, 1e30) end)
+  off.expect_error("context.offscreen", function () cui.Context.offscreen(0, 100) end)
+  off.expect_error("context.offscreen", function () cui.Context.offscreen(100, 1 << 40) end)
+  -- In range logically, but the physical size would exceed 16384 pixels per side.
+  off.expect_error("context.offscreen", function () cui.Context.offscreen(10000, 10, 2.0) end)
+  const ui = off.context(200, 100)
+  defer ui:close()
+  off.expect_error("context.set_viewport", function () ui:set_viewport(200, 100, nan) end)
+  off.expect_error("context.set_viewport", function () ui:set_viewport(200, 100, inf) end)
+  off.expect_error("context.set_viewport", function () ui:set_viewport(200, 100, 1e300) end)
+  off.expect_error("context.set_viewport", function () ui:set_viewport(9000, 100, 2.0) end)
+  off.expect_error("context.set_viewport", function () ui:set_viewport(-5, 100) end)
+  -- A rejected change leaves the previous viewport in place.
+  ui:frame(function (u: cui.Context) controls.label(u, "still 200x100") end)
+  const w, h = ui:render_size()
+  test.assert(w == 200 and h == 100, "viewport unchanged after rejections, got " .. w .. "x" .. h)
+end
+
+-- P1C-7: render_rgba returns straight RGBA, not the renderer's premultiplied bytes.
+function test_render_rgba_is_straight_alpha(_: test.Context)
+  const ui = off.context(64, 48)
+  defer ui:close()
+  theme.get(ui):set_color(cui.TOKEN_BACKGROUND, 0xff000080)  -- translucent red clear
+  ui:frame(function (_: cui.Context) end)
+  const rgba = ui:render_rgba()
+  const r, g, b, a = off.channels(off.pixel(rgba, 64, 10, 10))
+  test.assert(a == 128, "alpha kept, got " .. a)
+  test.assert(r >= 253 and g == 0 and b == 0, "straight red stays saturated, got " .. r .. "," .. g .. "," .. b)
+end
+
 function test_frame_ends_on_raise(_: test.Context)
   const ui = off.context()
   defer ui:close()
@@ -91,4 +130,42 @@ function test_id_and_disabled_scopes(_: test.Context)
   test.assert(inner_disabled, "disabled inside the scope")
   test.assert(not outer_disabled, "enabled after the scope")
   test.assert(not same_ids, "id scopes separate identical ids")
+end
+
+-- P1C-2: a closure scope body cannot end, capture, or close the frame its scope belongs to.
+function test_frame_transitions_refused_inside_scopes(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local in_column = ""
+  local in_split = ""
+  local in_id = ""
+  local in_disabled = ""
+  local ratio = 0.0
+  const attempt = function (action: function ()): string
+    local got = "<no error>"
+    do action() catch got = error is cui.Error and (error as cui.Error).operation or "other" end
+    return got
+  end
+  ui:frame(function (u: cui.Context)
+    layout.column { ui = u, body = function ()
+      in_column = attempt(function () u:end_frame() end)
+      controls.label(u, "the frame is still open")
+    end }
+    ratio = layout.split { ui = u, id = "s", ratio = 0.3, width = cui.FILL, height = cui.px(60.0),
+      body_first = function () in_split = attempt(function () u:close() end) end,
+      body_second = function () controls.label(u, "second pane") end }
+    u:id_scope("ids", function () in_id = attempt(function () u:end_frame() end) end)
+    u:disabled_scope(true, function () in_disabled = attempt(function () u:end_frame() end) end)
+  end)
+  test.assert(in_column == "frame.scope", "end_frame inside a column body, got " .. in_column)
+  test.assert(in_split == "frame.scope", "close inside a split body, got " .. in_split)
+  test.assert(in_id == "frame.scope", "end_frame inside an id scope, got " .. in_id)
+  test.assert(in_disabled == "frame.scope", "end_frame inside a disabled scope, got " .. in_disabled)
+  test.assert(ratio > 0.29 and ratio < 0.31, "split returns the ratio read at begin, got " .. ratio)
+  test.assert(not ui:is_closed(), "the context survived")
+  -- The scopes balanced: the next frames run and end normally.
+  ui:frame(function (u: cui.Context) controls.label(u, "next frame") end)
+  ui:begin_frame()
+  ui:end_frame()
+  test.assert(#ui:render_rgba() == 480 * 360 * 4, "render after the guarded frame")
 end

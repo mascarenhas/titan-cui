@@ -92,20 +92,19 @@ function test_semantic_token_probes(_: test.Context)
   test.assert(light_accent ~= dark_accent, "the accent token follows the mode")
 end
 
--- Structural band: robust across compilers and build profiles.
-local const FOREGROUND_BASELINE: integer = 0   -- recorded on linux x86_64; 0 = report only
+-- Structural band: robust across compilers and build profiles. Measured on linux x86_64
+-- (gcc, production profile; x11 and headless agree): the count must stay within 5% of it.
+local const FOREGROUND_BASELINE: integer = 15612
 
 function test_structural_band(context: test.Context)
   const rgba, ui = render(cui.THEME_LIGHT, empty_swatches())
   defer ui:close()
   const count = off.count_foreground(rgba, theme.resolve(ui, cui.COLOR_BACKGROUND), 2)
   context:log("non-background pixels: " .. count)
-  test.assert(count > 2000 and count < 480 * 360 // 2, "a plausible amount of content, got " .. count)
-  if FOREGROUND_BASELINE > 0 then
-    const low = FOREGROUND_BASELINE * 95 // 100
-    const high = FOREGROUND_BASELINE * 105 // 100
-    test.assert(count >= low and count <= high, "within 5% of the baseline " .. FOREGROUND_BASELINE)
-  end
+  const low = FOREGROUND_BASELINE * 95 // 100
+  const high = FOREGROUND_BASELINE * 105 // 100
+  test.assert(count >= low and count <= high,
+    "non-background pixels " .. count .. " within 5% of the baseline " .. FOREGROUND_BASELINE)
 end
 
 -- Opt-in exact golden (CUI_GOLDEN=<file>, CUI_GOLDEN_UPDATE=1 rewrites) and evidence PNG (CUI_SHOTS=<dir>).

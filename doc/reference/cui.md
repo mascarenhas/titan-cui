@@ -506,14 +506,14 @@ function Context.offscreen(width: integer?, height: integer?, scale: float?, the
 New offscreen context rendering with the software renderer (one thread, so
 pixels are deterministic). Does not need a window system.
 
-- `width`: Viewport width in points (default 800).
-- `height`: Viewport height in points (default 600).
-- `scale`: Pixels per point (default 1).
+- `width`: Viewport width in points, 1..16384 (default 800).
+- `height`: Viewport height in points, 1..16384 (default 600).
+- `scale`: Pixels per point, finite in (0, 16] (default 1); each physical side must stay within 16384 pixels.
 - `theme`: `cui.THEME_LIGHT` (default) or `cui.THEME_DARK`.
 - `accent`: `cui.ACCENT_*` (default `cui.ACCENT_NEUTRAL`).
 - `no_default_fonts`: Skip the embedded Inter/Geist/Lucide fonts.
 
-Returns: Context; close it with `defer ui:close()`.
+Returns: Context; close it with `defer ui:close()`. Invalid sizes or scales raise `context.offscreen` before anything native is created.
 
 ### `Context:close`
 
@@ -521,7 +521,7 @@ Returns: Context; close it with `defer ui:close()`.
 function Context:close()
 ```
 
-Close an offscreen context (idempotent). Contexts lent by an App are closed by the App.
+Close an offscreen context (idempotent). Contexts lent by an App are closed by the App. Inside a closure scope body it raises `frame.scope`.
 
 ### `Context:is_closed`
 
@@ -539,11 +539,11 @@ Returns: True after close.
 function Context:set_viewport(width: integer, height: integer, scale: float?)
 ```
 
-Change the offscreen viewport (between frames).
+Change the offscreen viewport (between frames). Invalid values raise `context.set_viewport` and leave the viewport unchanged.
 
-- `width`: Width in points.
-- `height`: Height in points.
-- `scale`: Pixels per point (default: unchanged).
+- `width`: Width in points, 1..16384.
+- `height`: Height in points, 1..16384.
+- `scale`: Pixels per point, finite in (0, 16] (default: unchanged); each physical side must stay within 16384 pixels.
 
 ### `Context:begin_frame`
 
@@ -561,7 +561,7 @@ Begin an offscreen frame.
 function Context:end_frame()
 ```
 
-End the offscreen frame (layout and draw data; `render_rgba` makes pixels).
+End the offscreen frame (layout and draw data; `render_rgba` makes pixels). Inside a closure scope body it raises `frame.scope`.
 
 ### `Context:frame`
 
@@ -580,7 +580,7 @@ Run `body` between `begin_frame` and `end_frame` (the frame also ends on raise).
 function Context:render_rgba(): string
 ```
 
-Software-render the last ended frame to straight RGBA bytes (repeatable until the next frame).
+Software-render the last ended frame to straight (not premultiplied) RGBA bytes (repeatable until the next frame).
 
 Returns: `width_px * height_px * 4` bytes, rows top to bottom.
 

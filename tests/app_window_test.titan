@@ -21,10 +21,11 @@ local function describe(err: value): string
   return strings.tostring(err)
 end
 
-local function create_app(title: string, width: integer?, height: integer?, idle_ms: integer?): app.App
+local function create_app(title: string, width: integer?, height: integer?, idle_ms: integer?,
+                          min_side: integer?): app.App
   do
     return app.create { title = title, width = width or 320, height = height or 240, hidden = true,
-                        async_idle_ms = idle_ms }
+                        async_idle_ms = idle_ms, min_width = min_side, min_height = min_side }
   catch
     if os.getenv("CUI_REQUIRE_APP") == "1" then
       raise "app.create failed in a required cell: " .. describe(error)
@@ -32,6 +33,13 @@ local function create_app(title: string, width: integer?, height: integer?, idle
     test.skip("no window backend available: " .. describe(error))
   end
   raise "unreachable"
+end
+
+-- The cui.Error operation `action` raised ("<no error>" when it returned).
+local function operation_of(action: function ()): string
+  local got = "<no error>"
+  do action() catch got = error is cui.Error and (error as cui.Error).operation or describe(error) end
+  return got
 end
 
 local function label_body(ui: cui.Context)
@@ -112,19 +120,35 @@ function test_close_guards(_: test.Context)
   off.expect_error("context.closed", function () ui:request_redraw() end)
 end
 
+-- Decision 23 (P1C-1): one open App per process; offscreen contexts are not limited.
 -- P1D-3 (3): a closed App never reaches cui_app_* with NULL (which would address the current app).
-function test_closed_app_does_not_touch_another(_: test.Context)
+function test_single_open_app(_: test.Context)
   const a = create_app("a")
+  defer a:close()
+  settle(a, 1, label_body)
+  const second = operation_of(function ()
+    const extra = app.create { title = "second", width = 200, height = 150, hidden = true }
+    extra:close()
+  end)
+  test.assert(second == "app.active", "a second App is refused while one is open, got " .. second)
+  test.assert(not a:is_closed(), "the refused create left the open App alone")
+  const ui = off.context(64, 48)
+  defer ui:close()
+  ui:frame(label_body)
+  test.assert(#ui:render_rgba() == 64 * 48 * 4, "an offscreen context renders alongside the open App")
+  settle(a, 2, label_body)
+  a:close()
   const b = create_app("b")
   defer b:close()
-  settle(a, 1, label_body)
-  settle(b, 1, label_body)
-  a:close()
   off.expect_error("app.closed", function () a:request_redraw() end)
   off.expect_error("app.closed", function () a:set_title("hijack") end)
   off.expect_error("app.closed", function () a:quit() end)
   settle(b, 3, label_body)
-  test.assert(not b:is_closed(), "the other App keeps running")
+  test.assert(not b:is_closed(), "the App opened after closing the first keeps running")
+  b:close()
+  const c = create_app("c")
+  settle(c, 1, label_body)
+  c:close()
 end
 
 -- P1D-5: screenshot dimensions follow the current viewport and scale.
@@ -141,11 +165,97 @@ function test_screenshot_matches_viewport(_: test.Context)
     test.assert(shot.width == (size.x * scale + 0.5) // 1 and shot.height == (size.y * scale + 0.5) // 1,
       "screenshot size " .. shot.width .. "x" .. shot.height .. " matches the viewport")
     test.assert(count_content(shot) > 100, "screenshot shows content")
-    test.assert(shot:checksum() == shot:checksum(), "checksum is stable")
   end
   -- After a successful screenshot the frame has ended: widgets refuse until the next frame.
   off.expect_error("frame.closed", function () controls.label(window:ui(), "after the screenshot") end)
   test.assert(window:frame(), "the next frame opens normally")
+end
+
+-- §11.2 / P1D-5: after set_size the first frame at the new size cannot be captured (the previous,
+-- larger frame does not fit) and stays open; the next capture has the new physical size.
+function test_resize_and_failed_capture(_: test.Context)
+  const window = create_app("resize", 360, 240, nil, 100)
+  defer window:close()
+  settle(window, 3, label_body)
+  window:set_size(240, 180)
+  local resized = false
+  for _ = 1, 120 do
+    test.assert(window:frame(), "frame while resizing")
+    label_body(window:ui())
+    const vs = window:ui():viewport_size()
+    if vs.x == 240.0 and vs.y == 180.0 then
+      resized = true
+      break
+    end
+  end
+  test.assert(resized, "the viewport follows set_size")
+  const failed? = window:screenshot()
+  test.assert(failed == nil, "the capture of the first resized frame fails")
+  controls.label(window:ui(), "the frame stays open after a failed capture")
+  test.assert(window:frame(), "the next frame opens")
+  label_body(window:ui())
+  const scale = window:ui():dpi_scale()
+  const shot? = window:screenshot()
+  test.assert(shot ~= nil, "capture at the new size")
+  if shot ~= nil then
+    test.assert(shot.width == (240.0 * scale + 0.5) // 1 and shot.height == (180.0 * scale + 0.5) // 1,
+      "capture " .. shot.width .. "x" .. shot.height .. " has the resized physical size")
+    test.assert(count_content(shot) > 50, "the resized frame shows content")
+  end
+end
+
+-- §11.2: with CUI_SCALE=2 the window reports dpi scale 2 and captures its physical size.
+function test_hidpi_capture(_: test.Context)
+  os.setenv("CUI_SCALE", "2")
+  defer os.unsetenv("CUI_SCALE")
+  const window = create_app("hidpi", 200, 150, nil, 100)
+  defer window:close()
+  settle(window, 3, label_body)
+  const scale = window:ui():dpi_scale()
+  test.assert(scale == 2.0, "CUI_SCALE=2 gives dpi scale 2, got " .. scale)
+  const size = window:size()
+  const shot? = window:screenshot()
+  test.assert(shot ~= nil, "HiDPI capture")
+  if shot ~= nil then
+    test.assert(shot.width == (size.x * 2.0 + 0.5) // 1 and shot.height == (size.y * 2.0 + 0.5) // 1,
+      "capture " .. shot.width .. "x" .. shot.height .. " is twice the " .. size.x .. "x" .. size.y .. " points")
+  end
+end
+
+-- P1C-6: window dimensions are validated before they reach a C int.
+function test_window_dimensions_validated(_: test.Context)
+  off.expect_error("app.create", function () app.create { width = 0, hidden = true } end)
+  off.expect_error("app.create", function () app.create { height = 1 << 40, hidden = true } end)
+  off.expect_error("app.create", function () app.create { min_width = -1, hidden = true } end)
+  off.expect_error("app.create", function () app.create { backdrop_opacity = 300, hidden = true } end)
+  const window = create_app("sizes")
+  defer window:close()
+  off.expect_error("app.set_size", function () window:set_size(0, 100) end)
+  off.expect_error("app.set_size", function () window:set_size(100, 1 << 40) end)
+  settle(window, 2, label_body)
+  test.assert(not window:is_closed(), "rejected sizes leave the App open")
+end
+
+-- P1C-2: a closure scope body cannot end, capture, or close the App's frame.
+function test_app_transitions_refused_inside_scopes(_: test.Context)
+  const window = create_app("scopes")
+  defer window:close()
+  settle(window, 2, label_body)
+  const results: {string} = {}
+  layout.column { ui = window:ui(), body = function ()
+    results[#results + 1] = operation_of(function () window:frame() end)
+    results[#results + 1] = operation_of(function () window:screenshot() end)
+    results[#results + 1] = operation_of(function () window:close() end)
+    controls.label(window:ui(), "still building this frame")
+  end }
+  test.assert(#results == 3, "three attempts")
+  for i = 1, #results do
+    test.assert(results[i] == "frame.scope", "attempt " .. i .. " raised frame.scope, got " .. results[i])
+  end
+  test.assert(not window:is_closed(), "the App survived the attempts")
+  settle(window, 2, label_body)
+  const shot? = window:screenshot()
+  test.assert(shot ~= nil and count_content(shot) > 100, "the following frames render normally")
 end
 
 -- P1D-4: App entry points invoked inside a paint closure raise and do not corrupt the frame.
