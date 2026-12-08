@@ -103,6 +103,7 @@ typedef struct {
     Window xdnd_source;
     int xdnd_version;
     float xdnd_x, xdnd_y;
+    bool io_exit;   /* the display has CUI's own exit handler for a broken connection (libX11 1.7+) */
 } cui__x11;
 
 static cui__x11 *cui__x(cui_app *app) { return app->plat; }
@@ -219,6 +220,63 @@ static XIC cui__x11_create_ic(cui__x11 *x) {
 static int cui__x11_poll_prepare(cui_app *app, int *fd, unsigned *events, double *deadline);
 static int cui__x11_poll_dispatch(cui_app *app, bool armed, unsigned fired);
 
+/* A broken connection. Xlib reads and writes it from many calls, and when one fails it calls
+ * the process's I/O error handler, whose default ends the process. libX11 1.7 and later give
+ * each display an exit handler too, called when the I/O error handler returns: CUI installs
+ * an I/O error handler that returns for CUI's displays only (another library's display keeps
+ * the handler it had), and an exit handler that marks the app lost. Xlib then drops further
+ * requests on that display, so CUI can still close it. Looked up at run time: with an older
+ * libX11 nothing is installed, and the checks before each wait are what is left. */
+typedef int (*cui__x11_io_error_fn)(Display *dpy);
+typedef cui__x11_io_error_fn (*cui__x11_set_io_error_fn)(cui__x11_io_error_fn handler);
+typedef void (*cui__x11_io_exit_fn)(Display *dpy, void *user);
+typedef void (*cui__x11_set_io_exit_fn)(Display *dpy, cui__x11_io_exit_fn handler, void *user);
+
+#define CUI__X11_DISPLAYS 8
+static Display *cui__x11_displays[CUI__X11_DISPLAYS];   /* open displays with CUI's exit handler */
+static bool cui__x11_io_installed;
+static cui__x11_io_error_fn cui__x11_prev_io_error;      /* the handler CUI's replaced */
+
+static int cui__x11_io_error(Display *dpy) {
+    for (int i = 0; i < CUI__X11_DISPLAYS; i++)
+        if (cui__x11_displays[i] == dpy) return 0;   /* Xlib calls the display's exit handler next */
+    return cui__x11_prev_io_error ? cui__x11_prev_io_error(dpy) : 0;
+}
+
+static void cui__x11_io_exit(Display *dpy, void *user) {
+    (void)dpy;
+    cui__app_lost(user, "the display connection was closed");
+}
+
+static bool cui__x11_catch_io_errors(cui_app *app, Display *dpy) {
+    void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);   /* (already loaded: the same handle) */
+    if (!lib) return false;
+    cui__x11_set_io_exit_fn set_exit = (cui__x11_set_io_exit_fn)dlsym(lib, "XSetIOErrorExitHandler");
+    cui__x11_set_io_error_fn set_error = (cui__x11_set_io_error_fn)dlsym(lib, "XSetIOErrorHandler");
+    if (!set_exit || !set_error) return false;
+    int slot = -1;
+    for (int i = 0; i < CUI__X11_DISPLAYS && slot < 0; i++) if (!cui__x11_displays[i]) slot = i;
+    if (slot < 0) return false;
+    if (!cui__x11_io_installed) {
+        cui__x11_prev_io_error = set_error(cui__x11_io_error);
+        cui__x11_io_installed = true;
+    }
+    cui__x11_displays[slot] = dpy;
+    set_exit(dpy, cui__x11_io_exit, app);
+    return true;
+}
+
+static void cui__x11_forget_display(Display *dpy) {
+    for (int i = 0; i < CUI__X11_DISPLAYS; i++) if (cui__x11_displays[i] == dpy) cui__x11_displays[i] = NULL;
+}
+
+/* True when the connection's descriptor reports an error or a hangup: checked, without
+ * reading, before each wait reads the connection. */
+static bool cui__x11_hung_up(cui__x11 *x) {
+    struct pollfd p = { ConnectionNumber(x->dpy), POLLIN, 0 };
+    return poll(&p, 1, 0) > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL));
+}
+
 bool cui__plat_init(cui_app *app) {
     cui__x11 *x = calloc(1, sizeof *x);
     if (!x) return false;
@@ -232,6 +290,7 @@ bool cui__plat_init(cui_app *app) {
         app->plat = NULL;
         return false;
     }
+    x->io_exit = cui__x11_catch_io_errors(app, x->dpy);
     x->screen = DefaultScreen(x->dpy);
     x->scale = cui__x11_dpi_scale(x->dpy);
     Window root = RootWindow(x->dpy, x->screen);
@@ -283,7 +342,14 @@ bool cui__plat_init(cui_app *app) {
     }
     x->win = XCreateWindow(x->dpy, root, x->normal_x, x->normal_y, (unsigned)x->width, (unsigned)x->height, 0, x->depth, InputOutput,
                            x->visual, CWColormap | CWBorderPixel | CWBackPixel | CWEventMask, &swa);
-    if (!x->win) { cui__app_set_error("x11: cannot create the window"); XCloseDisplay(x->dpy); free(x); app->plat = NULL; return false; }
+    if (!x->win) {
+        cui__app_set_error("x11: cannot create the window");
+        XCloseDisplay(x->dpy);
+        cui__x11_forget_display(x->dpy);
+        free(x);
+        app->plat = NULL;
+        return false;
+    }
     x->wm_protocols = XInternAtom(x->dpy, "WM_PROTOCOLS", False);
     x->wm_delete = XInternAtom(x->dpy, "WM_DELETE_WINDOW", False);
     x->net_wm_name = XInternAtom(x->dpy, "_NET_WM_NAME", False);
@@ -409,6 +475,25 @@ void cui__plat_show(cui_app *app) {
 void cui__plat_shutdown(cui_app *app) {
     cui__x11 *x = cui__x(app);
     if (!x) return;
+    if (app->lost) {
+        x->ctx = NULL;   /* (an OpenGL context of a broken connection is not touched again) */
+        if (!x->io_exit) {
+            /* Every Xlib call that frees a server resource, and XCloseDisplay, would write to
+             * the broken connection, and without the exit handler Xlib ends the process when
+             * that fails. Only the descriptor and CUI's memory go; the Display stays behind. */
+            if (x->image) { x->image->data = NULL; XDestroyImage(x->image); }
+            cui__x11_forget_display(x->dpy);
+            close(ConnectionNumber(x->dpy));
+            free(x->clip_owned);
+            free(x->clip_read);
+            free(x);
+            app->plat = NULL;
+            return;
+        }
+        /* With it, one read lets Xlib find the connection broken (the handler returns), and
+         * from then on Xlib drops every request: the release below frees the client side. */
+        XEventsQueued(x->dpy, QueuedAfterReading);
+    }
     if (x->ctx) { x->MakeCurrent(x->dpy, None, NULL); x->DestroyContext(x->dpy, x->ctx); }
     if (x->image) { x->image->data = NULL; XDestroyImage(x->image); }
     if (x->ime_attrs) XFree(x->ime_attrs);
@@ -420,6 +505,7 @@ void cui__plat_shutdown(cui_app *app) {
     XDestroyWindow(x->dpy, x->win);
     XFreeColormap(x->dpy, x->cmap);
     XCloseDisplay(x->dpy);
+    cui__x11_forget_display(x->dpy);
     free(x->clip_owned);
     free(x->clip_read);
     free(x);
@@ -472,6 +558,7 @@ double cui__plat_refresh_hz(cui_app *app) {
 void cui__plat_gl_release(cui_app *app) {
     cui__x11 *x = cui__x(app);
     x->GetMscRate = NULL;
+    if (app->lost) { x->ctx = NULL; return; }   /* (see cui__plat_shutdown) */
     if (x->ctx) { x->MakeCurrent(x->dpy, None, NULL); x->DestroyContext(x->dpy, x->ctx); x->ctx = NULL; }
 }
 
@@ -922,6 +1009,7 @@ static int cui__x11_drain(cui_app *app) {
 
 void cui__plat_wait(cui_app *app, double timeout) {
     cui__x11 *x = cui__x(app);
+    if (cui__x11_hung_up(x)) { cui__app_lost(app, "the display connection failed or was closed"); return; }
     XFlush(x->dpy);
     /* The connection also carries events that Xlib leaves to others: Mesa takes the Present
      * events of each OpenGL swap. They wake poll without an event for the app, and a frame
@@ -939,16 +1027,23 @@ void cui__plat_wait(cui_app *app, double timeout) {
         struct pollfd p[2] = { { ConnectionNumber(x->dpy), POLLIN, 0 }, { wake, POLLIN, 0 } };
         int r = poll(p, wake >= 0 ? 2 : 1, ms);
         if (r < 0 && errno != EINTR) break;
+        /* a failed or closed connection: reading it would end the process in Xlib's handler */
+        if (r > 0 && (p[0].revents & (POLLERR | POLLHUP | POLLNVAL))) {
+            cui__app_lost(app, "the display connection failed or was closed");
+            return;
+        }
         if (r > 0 && wake >= 0 && (p[1].revents & POLLIN)) { cui__app_wake_drain(app); break; }
     }
-    cui__x11_drain(app);
+    if (!app->lost) cui__x11_drain(app);
 }
 
 /* In the host's event loop. XEventsQueued flushes the requests and moves what the server
  * already sent into Xlib's queue without handing it to the app; queued events end the wait. */
 static int cui__x11_poll_prepare(cui_app *app, int *fd, unsigned *events, double *deadline) {
     cui__x11 *x = cui__x(app);
+    if (cui__x11_hung_up(x)) return cui__app_lost(app, "the display connection failed or was closed");
     if (XEventsQueued(x->dpy, QueuedAfterFlush) > 0) return 1;
+    if (app->lost) return -1;   /* the flush found the connection broken */
     *fd = ConnectionNumber(x->dpy);
     *events = CUI_APP_POLL_READABLE;
     *deadline = -1;
@@ -956,10 +1051,14 @@ static int cui__x11_poll_prepare(cui_app *app, int *fd, unsigned *events, double
 }
 
 /* XPending reads what the descriptor has without waiting, also after a wait that ended
- * another way, so there is nothing to undo. */
+ * another way, so there is nothing to undo. An error or hangup is not read at all: Xlib's
+ * handler for a broken connection ends the process. */
 static int cui__x11_poll_dispatch(cui_app *app, bool armed, unsigned fired) {
-    (void)armed; (void)fired;
-    return cui__x11_drain(app);
+    cui__x11 *x = cui__x(app);
+    (void)armed;
+    if ((fired & CUI_APP_POLL_ERROR) || cui__x11_hung_up(x)) return cui__app_lost(app, "the display connection failed or was closed");
+    int n = cui__x11_drain(app);
+    return app->lost ? -1 : n;
 }
 
 /* Asks the window manager to add (1) or remove (0) two _NET_WM_STATE properties. */

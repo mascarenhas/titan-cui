@@ -53833,7 +53833,7 @@
           "value": 2
         },
         {
-          "doc": "the descriptor reported an error or a hangup",
+          "doc": "the descriptor reported an error or a hangup: the connection is gone. Dispatch ends the wait, answers CUI_APP_POLL_STOPPED and cui_app_last_error says why; the app's window calls then do nothing, and cui_app_destroy releases it without the connection",
           "name": "CUI_APP_POLL_ERROR",
           "value": 4
         }

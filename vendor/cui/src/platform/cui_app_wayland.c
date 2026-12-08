@@ -1254,22 +1254,20 @@ static bool cui__wl_pump(cui__wl *w, double timeout, bool for_frame) {
     }
 }
 
+/* The connection is gone: the app stops (cui__app_lost); returns -1, for a poll dispatch. */
+static int cui__wl_lost(cui_app *app) {
+    if (app->running) fprintf(stderr, "cui: the Wayland compositor closed the connection\n");
+    return cui__app_lost(app, "the compositor closed the connection");
+}
+
 void cui__plat_wait(cui_app *app, double timeout) {
     cui__wl *w = cui__wl_of(app);
     if (w->sw_retry && (timeout < 0 || timeout > 0.1)) timeout = 0.1;
-    if (!cui__wl_pump(w, timeout, false)) {
-        if (app->running) fprintf(stderr, "cui: the Wayland compositor closed the connection\n");
-        app->running = false;
-    }
+    if (!cui__wl_pump(w, timeout, false)) cui__wl_lost(app);
     if (w->sw_retry) { w->sw_retry = false; w->sw_retry_at = 0; app->force_present = true; }
 }
 
 /* ---- waiting in the host's event loop ---- */
-
-static int cui__wl_lost(cui_app *app) {
-    if (app->running) fprintf(stderr, "cui: the Wayland compositor closed the connection\n");
-    return -1;
-}
 
 /* Arms one read of the connection for the host's wait. It ends in exactly one
  * wl_display_read_events (dispatch, after the descriptor was readable) or one
@@ -1304,9 +1302,19 @@ static int cui__wl_poll_dispatch(cui_app *app, bool armed, unsigned fired) {
     cui__wl *w = cui__wl_of(app);
     unsigned before = w->events;
     (void)armed;
+    if (fired & CUI_APP_POLL_ERROR) {
+        /* The connection failed or hung up. The prepared read still ends exactly once: reading
+         * takes in what the compositor sent before it closed (a protocol error says why), and
+         * dispatching hands that over; then the app stops, whatever the read returned. */
+        if (w->read_armed) {
+            w->read_armed = false;
+            if (wl_display_read_events(w->dpy) == 0) wl_display_dispatch_pending(w->dpy);
+        }
+        return cui__wl_lost(app);
+    }
     if (w->read_armed) {
         w->read_armed = false;
-        if (fired & (CUI_APP_POLL_READABLE | CUI_APP_POLL_ERROR)) {
+        if (fired & CUI_APP_POLL_READABLE) {
             if (wl_display_read_events(w->dpy) < 0) return cui__wl_lost(app);
         } else {
             wl_display_cancel_read(w->dpy);
@@ -1593,7 +1601,7 @@ bool cui__plat_gpu_frame(cui_app *app, int width, int height) {
     while (w->frame && app->running && !unpaced) {
         double left = 0.25 - (cui__plat_now() - start);
         if (left <= 0) break;
-        if (!cui__wl_pump(w, left, true)) { app->running = false; return false; }
+        if (!cui__wl_pump(w, left, true)) { cui__wl_lost(app); return false; }
     }
     if (w->frame && unpaced) { wl_callback_destroy(w->frame); w->frame = NULL; }
     if (w->frame) { w->gpu_skipped = true; return false; }
@@ -1620,7 +1628,7 @@ void cui__plat_gl_swap(cui_app *app) {
     while (w->frame && app->running && !w->unpaced) {
         double left = 0.25 - (cui__plat_now() - start);
         if (left <= 0) break;
-        if (!cui__wl_pump(w, left, true)) { app->running = false; return; }
+        if (!cui__wl_pump(w, left, true)) { cui__wl_lost(app); return; }
     }
     if (w->frame) wl_callback_destroy(w->frame);
     w->frame = wl_surface_frame(w->surface);

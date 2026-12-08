@@ -47,6 +47,8 @@ for (;;) {
 }
 ```
 
+Report an error or a hangup on the descriptor as `CUI_APP_POLL_ERROR`: the connection to the window system is gone, so dispatch answers `CUI_APP_POLL_STOPPED` without reading it again and `cui_app_last_error` says why. The same happens when `cui_app_frame_wait` finds the connection closed. From then on the app's window calls do nothing and frames are not presented; `cui_app_destroy` releases the app without the connection.
+
 `cui_app_desc.backend` names the window backend to use (`cui_app_backend`'s names); a build without it fails to create the app, and `cui_app_last_error` says why.
 
 `cui_app_desc` sets up the window. Every field is optional:

@@ -1,4 +1,4 @@
-From 37c2ed8ba063404412e7f2b8dca1cc0013c9b136 Mon Sep 17 00:00:00 2001
+From b6cf2a538a1e436871d166b1032c9eab24f90580 Mon Sep 17 00:00:00 2001
 From: titan-cui <titan-cui@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 06:44:44 -0500
 Subject: [PATCH 4/5] Window backend chosen at run time: -DCUI_PLATFORM=linux
@@ -231,7 +231,7 @@ index add74fb..80c50d8 100644
  
  ## Wayland windows
 diff --git a/include/cui/cui_app.h b/include/cui/cui_app.h
-index d51cb23..a40cd88 100644
+index 15a6996..8836ee1 100644
 --- a/include/cui/cui_app.h
 +++ b/include/cui/cui_app.h
 @@ -112,8 +112,9 @@ typedef struct cui_app_desc {
@@ -246,7 +246,7 @@ index d51cb23..a40cd88 100644
      const char *backend;
  } cui_app_desc;
  
-@@ -284,7 +285,8 @@ CUI_API void cui_app_follow_system_theme(cui_app *app, bool follow);
+@@ -287,7 +288,8 @@ CUI_API void cui_app_follow_system_theme(cui_app *app, bool follow);
  CUI_API bool cui_app_is_software(cui_app *app);
  /* HWND, NSWindow*, X11 Window (cast to uintptr_t), SDL_Window* or GLFWwindow*. */
  CUI_API void *cui_app_native_window(cui_app *app);
@@ -257,10 +257,10 @@ index d51cb23..a40cd88 100644
  
  /* Native file dialogs. Blocking; returns true and writes the chosen path
 diff --git a/src/platform/cui_app.c b/src/platform/cui_app.c
-index 41fc5ea..c9c4aed 100644
+index f1143e8..c5ecc23 100644
 --- a/src/platform/cui_app.c
 +++ b/src/platform/cui_app.c
-@@ -170,11 +170,17 @@ static bool cui__app_known_backdrop(cui_window_backdrop role) {
+@@ -177,11 +177,17 @@ static bool cui__app_known_backdrop(cui_window_backdrop role) {
      return role >= CUI_BACKDROP_NONE && role <= CUI_BACKDROP_POPOVER;
  }
  
@@ -279,7 +279,7 @@ index 41fc5ea..c9c4aed 100644
  }
  
  static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t opacity, bool opt_in) {
-@@ -212,6 +218,7 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
+@@ -219,6 +225,7 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
          if (p->state != CUI_WINDOW_MAXIMIZED || d->fixed_size) p->state = CUI_WINDOW_NORMAL;
      }
      cui_theme_mode mode = d->theme;
@@ -287,7 +287,7 @@ index 41fc5ea..c9c4aed 100644
      if (d->follow_system_theme) {
          int dark = cui__plat_system_dark();
          if (dark >= 0) mode = dark ? CUI_THEME_DARK : CUI_THEME_LIGHT;
-@@ -237,6 +244,14 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
+@@ -244,6 +251,14 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
          free(app);
          return NULL;
      }
@@ -324,7 +324,7 @@ index c0a154f..3dfac10 100644
 +CUI__PLAT_DEFINE_OPS(cui__hl_probe, NULL, NULL);
 +#endif
 diff --git a/src/platform/cui_app_wayland.c b/src/platform/cui_app_wayland.c
-index 5522ea7..7da4466 100644
+index c8b2c45..ffd3286 100644
 --- a/src/platform/cui_app_wayland.c
 +++ b/src/platform/cui_app_wayland.c
 @@ -11,9 +11,19 @@
@@ -348,7 +348,7 @@ index 5522ea7..7da4466 100644
  #include <wayland-client.h>
  #include <wayland-cursor.h>
  #include <wayland-egl.h>
-@@ -1362,9 +1372,12 @@ static void cui__wl_destroy(cui__wl *w) {
+@@ -1370,9 +1380,12 @@ static void cui__wl_destroy(cui__wl *w) {
      free(w);
  }
  
@@ -362,7 +362,7 @@ index 5522ea7..7da4466 100644
      cui__app_set_error("wayland: %s", cui__wl_error);
  }
  
-@@ -1519,6 +1532,9 @@ bool cui__plat_gl_create(cui_app *app, bool vsync) {
+@@ -1527,6 +1540,9 @@ bool cui__plat_gl_create(cui_app *app, bool vsync) {
      cui__wl *w = cui__wl_of(app);
      cui__egl *e = &w->egl;
      w->unpaced = !vsync;
@@ -372,7 +372,7 @@ index 5522ea7..7da4466 100644
      if (!cui__wl_egl_load(e)) return false;
      e->display = e->GetPlatformDisplay ? e->GetPlatformDisplay(EGL_PLATFORM_WAYLAND_, w->dpy, NULL) : NULL;
      if (!e->display) e->display = e->GetDisplay(w->dpy);
-@@ -1728,3 +1744,8 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
+@@ -1736,3 +1752,8 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
      out->state = w->maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
  }
  
@@ -382,7 +382,7 @@ index 5522ea7..7da4466 100644
 +CUI__PLAT_DEFINE_OPS(cui__wl_probe, cui__plat_x11_window, cui__plat_gpu_frame);
 +#endif
 diff --git a/src/platform/cui_app_x11.c b/src/platform/cui_app_x11.c
-index fd9d787..1f3fe35 100644
+index 39b13af..d10b070 100644
 --- a/src/platform/cui_app_x11.c
 +++ b/src/platform/cui_app_x11.c
 @@ -1,6 +1,8 @@
@@ -405,7 +405,7 @@ index fd9d787..1f3fe35 100644
  #include <dlfcn.h>
  #include <errno.h>
  #include <locale.h>
-@@ -1056,3 +1061,9 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
+@@ -1155,3 +1160,9 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
      out->has_position = x->normal_pos_known;
      out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
  }
@@ -728,10 +728,10 @@ index 0000000..f990568
 +
 +#endif
 diff --git a/src/platform/cui_platform.h b/src/platform/cui_platform.h
-index 3d2465c..354ee85 100644
+index 2c81689..a2cb35c 100644
 --- a/src/platform/cui_platform.h
 +++ b/src/platform/cui_platform.h
-@@ -138,4 +138,124 @@ void cui__plat_set_position(cui_app *app, int x, int y);
+@@ -146,4 +146,124 @@ void cui__plat_set_position(cui_app *app, int x, int y);
   * cui__plat_init places the window and cui__plat_show opens it maximized. */
  void cui__plat_placement(cui_app *app, cui_window_placement *out);
  

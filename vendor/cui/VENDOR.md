@@ -12,9 +12,9 @@ Change `patches/` (and `patches/series`) and re-run the script instead.
 
 - `0001-platform-headless-backend.patch` (sha256 `80781ad422b63c8cd2644db8244981937e399aa160d2ef9ffd9c36a66b91ffa9`)
 - `0002-code-titan-lua-highlighting.patch` (sha256 `bc09759429436dbf6af947dc2a009d3f3cfacb216b2e8d0b02bb53bb6eb9342e`)
-- `0003-app-split-pump-and-wake.patch` (sha256 `73a3dfbee26e0e849f10ba3ccf9b2812753a9e15b1037f8820d53d352d97e1c3`)
-- `0004-linux-runtime-backends.patch` (sha256 `27fa06e7d9cca4444c485f4b9dfbea38d7353a7b640bf37002c13f553a69beca`)
-- `0005-render-gl-shader-sources.patch` (sha256 `38c3aab19e5e056c09c07af15165e3e8553d88c504aa8e9d5661a73e266401c4`)
+- `0003-app-split-pump-and-wake.patch` (sha256 `d7d5c47cde62a826731f2d5be75dbd617df97cb2727735343dc5fedf16f1a316`)
+- `0004-linux-runtime-backends.patch` (sha256 `9cfe23f10506102455703c04816f9f712a0a92d9d8a89b7180838fc9d902fcdc`)
+- `0005-render-gl-shader-sources.patch` (sha256 `f2d96ec2a92f04637b2c440a423c63bd352d92a28643858852b554629697516f`)
 
 ## Removed from the upstream tree
 

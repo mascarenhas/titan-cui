@@ -177,7 +177,10 @@ typedef struct cui_app_poll {
 enum {   /* cui_app_poll.events, and what fired for cui_app_poll_dispatch: CUI's bits, not poll(2)'s */
     CUI_APP_POLL_READABLE = 1,
     CUI_APP_POLL_WRITABLE = 2,
-    CUI_APP_POLL_ERROR = 4     /* the descriptor reported an error or a hangup */
+    CUI_APP_POLL_ERROR = 4     /* the descriptor reported an error or a hangup: the connection is
+                                * gone. Dispatch ends the wait, answers CUI_APP_POLL_STOPPED and
+                                * cui_app_last_error says why; the app's window calls then do
+                                * nothing, and cui_app_destroy releases it without the connection */
 };
 enum {   /* what cui_app_poll_prepare and cui_app_poll_dispatch return */
     CUI_APP_POLL_STOPPED = -1,   /* the window was closed, cui_app_quit was called or the connection is gone */

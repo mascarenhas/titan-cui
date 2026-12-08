@@ -36,6 +36,13 @@ void cui__app_set_error(const char *fmt, ...) {
 
 const char *cui_app_last_error(void) { return cui__app_error; }
 
+int cui__app_lost(cui_app *app, const char *why) {
+    if (!app->lost) cui__app_set_error("%s: %s", cui__plat_name(), why);
+    app->lost = true;
+    app->running = false;
+    return -1;
+}
+
 /* ---- wakers ---- */
 
 static long cui__atomic_add(long *p, long d) {
@@ -311,6 +318,7 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
     if (ui->platform.window_button) pi.window_button = ui->platform.window_button;
     cui_set_platform(ui, &pi);
     app->running = true;
+    app->poll.fd = -1;
     app->last_time = cui__plat_now();
     app->screenshot_path = getenv("CUI_SCREENSHOT");
     if (app->screenshot_path) {
@@ -363,6 +371,11 @@ static cui_app *cui__app_touch(cui_app *app) {
     if (app) cui__app_poll_disarm(app);
     return app;
 }
+/* the same, for a call that talks to the window system: none after the connection was lost */
+static cui_app *cui__app_live(cui_app *app) {
+    app = cui__app_touch(app);
+    return app && !app->lost ? app : NULL;
+}
 
 cui_ctx *cui_app_ui(cui_app *app) { app = cui__app_or_current(app); return app ? app->ui : NULL; }
 void cui_app_quit(cui_app *app) { app = cui__app_or_current(app); if (app) app->running = false; }
@@ -371,7 +384,7 @@ void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); retu
 const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }
 
 void cui_app_set_title(cui_app *app, const char *title) {
-    app = cui__app_touch(app);
+    app = cui__app_live(app);
     if (!app) return;
     snprintf(app->title, sizeof app->title, "%s", title ? title : "");
     cui__plat_set_title(app, app->title);
@@ -385,7 +398,7 @@ bool cui_app_custom_title_bar(cui_app *app) {
 }
 
 bool cui_app_set_custom_title_bar(cui_app *app, bool custom) {
-    app = cui__app_touch(app);
+    app = cui__app_live(app);
     if (!app || !app->set_custom_title_bar || !app->set_custom_title_bar(app, custom)) return false;
     app->force_present = true;
     cui_request_redraw(app->ui);
@@ -399,7 +412,7 @@ void cui__app_set_applied_backdrop(cui_app *app, cui_window_backdrop role) {
 }
 
 bool cui_app_set_backdrop(cui_app *app, cui_window_backdrop backdrop) {
-    app = cui__app_touch(app);
+    app = cui__app_live(app);
     if (!app || !cui__app_known_backdrop(backdrop)) return false;
     if (backdrop == app->backdrop.active && app->backdrop.pending == CUI_BACKDROP_NONE) return true;
     if (!app->backdrop.apply) return false;   /* an opaque-only backend starts and stays at NONE */
@@ -426,7 +439,7 @@ uint8_t cui_app_backdrop_opacity(cui_app *app) {
     return app ? app->backdrop.opacity : 0;
 }
 
-void cui_app_set_size(cui_app *app, int w, int h) { app = cui__app_touch(app); if (app) cui__plat_set_size(app, w, h); }
+void cui_app_set_size(cui_app *app, int w, int h) { app = cui__app_live(app); if (app) cui__plat_set_size(app, w, h); }
 
 void cui_app_follow_system_theme(cui_app *app, bool follow) {
     app = cui__app_touch(app);
@@ -572,13 +585,29 @@ static void cui__app_plan(cui_app *app) {
 
 /* The plan for this frame, worked out if it is not yet. An idle plan gives way to a paced one
  * when the app asked for a frame during the wait (cui_request_redraw, e.g. from another task of
- * the host's): as if it had asked before the wait. */
+ * the host's): as if it had asked before the wait. A wakeup asked for during the wait
+ * (cui_request_wakeup) moves an idle deadline earlier, never later: cui_next_wakeup stays
+ * relative until the next frame, so each replan only finds the same or a later time. */
 static void cui__app_replan(cui_app *app) {
-    if (!app->poll.planned || (!app->poll.animating && cui_needs_redraw(app->ui))) cui__app_plan(app);
+    if (!app->poll.planned || (!app->poll.animating && cui_needs_redraw(app->ui))) {
+        cui__app_plan(app);
+        return;
+    }
+    if (!app->poll.animating) {
+        float wake = cui_next_wakeup(app->ui);
+        if (wake >= 0) {
+            double at = cui__plat_now() + wake;
+            if (app->poll.until < 0 || at < app->poll.until) app->poll.until = at;
+        }
+    }
 }
 
 bool cui_app_frame_present(cui_app *app) {
     cui__app_poll_disarm(app);
+    if (app->lost) {   /* nothing to present to: the frame only ends */
+        if (app->in_frame) { cui_end_frame(app->ui); app->in_frame = false; }
+        return false;
+    }
     if (app->in_frame) {
         cui__app_render(app);
         if (!app->discard_frame && app->screenshot_path && ++app->frames >= app->screenshot_frames) {
@@ -657,6 +686,7 @@ int cui_app_poll_prepare(cui_app *app, cui_app_poll *out) {
         if (r < 0) { app->running = false; return CUI_APP_POLL_STOPPED; }
         if (r > 0) return CUI_APP_POLL_BEGIN;   /* events are queued: take them in first */
         app->poll.armed = true;
+        app->poll.fd = fd;
         out->fd = fd;
         out->events = events;
     } else {
@@ -679,10 +709,16 @@ int cui_app_poll_dispatch(cui_app *app, unsigned fired) {
     app = cui__app_or_current(app);
     if (!app) return CUI_APP_POLL_STOPPED;
     bool armed = app->poll.armed;
+    int fd = armed ? app->poll.fd : -1;
     app->poll.armed = false;
+    app->poll.fd = -1;
     int news = 0;   /* events for the app */
     if (app->poll.dispatch) news = app->poll.dispatch(app, armed, fired);
     else cui__plat_wait(app, 0);   /* (input asks for a frame through cui_needs_redraw) */
+    /* an error or hangup on the connection's descriptor ends the app on every backend (the
+     * backend has ended its armed wait); a wait without a descriptor cannot report one */
+    if ((fired & CUI_APP_POLL_ERROR) && fd >= 0 && !app->lost)
+        news = cui__app_lost(app, "the connection reported an error or hung up");
     if (news < 0) app->running = false;
     if (!app->running) return CUI_APP_POLL_STOPPED;
     if (!app->poll.planned) cui__app_plan(app);
@@ -732,7 +768,7 @@ int cui_app_run_with_backdrop(const cui_app_desc *desc, cui_window_backdrop back
 /** Renders a complete screenshot of the current UI. */
 bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height) {
     cui__app_poll_disarm(app);
-    if (app->discard_frame) return false;
+    if (app->lost || app->discard_frame) return false;
     const cui_draw_data *dd = cui_get_draw_data(app->ui);
     if (width < dd->width_px || height < dd->height_px || !rgba) return false;
 #if CUI__APP_GPU
@@ -770,7 +806,7 @@ bool cui_app_file_dialog(cui_app *app, const cui_file_dialog_opts *opts, char *o
     cui_file_dialog_opts d;
     memset(&d, 0, sizeof d);
     if (!opts) opts = &d;
-    app = cui__app_touch(app);
+    app = cui__app_live(app);
     if (!out || cap == 0 || !app) return false;
     out[0] = 0;
     bool ok = cui__plat_file_dialog(app, opts, out, cap);
@@ -786,19 +822,19 @@ bool cui_app_file_dialog(cui_app *app, const cui_file_dialog_opts *opts, char *o
 bool cui_app_open_url(const char *url) { return url && *url && cui__plat_open_url(url); }
 
 void cui_app_maximize(cui_app *app) {
-    app = cui__app_touch(app);
+    app = cui__app_live(app);
     /* a fixed-size window has no maximized state: on Win32 its borders are gone, and other
      * backends would still grow it */
     if (app && !app->desc.fixed_size) cui__plat_maximize(app);
 }
 
-void cui_app_minimize(cui_app *app) { app = cui__app_touch(app); if (app) cui__plat_minimize(app); }
-void cui_app_restore(cui_app *app) { app = cui__app_touch(app); if (app) cui__plat_restore(app); }
-void cui_app_set_position(cui_app *app, int x, int y) { app = cui__app_touch(app); if (app) cui__plat_set_position(app, x, y); }
+void cui_app_minimize(cui_app *app) { app = cui__app_live(app); if (app) cui__plat_minimize(app); }
+void cui_app_restore(cui_app *app) { app = cui__app_live(app); if (app) cui__plat_restore(app); }
+void cui_app_set_position(cui_app *app, int x, int y) { app = cui__app_live(app); if (app) cui__plat_set_position(app, x, y); }
 
 bool cui__app_window_frame(void *user, cui_window_frame *frame) {
     cui_app *app = user;
-    if (!app->title_bar) return false;
+    if (!app->title_bar || app->lost) return false;
     frame->maximized = cui__plat_window_state(app) == CUI_WINDOW_MAXIMIZED;
     frame->resizable = !app->desc.fixed_size;
     return true;
@@ -815,12 +851,12 @@ void cui__app_window_button(void *user, cui_window_button button) {
 }
 
 cui_window_state cui_app_window_state(cui_app *app) {
-    app = cui__app_touch(app);
+    app = cui__app_live(app);
     return app ? cui__plat_window_state(app) : CUI_WINDOW_NORMAL;
 }
 
 bool cui_app_placement(cui_app *app, cui_window_placement *out) {
-    app = cui__app_touch(app);
+    app = cui__app_live(app);
     if (!app || !out) return false;
     memset(out, 0, sizeof *out);
     cui__plat_placement(app, out);

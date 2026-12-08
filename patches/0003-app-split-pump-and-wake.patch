@@ -1,4 +1,4 @@
-From 12b9209f95255400ede4424ca48afc23189149be Mon Sep 17 00:00:00 2001
+From c908dba780818d39d0eb3813f77e37cdb28c262f Mon Sep 17 00:00:00 2001
 From: titan-cui <titan-cui@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 06:03:16 -0500
 Subject: [PATCH 3/5] App layer: wakers, the frame in steps, waiting in the
@@ -36,17 +36,17 @@ cui_app_desc.backend names the backend (a build without it fails cleanly), and
 cui_app_last_error says why cui_app_create returned NULL.
 ---
  CHANGELOG.md                    |   1 +
- docs/apps.md                    |  21 ++
+ docs/apps.md                    |  23 ++
  docs/platform.md                |   2 +-
- include/cui/cui_app.h           |  84 +++++++-
- src/platform/cui_app.c          | 331 ++++++++++++++++++++++++++++----
+ include/cui/cui_app.h           |  87 +++++++-
+ src/platform/cui_app.c          | 371 ++++++++++++++++++++++++++++----
  src/platform/cui_app_cocoa.m    |   7 +
- src/platform/cui_app_headless.c |  47 ++++-
- src/platform/cui_app_wayland.c  | 120 ++++++++++--
+ src/platform/cui_app_headless.c |  47 +++-
+ src/platform/cui_app_wayland.c  | 138 ++++++++++--
  src/platform/cui_app_win32.c    |  29 ++-
- src/platform/cui_app_x11.c      |  86 ++++++---
- src/platform/cui_platform.h     |  43 +++++
- 11 files changed, 682 insertions(+), 89 deletions(-)
+ src/platform/cui_app_x11.c      | 185 +++++++++++++---
+ src/platform/cui_platform.h     |  51 +++++
+ 11 files changed, 845 insertions(+), 96 deletions(-)
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
 index 45c1dca..a1fc455 100644
@@ -61,10 +61,10 @@ index 45c1dca..a1fc455 100644
  - **Headless app layer**: `-DCUI_PLATFORM=headless` (Linux and the BSDs) builds `cui_app` with no window system: frames are drawn by the software renderer into memory, so `cui_app_screenshot`, `CUI_SCREENSHOT` and the app tests run on machines without a display. `cui_app_backend` returns `"headless"`. See [Platforms](docs/platform.md).
  - **Click on press**: `cui_set_click_on_press(ui, true)` triggers left-click actions (buttons, toggles, tabs, menu items and modal scrims) on mouse press instead of waiting for release; `cui_click_on_press_scope` (`cui_push_click_on_press` / `cui_pop_click_on_press`) overrides the mode in either direction for a single component or subtree, and `cui_is_click_on_press` queries the active mode. The default stays click on release, an action that fired on press never fires again on release (also when a control toggles the mode itself), and drag-capable controls such as `cui_scrub`, sliders, swipe rows and kanban cards stay on release so dragging and clicking remain distinct. See [Clicking on press vs. release](docs/apps.md#clicking-on-press-vs-release) ([#186](https://github.com/yappologistic/CUI/pull/186)).
 diff --git a/docs/apps.md b/docs/apps.md
-index 8d4b46c..e1b64e1 100644
+index 8d4b46c..7571efe 100644
 --- a/docs/apps.md
 +++ b/docs/apps.md
-@@ -28,6 +28,27 @@ cui_app_destroy(app);
+@@ -28,6 +28,29 @@ cui_app_destroy(app);
  
  `cui_app_frame` shows the previous frame, waits until there is something to do, and starts the next one. It returns false once the window is closed, or on macOS when the app is quit from its menu, with Cmd-Q, from the Dock or by AppleScript, so the code after the loop always runs. The callback form also gives smooth live resizing on Windows and macOS: the content keeps redrawing while the user drags the window's edge.
  
@@ -87,6 +87,8 @@ index 8d4b46c..e1b64e1 100644
 +}
 +```
 +
++Report an error or a hangup on the descriptor as `CUI_APP_POLL_ERROR`: the connection to the window system is gone, so dispatch answers `CUI_APP_POLL_STOPPED` without reading it again and `cui_app_last_error` says why. The same happens when `cui_app_frame_wait` finds the connection closed. From then on the app's window calls do nothing and frames are not presented; `cui_app_destroy` releases the app without the connection.
++
 +`cui_app_desc.backend` names the window backend to use (`cui_app_backend`'s names); a build without it fails to create the app, and `cui_app_last_error` says why.
 +
  `cui_app_desc` sets up the window. Every field is optional:
@@ -106,7 +108,7 @@ index 7964c11..add74fb 100644
  On Windows, `cui_app_file_dialog` with `CUI_FILE_FOLDER` works from either a single-threaded or a multithreaded COM apartment. The call waits for selection or cancellation in both cases.
  
 diff --git a/include/cui/cui_app.h b/include/cui/cui_app.h
-index aceaae7..d51cb23 100644
+index aceaae7..15a6996 100644
 --- a/include/cui/cui_app.h
 +++ b/include/cui/cui_app.h
 @@ -111,6 +111,10 @@ typedef struct cui_app_desc {
@@ -120,7 +122,7 @@ index aceaae7..d51cb23 100644
  } cui_app_desc;
  
  CUI_API cui_app *cui_app_create(const cui_app_desc *desc);
-@@ -129,6 +133,84 @@ CUI_API void cui_app_destroy(cui_app *app);
+@@ -129,6 +133,87 @@ CUI_API void cui_app_destroy(cui_app *app);
  CUI_API bool cui_app_frame(cui_app *app);
  CUI_API cui_ctx *cui_app_ui(cui_app *app);
  
@@ -167,7 +169,10 @@ index aceaae7..d51cb23 100644
 +enum {   /* cui_app_poll.events, and what fired for cui_app_poll_dispatch: CUI's bits, not poll(2)'s */
 +    CUI_APP_POLL_READABLE = 1,
 +    CUI_APP_POLL_WRITABLE = 2,
-+    CUI_APP_POLL_ERROR = 4     /* the descriptor reported an error or a hangup */
++    CUI_APP_POLL_ERROR = 4     /* the descriptor reported an error or a hangup: the connection is
++                                * gone. Dispatch ends the wait, answers CUI_APP_POLL_STOPPED and
++                                * cui_app_last_error says why; the app's window calls then do
++                                * nothing, and cui_app_destroy releases it without the connection */
 +};
 +enum {   /* what cui_app_poll_prepare and cui_app_poll_dispatch return */
 +    CUI_APP_POLL_STOPPED = -1,   /* the window was closed, cui_app_quit was called or the connection is gone */
@@ -205,7 +210,7 @@ index aceaae7..d51cb23 100644
  /* Creates the app, calls frame() until the window closes, destroys it. */
  CUI_API int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user);
  /* As cui_app_run, with the startup options of cui_app_create_with_backdrop. */
-@@ -202,7 +284,7 @@ CUI_API void cui_app_follow_system_theme(cui_app *app, bool follow);
+@@ -202,7 +287,7 @@ CUI_API void cui_app_follow_system_theme(cui_app *app, bool follow);
  CUI_API bool cui_app_is_software(cui_app *app);
  /* HWND, NSWindow*, X11 Window (cast to uintptr_t), SDL_Window* or GLFWwindow*. */
  CUI_API void *cui_app_native_window(cui_app *app);
@@ -215,7 +220,7 @@ index aceaae7..d51cb23 100644
  
  /* Native file dialogs. Blocking; returns true and writes the chosen path
 diff --git a/src/platform/cui_app.c b/src/platform/cui_app.c
-index e59d92b..41fc5ea 100644
+index e59d92b..f1143e8 100644
 --- a/src/platform/cui_app.c
 +++ b/src/platform/cui_app.c
 @@ -2,6 +2,18 @@
@@ -237,7 +242,7 @@ index e59d92b..41fc5ea 100644
  static cui_app *cui__current_app;
  static void cui__app_set_clip(void *user, const char *utf8);
  static const char *cui__app_get_clip(void *user);
-@@ -11,6 +23,118 @@ static bool cui__env_is(const char *name, const char *value) {
+@@ -11,6 +23,125 @@ static bool cui__env_is(const char *name, const char *value) {
      return v && strcmp(v, value) == 0;
  }
  
@@ -253,6 +258,13 @@ index e59d92b..41fc5ea 100644
 +}
 +
 +const char *cui_app_last_error(void) { return cui__app_error; }
++
++int cui__app_lost(cui_app *app, const char *why) {
++    if (!app->lost) cui__app_set_error("%s: %s", cui__plat_name(), why);
++    app->lost = true;
++    app->running = false;
++    return -1;
++}
 +
 +/* ---- wakers ---- */
 +
@@ -356,7 +368,7 @@ index e59d92b..41fc5ea 100644
  /* The platform's GPU renderer (cui_gpu_*), in builds that have it */
  #if defined(CUI_D3D12) && defined(_WIN32)
  #define CUI__APP_GPU 1
-@@ -46,9 +170,21 @@ static bool cui__app_known_backdrop(cui_window_backdrop role) {
+@@ -46,9 +177,21 @@ static bool cui__app_known_backdrop(cui_window_backdrop role) {
      return role >= CUI_BACKDROP_NONE && role <= CUI_BACKDROP_POPOVER;
  }
  
@@ -379,7 +391,7 @@ index e59d92b..41fc5ea 100644
      if (desc) app->desc = *desc;
      app->backdrop.opt_in = opt_in && cui__app_known_backdrop(backdrop);
      app->backdrop.initial = cui__app_known_backdrop(backdrop) ? backdrop : CUI_BACKDROP_NONE;
-@@ -93,9 +229,10 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
+@@ -93,9 +236,10 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
      cd.theme = mode;
      cd.accent = d->accent;
      app->ui = cui_create(&cd);
@@ -391,7 +403,15 @@ index e59d92b..41fc5ea 100644
          cui_destroy(app->ui);
          free(app);
          return NULL;
-@@ -181,6 +318,7 @@ cui_app *cui_app_create_with_backdrop(const cui_app_desc *desc, cui_window_backd
+@@ -159,6 +303,7 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
+     if (ui->platform.window_button) pi.window_button = ui->platform.window_button;
+     cui_set_platform(ui, &pi);
+     app->running = true;
++    app->poll.fd = -1;
+     app->last_time = cui__plat_now();
+     app->screenshot_path = getenv("CUI_SCREENSHOT");
+     if (app->screenshot_path) {
+@@ -181,6 +326,7 @@ cui_app *cui_app_create_with_backdrop(const cui_app_desc *desc, cui_window_backd
  
  void cui_app_destroy(cui_app *app) {
      if (!app) return;
@@ -399,7 +419,7 @@ index e59d92b..41fc5ea 100644
      if (cui__current_app == app) cui__current_app = NULL;
      if (app->in_frame) { cui_end_frame(app->ui); app->in_frame = false; }
      /* release textures while the GL context still exists */
-@@ -194,6 +332,7 @@ void cui_app_destroy(cui_app *app) {
+@@ -194,6 +340,7 @@ void cui_app_destroy(cui_app *app) {
      /* close the window before the UI context goes away: the OS may still
       * deliver focus and size messages while the window is destroyed */
      cui__plat_shutdown(app);
@@ -407,7 +427,7 @@ index e59d92b..41fc5ea 100644
      if (app->sw) cui_sw_destroy(app->sw);
      free(app->sw_pixels);
      cui_destroy(app->ui);
-@@ -203,6 +342,12 @@ void cui_app_destroy(cui_app *app) {
+@@ -203,6 +350,17 @@ void cui_app_destroy(cui_app *app) {
  
  /* NULL means the app that is running: a cui_app_run callback has no other way to name it */
  static cui_app *cui__app_or_current(cui_app *app) { return app ? app : cui__current_app; }
@@ -417,42 +437,47 @@ index e59d92b..41fc5ea 100644
 +    if (app) cui__app_poll_disarm(app);
 +    return app;
 +}
++/* the same, for a call that talks to the window system: none after the connection was lost */
++static cui_app *cui__app_live(cui_app *app) {
++    app = cui__app_touch(app);
++    return app && !app->lost ? app : NULL;
++}
  
  cui_ctx *cui_app_ui(cui_app *app) { app = cui__app_or_current(app); return app ? app->ui : NULL; }
  void cui_app_quit(cui_app *app) { app = cui__app_or_current(app); if (app) app->running = false; }
-@@ -211,7 +356,7 @@ void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); retu
+@@ -211,7 +369,7 @@ void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); retu
  const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }
  
  void cui_app_set_title(cui_app *app, const char *title) {
 -    app = cui__app_or_current(app);
-+    app = cui__app_touch(app);
++    app = cui__app_live(app);
      if (!app) return;
      snprintf(app->title, sizeof app->title, "%s", title ? title : "");
      cui__plat_set_title(app, app->title);
-@@ -225,7 +370,7 @@ bool cui_app_custom_title_bar(cui_app *app) {
+@@ -225,7 +383,7 @@ bool cui_app_custom_title_bar(cui_app *app) {
  }
  
  bool cui_app_set_custom_title_bar(cui_app *app, bool custom) {
 -    app = cui__app_or_current(app);
-+    app = cui__app_touch(app);
++    app = cui__app_live(app);
      if (!app || !app->set_custom_title_bar || !app->set_custom_title_bar(app, custom)) return false;
      app->force_present = true;
      cui_request_redraw(app->ui);
-@@ -239,7 +384,7 @@ void cui__app_set_applied_backdrop(cui_app *app, cui_window_backdrop role) {
+@@ -239,7 +397,7 @@ void cui__app_set_applied_backdrop(cui_app *app, cui_window_backdrop role) {
  }
  
  bool cui_app_set_backdrop(cui_app *app, cui_window_backdrop backdrop) {
 -    app = cui__app_or_current(app);
-+    app = cui__app_touch(app);
++    app = cui__app_live(app);
      if (!app || !cui__app_known_backdrop(backdrop)) return false;
      if (backdrop == app->backdrop.active && app->backdrop.pending == CUI_BACKDROP_NONE) return true;
      if (!app->backdrop.apply) return false;   /* an opaque-only backend starts and stays at NONE */
-@@ -266,10 +411,10 @@ uint8_t cui_app_backdrop_opacity(cui_app *app) {
+@@ -266,10 +424,10 @@ uint8_t cui_app_backdrop_opacity(cui_app *app) {
      return app ? app->backdrop.opacity : 0;
  }
  
 -void cui_app_set_size(cui_app *app, int w, int h) { app = cui__app_or_current(app); if (app) cui__plat_set_size(app, w, h); }
-+void cui_app_set_size(cui_app *app, int w, int h) { app = cui__app_touch(app); if (app) cui__plat_set_size(app, w, h); }
++void cui_app_set_size(cui_app *app, int w, int h) { app = cui__app_live(app); if (app) cui__plat_set_size(app, w, h); }
  
  void cui_app_follow_system_theme(cui_app *app, bool follow) {
 -    app = cui__app_or_current(app);
@@ -460,7 +485,7 @@ index e59d92b..41fc5ea 100644
      if (!app) return;
      app->desc.follow_system_theme = follow;    /* the backends read it when the OS setting changes */
      if (!follow) return;
-@@ -280,7 +425,7 @@ void cui_app_follow_system_theme(cui_app *app, bool follow) {
+@@ -280,7 +438,7 @@ void cui_app_follow_system_theme(cui_app *app, bool follow) {
  cui_vec2 cui_app_size(cui_app *app) {
      float w, h, s;
      int fw, fh;
@@ -469,7 +494,7 @@ index e59d92b..41fc5ea 100644
      if (!app) { cui_vec2 none = { 0, 0 }; return none; }
      cui__plat_metrics(app, &w, &h, &s, &fw, &fh);
      cui_vec2 v = { w, h };
-@@ -364,32 +509,22 @@ static void cui__app_begin(cui_app *app) {
+@@ -364,32 +522,22 @@ static void cui__app_begin(cui_app *app) {
      cui_begin_frame(app->ui, dt);
      app->discard_frame = false;
      app->in_frame = true;
@@ -511,7 +536,7 @@ index e59d92b..41fc5ea 100644
          if (app->hz <= 0 || now - app->hz_checked > 2.0) {   /* some clocks start at 0 */
              double hz = cui__plat_refresh_hz(app);
              app->hz = hz >= 24 && hz <= 1000 ? hz : 60;
-@@ -409,22 +544,139 @@ bool cui_app_frame(cui_app *app) {
+@@ -409,22 +557,162 @@ bool cui_app_frame(cui_app *app) {
          if ((!app->gl && !app->gpu) || app->desc.no_vsync || app->vsync_off || app->present_fast) {
              /* one frame per period, counted from when the last one began; events that come
               * in the meantime are taken in but do not start the frame early */
@@ -533,13 +558,29 @@ index e59d92b..41fc5ea 100644
 +
 +/* The plan for this frame, worked out if it is not yet. An idle plan gives way to a paced one
 + * when the app asked for a frame during the wait (cui_request_redraw, e.g. from another task of
-+ * the host's): as if it had asked before the wait. */
++ * the host's): as if it had asked before the wait. A wakeup asked for during the wait
++ * (cui_request_wakeup) moves an idle deadline earlier, never later: cui_next_wakeup stays
++ * relative until the next frame, so each replan only finds the same or a later time. */
 +static void cui__app_replan(cui_app *app) {
-+    if (!app->poll.planned || (!app->poll.animating && cui_needs_redraw(app->ui))) cui__app_plan(app);
++    if (!app->poll.planned || (!app->poll.animating && cui_needs_redraw(app->ui))) {
++        cui__app_plan(app);
++        return;
++    }
++    if (!app->poll.animating) {
++        float wake = cui_next_wakeup(app->ui);
++        if (wake >= 0) {
++            double at = cui__plat_now() + wake;
++            if (app->poll.until < 0 || at < app->poll.until) app->poll.until = at;
++        }
++    }
 +}
 +
 +bool cui_app_frame_present(cui_app *app) {
 +    cui__app_poll_disarm(app);
++    if (app->lost) {   /* nothing to present to: the frame only ends */
++        if (app->in_frame) { cui_end_frame(app->ui); app->in_frame = false; }
++        return false;
++    }
 +    if (app->in_frame) {
 +        cui__app_render(app);
 +        if (!app->discard_frame && app->screenshot_path && ++app->frames >= app->screenshot_frames) {
@@ -618,6 +659,7 @@ index e59d92b..41fc5ea 100644
 +        if (r < 0) { app->running = false; return CUI_APP_POLL_STOPPED; }
 +        if (r > 0) return CUI_APP_POLL_BEGIN;   /* events are queued: take them in first */
 +        app->poll.armed = true;
++        app->poll.fd = fd;
 +        out->fd = fd;
 +        out->events = events;
 +    } else {
@@ -640,10 +682,16 @@ index e59d92b..41fc5ea 100644
 +    app = cui__app_or_current(app);
 +    if (!app) return CUI_APP_POLL_STOPPED;
 +    bool armed = app->poll.armed;
++    int fd = armed ? app->poll.fd : -1;
 +    app->poll.armed = false;
++    app->poll.fd = -1;
 +    int news = 0;   /* events for the app */
 +    if (app->poll.dispatch) news = app->poll.dispatch(app, armed, fired);
 +    else cui__plat_wait(app, 0);   /* (input asks for a frame through cui_needs_redraw) */
++    /* an error or hangup on the connection's descriptor ends the app on every backend (the
++     * backend has ended its armed wait); a wait without a descriptor cannot report one */
++    if ((fired & CUI_APP_POLL_ERROR) && fd >= 0 && !app->lost)
++        news = cui__app_lost(app, "the connection reported an error or hung up");
 +    if (news < 0) app->running = false;
 +    if (!app->running) return CUI_APP_POLL_STOPPED;
 +    if (!app->poll.planned) cui__app_plan(app);
@@ -656,29 +704,31 @@ index e59d92b..41fc5ea 100644
  void cui__app_live_frame(cui_app *app) {
      /* called by backends while the OS runs a modal resize loop */
      if (!app->frame_cb || app->in_live_resize) {
-@@ -464,6 +716,7 @@ int cui_app_run_with_backdrop(const cui_app_desc *desc, cui_window_backdrop back
+@@ -464,7 +752,8 @@ int cui_app_run_with_backdrop(const cui_app_desc *desc, cui_window_backdrop back
  
  /** Renders a complete screenshot of the current UI. */
  bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height) {
+-    if (app->discard_frame) return false;
 +    cui__app_poll_disarm(app);
-     if (app->discard_frame) return false;
++    if (app->lost || app->discard_frame) return false;
      const cui_draw_data *dd = cui_get_draw_data(app->ui);
      if (width < dd->width_px || height < dd->height_px || !rgba) return false;
-@@ -502,7 +755,7 @@ bool cui_app_file_dialog(cui_app *app, const cui_file_dialog_opts *opts, char *o
+ #if CUI__APP_GPU
+@@ -502,7 +791,7 @@ bool cui_app_file_dialog(cui_app *app, const cui_file_dialog_opts *opts, char *o
      cui_file_dialog_opts d;
      memset(&d, 0, sizeof d);
      if (!opts) opts = &d;
 -    if (!app) app = cui__current_app;
-+    app = cui__app_touch(app);
++    app = cui__app_live(app);
      if (!out || cap == 0 || !app) return false;
      out[0] = 0;
      bool ok = cui__plat_file_dialog(app, opts, out, cap);
-@@ -518,15 +771,15 @@ bool cui_app_file_dialog(cui_app *app, const cui_file_dialog_opts *opts, char *o
+@@ -518,19 +807,19 @@ bool cui_app_file_dialog(cui_app *app, const cui_file_dialog_opts *opts, char *o
  bool cui_app_open_url(const char *url) { return url && *url && cui__plat_open_url(url); }
  
  void cui_app_maximize(cui_app *app) {
 -    app = cui__app_or_current(app);
-+    app = cui__app_touch(app);
++    app = cui__app_live(app);
      /* a fixed-size window has no maximized state: on Win32 its borders are gone, and other
       * backends would still grow it */
      if (app && !app->desc.fixed_size) cui__plat_maximize(app);
@@ -687,24 +737,29 @@ index e59d92b..41fc5ea 100644
 -void cui_app_minimize(cui_app *app) { app = cui__app_or_current(app); if (app) cui__plat_minimize(app); }
 -void cui_app_restore(cui_app *app) { app = cui__app_or_current(app); if (app) cui__plat_restore(app); }
 -void cui_app_set_position(cui_app *app, int x, int y) { app = cui__app_or_current(app); if (app) cui__plat_set_position(app, x, y); }
-+void cui_app_minimize(cui_app *app) { app = cui__app_touch(app); if (app) cui__plat_minimize(app); }
-+void cui_app_restore(cui_app *app) { app = cui__app_touch(app); if (app) cui__plat_restore(app); }
-+void cui_app_set_position(cui_app *app, int x, int y) { app = cui__app_touch(app); if (app) cui__plat_set_position(app, x, y); }
++void cui_app_minimize(cui_app *app) { app = cui__app_live(app); if (app) cui__plat_minimize(app); }
++void cui_app_restore(cui_app *app) { app = cui__app_live(app); if (app) cui__plat_restore(app); }
++void cui_app_set_position(cui_app *app, int x, int y) { app = cui__app_live(app); if (app) cui__plat_set_position(app, x, y); }
  
  bool cui__app_window_frame(void *user, cui_window_frame *frame) {
      cui_app *app = user;
-@@ -547,12 +800,12 @@ void cui__app_window_button(void *user, cui_window_button button) {
+-    if (!app->title_bar) return false;
++    if (!app->title_bar || app->lost) return false;
+     frame->maximized = cui__plat_window_state(app) == CUI_WINDOW_MAXIMIZED;
+     frame->resizable = !app->desc.fixed_size;
+     return true;
+@@ -547,12 +836,12 @@ void cui__app_window_button(void *user, cui_window_button button) {
  }
  
  cui_window_state cui_app_window_state(cui_app *app) {
 -    app = cui__app_or_current(app);
-+    app = cui__app_touch(app);
++    app = cui__app_live(app);
      return app ? cui__plat_window_state(app) : CUI_WINDOW_NORMAL;
  }
  
  bool cui_app_placement(cui_app *app, cui_window_placement *out) {
 -    app = cui__app_or_current(app);
-+    app = cui__app_touch(app);
++    app = cui__app_live(app);
      if (!app || !out) return false;
      memset(out, 0, sizeof *out);
      cui__plat_placement(app, out);
@@ -823,7 +878,7 @@ index d8c253b..c0a154f 100644
      ts.tv_sec = (time_t)timeout;
      ts.tv_nsec = (long)((timeout - (double)ts.tv_sec) * 1e9);
 diff --git a/src/platform/cui_app_wayland.c b/src/platform/cui_app_wayland.c
-index 10a1420..5522ea7 100644
+index 10a1420..c8b2c45 100644
 --- a/src/platform/cui_app_wayland.c
 +++ b/src/platform/cui_app_wayland.c
 @@ -193,6 +193,8 @@ typedef struct cui__wl {
@@ -869,7 +924,7 @@ index 10a1420..5522ea7 100644
      for (;;) {
          bool news = for_frame ? !w->frame : w->events != events;
          while (wl_display_prepare_read(w->dpy) != 0)
-@@ -1205,21 +1227,18 @@ static bool cui__wl_pump(cui__wl *w, double timeout, bool for_frame) {
+@@ -1205,40 +1227,108 @@ static bool cui__wl_pump(cui__wl *w, double timeout, bool for_frame) {
              if (until < 0) until = 0;
              if (ms < 0 || until < ms) ms = until;
          }
@@ -898,20 +953,25 @@ index 10a1420..5522ea7 100644
          news = for_frame ? !w->frame : w->events != events;
          if (news || timeout == 0 || (timeout > 0 && cui__plat_now() - start >= timeout)) return true;
      }
-@@ -1232,13 +1251,76 @@ void cui__plat_wait(cui_app *app, double timeout) {
-         if (app->running) fprintf(stderr, "cui: the Wayland compositor closed the connection\n");
-         app->running = false;
-     }
--    if (w->sw_retry) { w->sw_retry = false; app->force_present = true; }
+ }
+ 
++/* The connection is gone: the app stops (cui__app_lost); returns -1, for a poll dispatch. */
++static int cui__wl_lost(cui_app *app) {
++    if (app->running) fprintf(stderr, "cui: the Wayland compositor closed the connection\n");
++    return cui__app_lost(app, "the compositor closed the connection");
++}
++
+ void cui__plat_wait(cui_app *app, double timeout) {
+     cui__wl *w = cui__wl_of(app);
+     if (w->sw_retry && (timeout < 0 || timeout > 0.1)) timeout = 0.1;
+-    if (!cui__wl_pump(w, timeout, false)) {
+-        if (app->running) fprintf(stderr, "cui: the Wayland compositor closed the connection\n");
+-        app->running = false;
++    if (!cui__wl_pump(w, timeout, false)) cui__wl_lost(app);
 +    if (w->sw_retry) { w->sw_retry = false; w->sw_retry_at = 0; app->force_present = true; }
 +}
 +
 +/* ---- waiting in the host's event loop ---- */
-+
-+static int cui__wl_lost(cui_app *app) {
-+    if (app->running) fprintf(stderr, "cui: the Wayland compositor closed the connection\n");
-+    return -1;
-+}
 +
 +/* Arms one read of the connection for the host's wait. It ends in exactly one
 + * wl_display_read_events (dispatch, after the descriptor was readable) or one
@@ -932,7 +992,8 @@ index 10a1420..5522ea7 100644
 +    if (w->sw_retry) {   /* a buffer could not be made: try again in a while, counted once */
 +        if (w->sw_retry_at <= 0) w->sw_retry_at = cui__plat_now() + 0.1;
 +        if (due < 0 || w->sw_retry_at < due) due = w->sw_retry_at;
-+    }
+     }
+-    if (w->sw_retry) { w->sw_retry = false; app->force_present = true; }
 +    *fd = wl_display_get_fd(w->dpy);
 +    *events = ev;
 +    *deadline = due;
@@ -946,9 +1007,19 @@ index 10a1420..5522ea7 100644
 +    cui__wl *w = cui__wl_of(app);
 +    unsigned before = w->events;
 +    (void)armed;
++    if (fired & CUI_APP_POLL_ERROR) {
++        /* The connection failed or hung up. The prepared read still ends exactly once: reading
++         * takes in what the compositor sent before it closed (a protocol error says why), and
++         * dispatching hands that over; then the app stops, whatever the read returned. */
++        if (w->read_armed) {
++            w->read_armed = false;
++            if (wl_display_read_events(w->dpy) == 0) wl_display_dispatch_pending(w->dpy);
++        }
++        return cui__wl_lost(app);
++    }
 +    if (w->read_armed) {
 +        w->read_armed = false;
-+        if (fired & (CUI_APP_POLL_READABLE | CUI_APP_POLL_ERROR)) {
++        if (fired & CUI_APP_POLL_READABLE) {
 +            if (wl_display_read_events(w->dpy) < 0) return cui__wl_lost(app);
 +        } else {
 +            wl_display_cancel_read(w->dpy);
@@ -976,7 +1047,7 @@ index 10a1420..5522ea7 100644
      for (int i = 0; i < 4; i++) cui__wl_child_free(&w->border_surface[i], &w->border_sub[i], &w->border_viewport[i]);
      cui__wl_child_free(&w->bar_surface, &w->bar_sub, &w->bar_viewport);
      cui__wl_shm_free(&w->bar_buffer);
-@@ -1280,13 +1362,19 @@ static void cui__wl_destroy(cui__wl *w) {
+@@ -1280,13 +1370,19 @@ static void cui__wl_destroy(cui__wl *w) {
      free(w);
  }
  
@@ -997,7 +1068,7 @@ index 10a1420..5522ea7 100644
      w->xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
      w->repeat_rate = 25; w->repeat_delay_ms = 400;
      w->registry = wl_display_get_registry(w->dpy);
-@@ -1294,7 +1382,7 @@ bool cui__plat_init(cui_app *app) {
+@@ -1294,7 +1390,7 @@ bool cui__plat_init(cui_app *app) {
      wl_display_roundtrip(w->dpy);   /* the globals */
      wl_display_roundtrip(w->dpy);   /* what they say of themselves: outputs, the seat */
      if (!w->compositor || w->compositor_version < 3 || !w->wm) {   /* (3: wl_surface.set_buffer_scale) */
@@ -1006,7 +1077,7 @@ index 10a1420..5522ea7 100644
          cui__wl_destroy(w);
          return false;
      }
-@@ -1334,7 +1422,7 @@ bool cui__plat_init(cui_app *app) {
+@@ -1334,7 +1430,7 @@ bool cui__plat_init(cui_app *app) {
      for (int i = 0; i < 50 && !w->configured; i++)
          if (wl_display_roundtrip(w->dpy) < 0) break;
      if (!w->configured) {
@@ -1015,7 +1086,7 @@ index 10a1420..5522ea7 100644
          cui__wl_destroy(w);
          app->plat = NULL;
          return false;
-@@ -1347,6 +1435,10 @@ bool cui__plat_init(cui_app *app) {
+@@ -1347,6 +1443,10 @@ bool cui__plat_init(cui_app *app) {
      pi.set_clipboard = cui__wl_set_clip;
      pi.set_cursor = cui__wl_set_cursor;
      cui_set_platform(app->ui, &pi);
@@ -1026,6 +1097,24 @@ index 10a1420..5522ea7 100644
      return true;
  }
  
+@@ -1485,7 +1585,7 @@ bool cui__plat_gpu_frame(cui_app *app, int width, int height) {
+     while (w->frame && app->running && !unpaced) {
+         double left = 0.25 - (cui__plat_now() - start);
+         if (left <= 0) break;
+-        if (!cui__wl_pump(w, left, true)) { app->running = false; return false; }
++        if (!cui__wl_pump(w, left, true)) { cui__wl_lost(app); return false; }
+     }
+     if (w->frame && unpaced) { wl_callback_destroy(w->frame); w->frame = NULL; }
+     if (w->frame) { w->gpu_skipped = true; return false; }
+@@ -1512,7 +1612,7 @@ void cui__plat_gl_swap(cui_app *app) {
+     while (w->frame && app->running && !w->unpaced) {
+         double left = 0.25 - (cui__plat_now() - start);
+         if (left <= 0) break;
+-        if (!cui__wl_pump(w, left, true)) { app->running = false; return; }
++        if (!cui__wl_pump(w, left, true)) { cui__wl_lost(app); return; }
+     }
+     if (w->frame) wl_callback_destroy(w->frame);
+     w->frame = wl_surface_frame(w->surface);
 diff --git a/src/platform/cui_app_win32.c b/src/platform/cui_app_win32.c
 index f89ccb9..47b2b68 100644
 --- a/src/platform/cui_app_win32.c
@@ -1081,7 +1170,7 @@ index f89ccb9..47b2b68 100644
      MSG msg;
      while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
 diff --git a/src/platform/cui_app_x11.c b/src/platform/cui_app_x11.c
-index f137dc1..fd9d787 100644
+index f137dc1..39b13af 100644
 --- a/src/platform/cui_app_x11.c
 +++ b/src/platform/cui_app_x11.c
 @@ -12,7 +12,7 @@
@@ -1093,17 +1182,82 @@ index f137dc1..fd9d787 100644
  #include <time.h>
  #include <unistd.h>
  
-@@ -211,6 +211,9 @@ static XIC cui__x11_create_ic(cui__x11 *x) {
+@@ -98,6 +98,7 @@ typedef struct {
+     Window xdnd_source;
+     int xdnd_version;
+     float xdnd_x, xdnd_y;
++    bool io_exit;   /* the display has CUI's own exit handler for a broken connection (libX11 1.7+) */
+ } cui__x11;
+ 
+ static cui__x11 *cui__x(cui_app *app) { return app->plat; }
+@@ -211,6 +212,66 @@ static XIC cui__x11_create_ic(cui__x11 *x) {
      return XCreateIC(x->im, XNInputStyle, style, XNClientWindow, x->win, XNFocusWindow, x->win, NULL);
  }
  
 +static int cui__x11_poll_prepare(cui_app *app, int *fd, unsigned *events, double *deadline);
 +static int cui__x11_poll_dispatch(cui_app *app, bool armed, unsigned fired);
 +
++/* A broken connection. Xlib reads and writes it from many calls, and when one fails it calls
++ * the process's I/O error handler, whose default ends the process. libX11 1.7 and later give
++ * each display an exit handler too, called when the I/O error handler returns: CUI installs
++ * an I/O error handler that returns for CUI's displays only (another library's display keeps
++ * the handler it had), and an exit handler that marks the app lost. Xlib then drops further
++ * requests on that display, so CUI can still close it. Looked up at run time: with an older
++ * libX11 nothing is installed, and the checks before each wait are what is left. */
++typedef int (*cui__x11_io_error_fn)(Display *dpy);
++typedef cui__x11_io_error_fn (*cui__x11_set_io_error_fn)(cui__x11_io_error_fn handler);
++typedef void (*cui__x11_io_exit_fn)(Display *dpy, void *user);
++typedef void (*cui__x11_set_io_exit_fn)(Display *dpy, cui__x11_io_exit_fn handler, void *user);
++
++#define CUI__X11_DISPLAYS 8
++static Display *cui__x11_displays[CUI__X11_DISPLAYS];   /* open displays with CUI's exit handler */
++static bool cui__x11_io_installed;
++static cui__x11_io_error_fn cui__x11_prev_io_error;      /* the handler CUI's replaced */
++
++static int cui__x11_io_error(Display *dpy) {
++    for (int i = 0; i < CUI__X11_DISPLAYS; i++)
++        if (cui__x11_displays[i] == dpy) return 0;   /* Xlib calls the display's exit handler next */
++    return cui__x11_prev_io_error ? cui__x11_prev_io_error(dpy) : 0;
++}
++
++static void cui__x11_io_exit(Display *dpy, void *user) {
++    (void)dpy;
++    cui__app_lost(user, "the display connection was closed");
++}
++
++static bool cui__x11_catch_io_errors(cui_app *app, Display *dpy) {
++    void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);   /* (already loaded: the same handle) */
++    if (!lib) return false;
++    cui__x11_set_io_exit_fn set_exit = (cui__x11_set_io_exit_fn)dlsym(lib, "XSetIOErrorExitHandler");
++    cui__x11_set_io_error_fn set_error = (cui__x11_set_io_error_fn)dlsym(lib, "XSetIOErrorHandler");
++    if (!set_exit || !set_error) return false;
++    int slot = -1;
++    for (int i = 0; i < CUI__X11_DISPLAYS && slot < 0; i++) if (!cui__x11_displays[i]) slot = i;
++    if (slot < 0) return false;
++    if (!cui__x11_io_installed) {
++        cui__x11_prev_io_error = set_error(cui__x11_io_error);
++        cui__x11_io_installed = true;
++    }
++    cui__x11_displays[slot] = dpy;
++    set_exit(dpy, cui__x11_io_exit, app);
++    return true;
++}
++
++static void cui__x11_forget_display(Display *dpy) {
++    for (int i = 0; i < CUI__X11_DISPLAYS; i++) if (cui__x11_displays[i] == dpy) cui__x11_displays[i] = NULL;
++}
++
++/* True when the connection's descriptor reports an error or a hangup: checked, without
++ * reading, before each wait reads the connection. */
++static bool cui__x11_hung_up(cui__x11 *x) {
++    struct pollfd p = { ConnectionNumber(x->dpy), POLLIN, 0 };
++    return poll(&p, 1, 0) > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL));
++}
++
  bool cui__plat_init(cui_app *app) {
      cui__x11 *x = calloc(1, sizeof *x);
      if (!x) return false;
-@@ -218,7 +221,12 @@ bool cui__plat_init(cui_app *app) {
+@@ -218,7 +279,13 @@ bool cui__plat_init(cui_app *app) {
      setlocale(LC_CTYPE, "");
      XInitThreads();
      x->dpy = XOpenDisplay(NULL);
@@ -1114,19 +1268,27 @@ index f137dc1..fd9d787 100644
 +        app->plat = NULL;
 +        return false;
 +    }
++    x->io_exit = cui__x11_catch_io_errors(app, x->dpy);
      x->screen = DefaultScreen(x->dpy);
      x->scale = cui__x11_dpi_scale(x->dpy);
      Window root = RootWindow(x->dpy, x->screen);
-@@ -270,7 +278,7 @@ bool cui__plat_init(cui_app *app) {
+@@ -270,7 +337,14 @@ bool cui__plat_init(cui_app *app) {
      }
      x->win = XCreateWindow(x->dpy, root, x->normal_x, x->normal_y, (unsigned)x->width, (unsigned)x->height, 0, x->depth, InputOutput,
                             x->visual, CWColormap | CWBorderPixel | CWBackPixel | CWEventMask, &swa);
 -    if (!x->win) { XCloseDisplay(x->dpy); free(x); app->plat = NULL; return false; }
-+    if (!x->win) { cui__app_set_error("x11: cannot create the window"); XCloseDisplay(x->dpy); free(x); app->plat = NULL; return false; }
++    if (!x->win) {
++        cui__app_set_error("x11: cannot create the window");
++        XCloseDisplay(x->dpy);
++        cui__x11_forget_display(x->dpy);
++        free(x);
++        app->plat = NULL;
++        return false;
++    }
      x->wm_protocols = XInternAtom(x->dpy, "WM_PROTOCOLS", False);
      x->wm_delete = XInternAtom(x->dpy, "WM_DELETE_WINDOW", False);
      x->net_wm_name = XInternAtom(x->dpy, "_NET_WM_NAME", False);
-@@ -361,6 +369,9 @@ bool cui__plat_init(cui_app *app) {
+@@ -361,6 +435,9 @@ bool cui__plat_init(cui_app *app) {
      pi.set_cursor = cui__x11_set_cursor;
      pi.set_text_input_rect = cui__x11_text_input_rect;
      cui_set_platform(app->ui, &pi);
@@ -1136,7 +1298,49 @@ index f137dc1..fd9d787 100644
      return true;
  }
  
-@@ -872,33 +883,15 @@ static void cui__x11_event(cui_app *app, XEvent *ev) {
+@@ -393,6 +470,25 @@ void cui__plat_show(cui_app *app) {
+ void cui__plat_shutdown(cui_app *app) {
+     cui__x11 *x = cui__x(app);
+     if (!x) return;
++    if (app->lost) {
++        x->ctx = NULL;   /* (an OpenGL context of a broken connection is not touched again) */
++        if (!x->io_exit) {
++            /* Every Xlib call that frees a server resource, and XCloseDisplay, would write to
++             * the broken connection, and without the exit handler Xlib ends the process when
++             * that fails. Only the descriptor and CUI's memory go; the Display stays behind. */
++            if (x->image) { x->image->data = NULL; XDestroyImage(x->image); }
++            cui__x11_forget_display(x->dpy);
++            close(ConnectionNumber(x->dpy));
++            free(x->clip_owned);
++            free(x->clip_read);
++            free(x);
++            app->plat = NULL;
++            return;
++        }
++        /* With it, one read lets Xlib find the connection broken (the handler returns), and
++         * from then on Xlib drops every request: the release below frees the client side. */
++        XEventsQueued(x->dpy, QueuedAfterReading);
++    }
+     if (x->ctx) { x->MakeCurrent(x->dpy, None, NULL); x->DestroyContext(x->dpy, x->ctx); }
+     if (x->image) { x->image->data = NULL; XDestroyImage(x->image); }
+     if (x->ime_attrs) XFree(x->ime_attrs);
+@@ -404,6 +500,7 @@ void cui__plat_shutdown(cui_app *app) {
+     XDestroyWindow(x->dpy, x->win);
+     XFreeColormap(x->dpy, x->cmap);
+     XCloseDisplay(x->dpy);
++    cui__x11_forget_display(x->dpy);
+     free(x->clip_owned);
+     free(x->clip_read);
+     free(x);
+@@ -456,6 +553,7 @@ double cui__plat_refresh_hz(cui_app *app) {
+ void cui__plat_gl_release(cui_app *app) {
+     cui__x11 *x = cui__x(app);
+     x->GetMscRate = NULL;
++    if (app->lost) { x->ctx = NULL; return; }   /* (see cui__plat_shutdown) */
+     if (x->ctx) { x->MakeCurrent(x->dpy, None, NULL); x->DestroyContext(x->dpy, x->ctx); x->ctx = NULL; }
+ }
+ 
+@@ -872,33 +970,15 @@ static void cui__x11_event(cui_app *app, XEvent *ev) {
      }
  }
  
@@ -1174,7 +1378,7 @@ index f137dc1..fd9d787 100644
      }
      /* after the whole batch, which also carries a state change that came with the move */
      if (x->geometry_changed) {
-@@ -919,6 +912,49 @@ void cui__plat_wait(cui_app *app, double timeout) {
+@@ -919,6 +999,61 @@ void cui__plat_wait(cui_app *app, double timeout) {
              }
          }
      }
@@ -1183,6 +1387,7 @@ index f137dc1..fd9d787 100644
 +
 +void cui__plat_wait(cui_app *app, double timeout) {
 +    cui__x11 *x = cui__x(app);
++    if (cui__x11_hung_up(x)) { cui__app_lost(app, "the display connection failed or was closed"); return; }
 +    XFlush(x->dpy);
 +    /* The connection also carries events that Xlib leaves to others: Mesa takes the Present
 +     * events of each OpenGL swap. They wake poll without an event for the app, and a frame
@@ -1200,16 +1405,23 @@ index f137dc1..fd9d787 100644
 +        struct pollfd p[2] = { { ConnectionNumber(x->dpy), POLLIN, 0 }, { wake, POLLIN, 0 } };
 +        int r = poll(p, wake >= 0 ? 2 : 1, ms);
 +        if (r < 0 && errno != EINTR) break;
++        /* a failed or closed connection: reading it would end the process in Xlib's handler */
++        if (r > 0 && (p[0].revents & (POLLERR | POLLHUP | POLLNVAL))) {
++            cui__app_lost(app, "the display connection failed or was closed");
++            return;
++        }
 +        if (r > 0 && wake >= 0 && (p[1].revents & POLLIN)) { cui__app_wake_drain(app); break; }
 +    }
-+    cui__x11_drain(app);
++    if (!app->lost) cui__x11_drain(app);
 +}
 +
 +/* In the host's event loop. XEventsQueued flushes the requests and moves what the server
 + * already sent into Xlib's queue without handing it to the app; queued events end the wait. */
 +static int cui__x11_poll_prepare(cui_app *app, int *fd, unsigned *events, double *deadline) {
 +    cui__x11 *x = cui__x(app);
++    if (cui__x11_hung_up(x)) return cui__app_lost(app, "the display connection failed or was closed");
 +    if (XEventsQueued(x->dpy, QueuedAfterFlush) > 0) return 1;
++    if (app->lost) return -1;   /* the flush found the connection broken */
 +    *fd = ConnectionNumber(x->dpy);
 +    *events = CUI_APP_POLL_READABLE;
 +    *deadline = -1;
@@ -1217,18 +1429,30 @@ index f137dc1..fd9d787 100644
 +}
 +
 +/* XPending reads what the descriptor has without waiting, also after a wait that ended
-+ * another way, so there is nothing to undo. */
++ * another way, so there is nothing to undo. An error or hangup is not read at all: Xlib's
++ * handler for a broken connection ends the process. */
 +static int cui__x11_poll_dispatch(cui_app *app, bool armed, unsigned fired) {
-+    (void)armed; (void)fired;
-+    return cui__x11_drain(app);
++    cui__x11 *x = cui__x(app);
++    (void)armed;
++    if ((fired & CUI_APP_POLL_ERROR) || cui__x11_hung_up(x)) return cui__app_lost(app, "the display connection failed or was closed");
++    int n = cui__x11_drain(app);
++    return app->lost ? -1 : n;
  }
  
  /* Asks the window manager to add (1) or remove (0) two _NET_WM_STATE properties. */
 diff --git a/src/platform/cui_platform.h b/src/platform/cui_platform.h
-index 56f416b..3d2465c 100644
+index 56f416b..2c81689 100644
 --- a/src/platform/cui_platform.h
 +++ b/src/platform/cui_platform.h
-@@ -50,8 +50,51 @@ struct cui_app {
+@@ -28,6 +28,7 @@ struct cui_app {
+     int sw_w, sw_h;
+     bool software;
+     bool running;
++    bool lost;                /* the window system's connection failed: nothing touches it again */
+     bool in_frame;
+     bool presented_once;
+     bool force_present;       /* software: the window needs the whole picture again (exposed, resized) */
+@@ -50,8 +51,58 @@ struct cui_app {
      int screenshot_frames;
      int frames;
      cui_window_placement placement;   /* the copy desc.placement points to, when one was given */
@@ -1242,10 +1466,13 @@ index 56f416b..3d2465c 100644
 +        int (*prepare)(cui_app *app, int *fd, unsigned *events, double *deadline);
 +        /* armed: ends that wait with what fired (0: the time is up, or the host woke). Not armed:
 +         * takes in what is there, without waiting. Returns how many events came for the app, or
-+         * -1 when the connection is gone. */
++         * -1 when the connection is gone. CUI_APP_POLL_ERROR in fired means the descriptor
++         * failed or hung up: the backend ends any armed wait, reads nothing more from the
++         * connection than that, and returns cui__app_lost. */
 +        int (*dispatch)(cui_app *app, bool armed, unsigned fired);
 +        void (*cancel)(cui_app *app);   /* optional: ends an armed wait without reading */
 +        bool armed;                     /* prepare armed a wait that neither dispatch nor cancel ended */
++        int fd;                         /* the descriptor that wait watches, or -1 */
 +        bool planned;                   /* the wait for the next frame is worked out (once per frame) */
 +        bool animating;                 /* the next frame is paced: input does not start it early */
 +        double until;                   /* when it is due (cui__plat_now), or < 0: when input comes */
@@ -1266,6 +1493,10 @@ index 56f416b..3d2465c 100644
  
 +/* What cui_app_last_error reports, for a backend's cui__plat_init that fails. */
 +void cui__app_set_error(const char *fmt, ...);
++/* The window system's connection failed (why: for cui_app_last_error, after the backend's
++ * name). The app stops, its window calls do nothing from then on, and cui__plat_shutdown
++ * releases only what needs no connection. Returns -1, a poll dispatch's answer. */
++int cui__app_lost(cui_app *app, const char *why);
 +/* True while someone besides the app holds a waker reference (cui_app_waker_acquire). */
 +bool cui__app_waker_held(cui_app *app);
 +#if !defined(_WIN32)

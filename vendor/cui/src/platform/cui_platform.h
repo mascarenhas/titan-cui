@@ -28,6 +28,7 @@ struct cui_app {
     int sw_w, sw_h;
     bool software;
     bool running;
+    bool lost;                /* the window system's connection failed: nothing touches it again */
     bool in_frame;
     bool presented_once;
     bool force_present;       /* software: the window needs the whole picture again (exposed, resized) */
@@ -60,10 +61,13 @@ struct cui_app {
         int (*prepare)(cui_app *app, int *fd, unsigned *events, double *deadline);
         /* armed: ends that wait with what fired (0: the time is up, or the host woke). Not armed:
          * takes in what is there, without waiting. Returns how many events came for the app, or
-         * -1 when the connection is gone. */
+         * -1 when the connection is gone. CUI_APP_POLL_ERROR in fired means the descriptor
+         * failed or hung up: the backend ends any armed wait, reads nothing more from the
+         * connection than that, and returns cui__app_lost. */
         int (*dispatch)(cui_app *app, bool armed, unsigned fired);
         void (*cancel)(cui_app *app);   /* optional: ends an armed wait without reading */
         bool armed;                     /* prepare armed a wait that neither dispatch nor cancel ended */
+        int fd;                         /* the descriptor that wait watches, or -1 */
         bool planned;                   /* the wait for the next frame is worked out (once per frame) */
         bool animating;                 /* the next frame is paced: input does not start it early */
         double until;                   /* when it is due (cui__plat_now), or < 0: when input comes */
@@ -84,6 +88,10 @@ struct cui_app_waker {
 
 /* What cui_app_last_error reports, for a backend's cui__plat_init that fails. */
 void cui__app_set_error(const char *fmt, ...);
+/* The window system's connection failed (why: for cui_app_last_error, after the backend's
+ * name). The app stops, its window calls do nothing from then on, and cui__plat_shutdown
+ * releases only what needs no connection. Returns -1, a poll dispatch's answer. */
+int cui__app_lost(cui_app *app, const char *why);
 /* True while someone besides the app holds a waker reference (cui_app_waker_acquire). */
 bool cui__app_waker_held(cui_app *app);
 #if !defined(_WIN32)
