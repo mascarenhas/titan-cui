@@ -23,25 +23,25 @@ local function open_modal(kind: integer, operation: string, ui: cui.Context, tit
     if size ~= nil then o.size = size end
     o.description = desc
     if open_cell ~= nil then
-      return cui.truth(ffi.cui_sheet_begin(raw, text, open_cell.cell, o)), open_cell:get()
+      return ffi.cui_sheet_begin(raw, text, open_cell.cell, o), open_cell:get()
     end
-    local v: foreign bool = cui.cbool(open or false)
-    const shown = cui.truth(ffi.cui_sheet_begin(raw, text, v, o))
-    return shown, cui.truth(v)
+    local v: foreign bool = open or false
+    const shown: boolean = ffi.cui_sheet_begin(raw, text, v, o)
+    return shown, v
   end
   local o = foreign cui_dialog_opts.new()
   o.description = desc
   if width ~= nil then o.width = width end
-  if no_close_button then o.no_close_button = 1 end
-  if persistent then o.persistent = 1 end
-  if draggable then o.draggable = 1 end
-  if resizable then o.resizable = 1 end
+  o.no_close_button = no_close_button
+  o.persistent = persistent
+  o.draggable = draggable
+  o.resizable = resizable
   if open_cell ~= nil then
-    return cui.truth(ffi.cui_dialog_begin(raw, text, open_cell.cell, o)), open_cell:get()
+    return ffi.cui_dialog_begin(raw, text, open_cell.cell, o), open_cell:get()
   end
-  local v: foreign bool = cui.cbool(open or false)
-  const shown = cui.truth(ffi.cui_dialog_begin(raw, text, v, o))
-  return shown, cui.truth(v)
+  local v: foreign bool = open or false
+  const shown: boolean = ffi.cui_dialog_begin(raw, text, v, o)
+  return shown, v
 end
 
 --- Modal dialog, shown while open is true; closing (Esc, outside click, x) sets it false.
@@ -159,7 +159,7 @@ function begin_popover(ui: cui.Context, id: string, placement: cui.Placement?, w
   if width ~= nil then o.width = width end
   if pad ~= nil then o.pad = pad end
   if gap ~= nil then o.gap = gap end
-  return cui.truth(ffi.cui_popover_begin(raw, cui.cstr(raw, id), o))
+  return ffi.cui_popover_begin(raw, cui.cstr(raw, id), o)
 end
 
 --- Close the popover opened by a `begin_popover` that returned true.
@@ -204,7 +204,7 @@ end
 --- Whether the popover with this id is open.
 function popover_is_open(ui: cui.Context, id: string): boolean
   const raw = cui.raw_of(ui)
-  return cui.truth(ffi.cui_popover_is_open(raw, cui.cstr(raw, id)))
+  return ffi.cui_popover_is_open(raw, cui.cstr(raw, id))
 end
 
 --- Dropdown menu: a button that opens a menu. Call `end_menu` only when it returns true.
@@ -224,8 +224,8 @@ function begin_menu(ui: cui.Context, label: string, icon: string?, variant: cui.
   if variant ~= nil then o.variant = variant end
   if placement ~= nil then o.placement = placement end
   if width ~= nil then o.width = width end
-  if icon_only then o.icon_only = 1 end
-  return cui.truth(ffi.cui_menu_begin(raw, cui.cstr(raw, label), o))
+  o.icon_only = icon_only
+  return ffi.cui_menu_begin(raw, cui.cstr(raw, label), o)
 end
 
 --- Close the menu opened by a `begin_menu` that returned true.
@@ -254,7 +254,7 @@ end
 -- @cui_origin include/cui/cui.h::cui_context_menu_begin
 function begin_context_menu(ui: cui.Context, id: string): boolean
   const raw = cui.raw_of(ui)
-  return cui.truth(ffi.cui_context_menu_begin(raw, cui.cstr(raw, id)))
+  return ffi.cui_context_menu_begin(raw, cui.cstr(raw, id))
 end
 
 --- Close the context menu opened by a `begin_context_menu` that returned true.
@@ -294,12 +294,12 @@ function menu_item(ui: cui.Context, label: string, icon: string?, shortcut: stri
   local o = foreign cui_menu_item_opts.new()
   if icon ~= nil then o.icon = cui.cstr(raw, icon) end
   if shortcut ~= nil then o.shortcut = cui.cstr(raw, shortcut) end
-  if danger then o.danger = 1 end
-  if disabled then o.disabled = 1 end
-  if checked then o.checked = 1 end
+  o.danger = danger
+  o.disabled = disabled
+  o.checked = checked
   if font ~= nil then o.font = font end
   if text_size ~= nil then o.text_size = text_size end
-  return cui.truth(ffi.cui_menu_item_ex(raw, cui.cstr(raw, label), o))
+  return ffi.cui_menu_item_ex(raw, cui.cstr(raw, label), o)
 end
 
 --- Separator line in a menu.
@@ -337,14 +337,14 @@ function toast(ui: cui.Context, title: string, description: string?, tone: cui.T
   if tone ~= nil then o.tone = tone end
   if duration ~= nil then o.duration = duration end
   if action ~= nil then o.action = cui.cstr(raw, action) end
-  if show_timer then o.show_timer = 1 end
+  o.show_timer = show_timer
   return ffi.cui_toast_ex(raw, cui.cstr(raw, title), o)
 end
 
 --- Whether the toast's action button was pressed before it started closing.
 -- @cui_origin include/cui/cui.h::cui_toast_action_clicked
 function toast_action_clicked(ui: cui.Context, handle: integer): boolean
-  return cui.truth(ffi.cui_toast_action_clicked(cui.raw_of(ui), handle))
+  return ffi.cui_toast_action_clicked(cui.raw_of(ui), handle)
 end
 
 --- Dismiss a toast.

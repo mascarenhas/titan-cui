@@ -38,7 +38,7 @@ end
 --- Reduce motion (no travel in animations).
 -- @cui_origin include/cui/cui.h::cui_set_reduced_motion
 function set_reduced_motion(ui: cui.Context, reduced: boolean)
-  ffi.cui_set_reduced_motion(cui.raw_live(ui), cui.cbool(reduced))
+  ffi.cui_set_reduced_motion(cui.raw_live(ui), reduced)
 end
 
 --- Resolve a semantic token to its current RGBA (literal colors pass through).
@@ -103,7 +103,7 @@ end
 -- @return Font id, or nil on failure.
 -- @cui_origin include/cui/cui.h::cui_font_load_memory
 function load_font(ui: cui.Context, data: string): integer?
-  const id: integer = ffi.cui_font_load_memory(cui.raw_live(ui), data, #data, cui.cbool(true))
+  const id: integer = ffi.cui_font_load_memory(cui.raw_live(ui), data, #data, true)
   if id < 0 then return nil end
   return id
 end

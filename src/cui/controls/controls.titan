@@ -38,9 +38,9 @@ function text(ui: cui.Context, text: string, font: integer?, size: float?, color
   if size ~= nil then o.size = size end
   if color ~= nil then o.color = cui.c_color(color) end
   if align ~= nil then o.align = align end
-  if nowrap then o.nowrap = 1 end
-  if tabular then o.tabular = 1 end
-  if selectable then o.selectable = 1 end
+  o.nowrap = nowrap
+  o.tabular = tabular
+  o.selectable = selectable
   if width ~= nil then o.width = cui.c_size(width) end
   if line_height ~= nil then o.line_height = line_height end
   if direction ~= nil then o.direction = direction end
@@ -87,7 +87,7 @@ end
 -- @cui_origin include/cui/cui.h::cui_link
 function link(ui: cui.Context, text: string): boolean
   const raw = cui.raw_of(ui)
-  return cui.truth(ffi.cui_link(raw, cui.cstr(raw, text)))
+  return ffi.cui_link(raw, cui.cstr(raw, text))
 end
 
 --- An icon glyph (`cui.icons.*`).
@@ -115,16 +115,16 @@ local function press(kind: integer, ui: cui.Context, label: string, variant: cui
   if size ~= nil then o.size = size end
   if icon ~= nil then o.icon = cui.cstr(raw, icon) end
   if icon_right ~= nil then o.icon_right = cui.cstr(raw, icon_right) end
-  if disabled then o.disabled = 1 end
-  if loading then o.loading = 1 end
-  if full_width then o.full_width = 1 end
-  if selected then o.selected = 1 end
+  o.disabled = disabled
+  o.loading = loading
+  o.full_width = full_width
+  o.selected = selected
   if tooltip ~= nil then o.tooltip = cui.cstr(raw, tooltip) end
   if shortcut ~= nil then o.shortcut = cui.cstr(raw, shortcut) end
   if width ~= nil then o.width = cui.c_size(width) end
   if color ~= nil then o.color = cui.c_color(color) end
-  if kind == PRESS_ICON_BUTTON then return cui.truth(ffi.cui_icon_button_ex(raw, cui.cstr(raw, label), o)) end
-  return cui.truth(ffi.cui_button_ex(raw, cui.cstr(raw, label), o))
+  if kind == PRESS_ICON_BUTTON then return ffi.cui_icon_button_ex(raw, cui.cstr(raw, label), o) end
+  return ffi.cui_button_ex(raw, cui.cstr(raw, label), o)
 end
 
 --- Button.
@@ -178,10 +178,10 @@ function segmented(ui: cui.Context, id: string, items: {string}, index: integer?
   cui.check_parallel("controls.segmented", items, icons, "icons")
   local o = foreign cui_segmented_opts.new()
   if size ~= nil then o.size = size end
-  if full_width then o.full_width = 1 end
+  o.full_width = full_width
   if icons ~= nil then o.icons = cui.opt_str_array(raw, icons) end
   local idx: foreign int = (index or 0) - 1
-  const changed = cui.truth(ffi.cui_segmented_ex(raw, cui.cstr(raw, id), cui.str_array(raw, items), #items, idx, o))
+  const changed: boolean = ffi.cui_segmented_ex(raw, cui.cstr(raw, id), cui.str_array(raw, items), #items, idx, o)
   const out: integer = idx
   return changed, out + 1
 end
@@ -198,26 +198,26 @@ local function check(kind: integer, operation: string, ui: cui.Context, label: s
   if value ~= nil and value_cell ~= nil then cui.fail(operation, "pass value or value_cell, not both") end
   local o = foreign cui_check_opts.new()
   if description ~= nil then o.description = cui.cstr(raw, description) end
-  if disabled then o.disabled = 1 end
-  if indeterminate then o.indeterminate = 1 end
+  o.disabled = disabled
+  o.indeterminate = indeterminate
   const text = cui.cstr(raw, label)
   if value_cell ~= nil then
     local changed: boolean
     if kind == CHECK_SWITCH then
-      changed = cui.truth(ffi.cui_switch_ex(raw, text, value_cell.cell, o))
+      changed = ffi.cui_switch_ex(raw, text, value_cell.cell, o)
     else
-      changed = cui.truth(ffi.cui_checkbox_ex(raw, text, value_cell.cell, o))
+      changed = ffi.cui_checkbox_ex(raw, text, value_cell.cell, o)
     end
     return changed, value_cell:get()
   end
-  local v: foreign bool = cui.cbool(value or false)
+  local v: foreign bool = value or false
   local changed: boolean
   if kind == CHECK_SWITCH then
-    changed = cui.truth(ffi.cui_switch_ex(raw, text, v, o))
+    changed = ffi.cui_switch_ex(raw, text, v, o)
   else
-    changed = cui.truth(ffi.cui_checkbox_ex(raw, text, v, o))
+    changed = ffi.cui_checkbox_ex(raw, text, v, o)
   end
-  return changed, cui.truth(v)
+  return changed, v
 end
 
 --- Checkbox.
@@ -268,20 +268,20 @@ function slider(ui: cui.Context, label: string, min: float, max: float, value: f
   if value ~= nil and value_cell ~= nil then cui.fail("controls.slider", "pass value or value_cell, not both") end
   local o = foreign cui_slider_opts.new()
   if step ~= nil then o.step = step end
-  if show_value then o.show_value = 1 end
+  o.show_value = show_value
   if format ~= nil then
     cui.check_format_double("controls.slider", format)
     o.format = cui.cstr(raw, format)
   end
-  if disabled then o.disabled = 1 end
+  o.disabled = disabled
   if width ~= nil then o.width = cui.c_size(width) end
   const text = cui.cstr(raw, label)
   if value_cell ~= nil then
-    const changed = cui.truth(ffi.cui_slider_ex(raw, text, value_cell.cell, min, max, o))
+    const changed: boolean = ffi.cui_slider_ex(raw, text, value_cell.cell, min, max, o)
     return changed, value_cell:get()
   end
   local v: foreign float = value or 0.0
-  const changed = cui.truth(ffi.cui_slider_ex(raw, text, v, min, max, o))
+  const changed: boolean = ffi.cui_slider_ex(raw, text, v, min, max, o)
   const out: float = v
   return changed, out
 end
@@ -302,13 +302,13 @@ function progress(ui: cui.Context, value: float, indeterminate: boolean, tone: c
                   label: string?, show_value: boolean, width: cui.Size?, dither: boolean)
   const raw = cui.raw_of(ui)
   local o = foreign cui_progress_opts.new()
-  if indeterminate then o.indeterminate = 1 end
+  o.indeterminate = indeterminate
   if tone ~= nil then o.tone = tone end
   if height ~= nil then o.height = height end
   if label ~= nil then o.label = cui.cstr(raw, label) end
-  if show_value then o.show_value = 1 end
+  o.show_value = show_value
   if width ~= nil then o.width = cui.c_size(width) end
-  if dither then o.dither = 1 end
+  o.dither = dither
   ffi.cui_progress_ex(raw, value, o)
 end
 
@@ -340,8 +340,8 @@ function badge(ui: cui.Context, text: string, tone: cui.Tone?, dot: boolean, sol
   const raw = cui.raw_of(ui)
   local o = foreign cui_badge_opts.new()
   if tone ~= nil then o.tone = tone end
-  if dot then o.dot = 1 end
-  if solid then o.solid = 1 end
+  o.dot = dot
+  o.solid = solid
   if icon ~= nil then o.icon = cui.cstr(raw, icon) end
   if size ~= nil then o.size = size end
   ffi.cui_badge_ex(raw, cui.cstr(raw, text), o)
@@ -362,6 +362,6 @@ function alert(ui: cui.Context, title: string, description: string?, tone: cui.T
   if description ~= nil then o.description = cui.cstr(raw, description) end
   if tone ~= nil then o.tone = tone end
   if icon ~= nil then o.icon = cui.cstr(raw, icon) end
-  if dismissible then o.dismissible = 1 end
-  return cui.truth(ffi.cui_alert_ex(raw, cui.cstr(raw, title), o))
+  o.dismissible = dismissible
+  return ffi.cui_alert_ex(raw, cui.cstr(raw, title), o)
 end

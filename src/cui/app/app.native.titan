@@ -13,18 +13,127 @@
 -- Rules: only one App is open at a time in a process (`create` raises `app.active`
 -- while another is open; close it first). Only the Task that created the App builds
 -- frames; the frame body never waits (background Tasks change state and call
--- `app:request_redraw()`). While the window waits for input, `frame()` lets other
--- Tasks run and wakes at least every `async_poll_ms` (default 16) while libuv work is
--- pending and every `async_idle_ms` (default 100) otherwise.
+-- `app:request_redraw()`). On X11, Wayland and headless, `frame()` waits for input inside
+-- the async scheduler (a libuv watch on the display connection), so other Tasks run while
+-- the window is idle; on Windows and macOS it wakes at least every `async_poll_ms`
+-- (default 16) while libuv work is pending and every `async_idle_ms` (default 100) otherwise.
 -- @module cui.app
 local cui = import "cui.titan"
 local async = import "async"
 local uv = import "uv"
 local gc = import "gc"
+local math = import "math"
+local os = import "os"
 local timer = import "timer"
 local strings = import "string"
 foreign import "cui/cui_app.h"
 foreign import "cui/app/app_gate.h"
+
+-- cui_app_poll bits and results (patch 0003): CUI's own values, translated by name.
+local const POLL_READABLE: integer = ffi.CUI_APP_POLL_READABLE
+local const POLL_WRITABLE: integer = ffi.CUI_APP_POLL_WRITABLE
+local const POLL_ERROR: integer = ffi.CUI_APP_POLL_ERROR
+local const POLL_STOPPED: integer = ffi.CUI_APP_POLL_STOPPED
+local const POLL_BEGIN: integer = ffi.CUI_APP_POLL_BEGIN
+local const POLL_WAIT: integer = ffi.CUI_APP_POLL_WAIT
+-- A wait with neither a descriptor nor a deadline (headless, idle) re-arms after this long,
+-- so the Runtime always sees a live wake source and never reports the owner as orphaned.
+local const KEEPALIVE_MS: integer = 3600000
+-- poll_fd values besides a descriptor.
+local const FD_NONE: integer = -1
+local const FD_BROKEN: integer = -2
+
+local function ignore_poll(_: uv.poll_t, _status: integer, _events: integer) end
+local function ignore_timer(_: uv.timer_t) end
+local function ignore() end
+
+-- The embedded wait (design §5.4, binding addendum §3-§4): the owner Task suspends in the
+-- scheduler on a uv poll of the display descriptor and a uv timer, so libuv does the only
+-- blocking. One registration per park; the first winner (descriptor, timer, or a wake from
+-- another Task) stops both watches, clears the registration, then resumes the owner.
+local record Waiter
+  local const poll: uv.poll_t
+  local const poll_view: uv.handle_t
+  local poll_fd: integer
+  local const timer: uv.timer_t
+  local const timer_view: uv.handle_t
+  local const token: async.ResumeToken
+  local task: async.Task<|value, value|>?
+  local fired: integer
+  local closed: boolean
+  local on_poll: function(uv.poll_t, integer, integer)
+  local on_timer: function(uv.timer_t)
+  local cancel: function()
+end
+
+local function fail_wait(what: string, status: integer)
+  raise cui.Error { operation = "app.wait", message = what .. " failed: " .. uv.err_name(status) }
+end
+
+-- Stop both watches and drop the registration (idempotent, never raises).
+local function disarm(w: Waiter)
+  w.task = nil
+  if w.closed then return end
+  if w.poll_fd >= 0 then uv.poll_stop(w.poll) end
+  uv.timer_stop(w.timer)
+end
+
+-- The winner of a park: records what fired and resumes the parked owner.
+local function win(w: Waiter, fired: integer)
+  const task? = w.task
+  if task == nil then return end
+  disarm(w)
+  w.fired = fired
+  task:resume(w.token)
+end
+
+-- uv readiness to CUI bits (status < 0 and a hangup report CUI_APP_POLL_ERROR).
+local function cui_bits(status: integer, events: integer): integer
+  if status < 0 then return POLL_ERROR end
+  local bits = 0
+  if (events & uv.READABLE) ~= 0 then bits = bits | POLL_READABLE end
+  if (events & uv.WRITABLE) ~= 0 then bits = bits | POLL_WRITABLE end
+  const hangup = uv.DISCONNECT or 0
+  if (events & hangup) ~= 0 then bits = bits | POLL_ERROR end
+  return bits
+end
+
+-- CUI bits to the uv events to watch (a hangup is always watched where uv reports it).
+local function uv_events(bits: integer): integer
+  local events = uv.DISCONNECT or 0
+  if (bits & POLL_READABLE) ~= 0 then events = events | uv.READABLE end
+  if (bits & POLL_WRITABLE) ~= 0 then events = events | uv.WRITABLE end
+  return events
+end
+
+-- Created on the owner's first embedded wait (inside its Task); closed by explicit close.
+local function new_waiter(): Waiter
+  const loop = async.current_loop()
+  const tm = uv.timer_t()
+  const tm_view = tm:as_handle_t()
+  const st = uv.timer_init(loop, tm)
+  if st < 0 then
+    if tm_view:is_initialized() then uv.close(tm_view, nil) end
+    fail_wait("timer_init", st)
+  end
+  const poll = uv.poll_t()
+  const w: Waiter = { poll = poll, poll_view = poll:as_handle_t(), poll_fd = FD_NONE, timer = tm, timer_view = tm_view,
+                      token = async.ResumeToken("cui.app"), task = nil, fired = 0, closed = false,
+                      on_poll = ignore_poll, on_timer = ignore_timer, cancel = ignore }
+  w.on_poll = function (_: uv.poll_t, status: integer, events: integer) win(w, cui_bits(status, events)) end
+  w.on_timer = function (_: uv.timer_t) win(w, 0) end
+  w.cancel = function () disarm(w) end
+  return w
+end
+
+-- Close the waiter's handles (explicit close only, V-N3): no Titan allocation, never raises.
+local function close_waiter(w: Waiter)
+  if w.closed then return end
+  disarm(w)
+  w.closed = true
+  if w.poll_fd >= 0 then uv.close(w.poll_view, nil) end
+  uv.close(w.timer_view, nil)
+end
 
 --- A window and its UI context.
 record App
@@ -35,7 +144,10 @@ record App
   local const poll_ms: integer
   local const idle_ms: integer
   local const app_id: string?
+  local const backend_name: string?
   local holds_slot: boolean
+  local embed: boolean
+  local waiter: Waiter?
 end
 
 -- The calling Task, or nil outside a Task (no Runtime, or a synchronous callback).
@@ -45,18 +157,32 @@ catch
   return nil
 end
 
+-- Wake the owner if it is parked in an embedded wait (it then prepares again).
+local function App:wake()
+  const w? = self.waiter
+  if w ~= nil then win(w, 0) end
+end
+
 -- The only teardown path (explicit close and GC finalizer): allocation-free, never raises.
--- Order: detach the borrowed Context (no Titan use of the native context from here),
--- destroy the native App while the frame roots are still alive (cui_app_destroy ends an
--- open frame itself, cui_app.c:185), then release the roots in place. Destroying the App
--- also clears CUI's current app, which is what admits the next `create` (Decision 23).
-local function retire_app(app: App)
+-- Order: wake a parked owner (its frame() returns false) and, on explicit close, close the
+-- waiter's uv handles; detach the borrowed Context (no Titan use of the native context from
+-- here); destroy the native App while the frame roots are still alive (cui_app_destroy ends
+-- an open frame itself, cui_app.c:185); then release the roots in place. Destroying the App
+-- also clears CUI's current app, which is what admits the next `create` (Decision 23). The
+-- finalizer leaves the (inactive) uv handles to their owners: it never runs while the owner
+-- Task is parked, because the parked frame() holds the App.
+local function retire_app(app: App, explicit: boolean)
   if app.phase == PHASE_CLOSING or app.phase == PHASE_CLOSED then return end
   app.phase = PHASE_CLOSING
   const raw = app.raw
   const holds_slot = app.holds_slot
   app.raw = nil
   app.holds_slot = false
+  const w? = app.waiter
+  if w ~= nil then
+    win(w, 0)
+    if explicit then close_waiter(w) end
+  end
   cui.detach(app.ctx)
   if raw ~= nil then ffi.cui_app_destroy(raw) end
   cui.release_detached(app.ctx)
@@ -66,19 +192,26 @@ end
 
 local function finalize_app(candidate: value)
   const app: App = candidate
-  retire_app(app)
+  retire_app(app, false)
 end
 
--- Guard of every public App method: refuses paint-time reentry and closed apps,
--- so no cui_app_* call ever receives NULL (which would address the current app).
+-- Guard of every public App method: refuses closed apps, so no cui_app_* call ever
+-- receives NULL (which would address the current app). A parked owner is woken: a display
+-- call from another Task cancels the owner's prepared wait in C (patch 0003).
 local function App:live(operation: string): foreign *cui_app
-  if self.ctx.state == cui.STATE_RECORDING then
-    raise cui.Error { operation = "draw.reentry", message = operation .. " inside a draw.canvas paint function" }
-  end
   const raw = self.raw
   if raw == nil or self.phase == PHASE_CLOSING or self.phase == PHASE_CLOSED then
     raise cui.Error { operation = "app.closed", message = operation .. " after the App was closed" }
   end
+  self:wake()
+  return raw
+end
+
+-- Guard of the App methods that run CUI's frame or deliver input (§4.6): also refuses
+-- every callback (paint, input hook, ...).
+local function App:host(operation: string): foreign *cui_app
+  const raw = self:live(operation)
+  cui.check_host(self.ctx, operation)
   return raw
 end
 
@@ -113,13 +246,15 @@ end
 -- @param overlay Browser transparent HUD mode (ignored natively).
 -- @param async_poll_ms Wake cap while Titan async work is pending (default 16, > 0).
 -- @param async_idle_ms Wake cap otherwise (default 100, > 0).
+-- @param backend Linux backend: "auto" (default; also `CUI_BACKEND`), "wayland", "x11", or "headless" (ignored elsewhere).
 -- @return App; close it with `defer a:close()`.
 -- @cui_origin include/cui/cui_app.h::cui_app_create
 function create(title: string?, width: integer?, height: integer?, min_width: integer?, min_height: integer?,
                 fixed_size: boolean, continuous: boolean, no_vsync: boolean, hidden: boolean,
                 renderer: RendererKind?, theme: cui.ThemeMode?, accent: cui.Accent?, follow_system_theme: boolean,
                 app_id: string?, custom_title_bar: boolean, backdrop: WindowBackdrop?, backdrop_opacity: integer?,
-                mount: string?, overlay: boolean, async_poll_ms: integer?, async_idle_ms: integer?): App
+                mount: string?, overlay: boolean, async_poll_ms: integer?, async_idle_ms: integer?,
+                backend: string?): App
   const poll_ms = async_poll_ms or DEFAULT_POLL_MS
   const idle_ms = async_idle_ms or DEFAULT_IDLE_MS
   check_caps(poll_ms, idle_ms)
@@ -134,7 +269,8 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
   -- so no pre-acquisition allocation can strand the reservation.
   const ctx = cui.new_context(false)
   const app: App = { raw = nil, ctx = ctx, phase = PHASE_CLOSED, owner_task = current_task(), poll_ms = poll_ms,
-                     idle_ms = idle_ms, app_id = app_id, holds_slot = false }
+                     idle_ms = idle_ms, app_id = app_id, backend_name = backend, holds_slot = false, embed = false,
+                     waiter = nil }
   cui.set_owner(ctx, app)
   gc.finalizable<|value|>(app, finalize_app)
   local desc = foreign cui_app_desc.new()
@@ -143,18 +279,20 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
   if height ~= nil then desc.height = height end
   if min_width ~= nil then desc.min_width = min_width end
   if min_height ~= nil then desc.min_height = min_height end
-  if fixed_size then desc.fixed_size = 1 end
-  if continuous then desc.continuous = 1 end
-  if no_vsync then desc.no_vsync = 1 end
-  if hidden then desc.hidden = 1 end
+  desc.fixed_size = fixed_size
+  desc.continuous = continuous
+  desc.no_vsync = no_vsync
+  desc.hidden = hidden
   if renderer ~= nil then desc.renderer = renderer end
   if theme ~= nil then desc.theme = theme end
   if accent ~= nil then desc.accent = accent end
-  if follow_system_theme then desc.follow_system_theme = 1 end
+  desc.follow_system_theme = follow_system_theme
   -- CUI keeps the app_id pointer in its copy of the descriptor (cui_app.c:52,60): the
   -- App retains this exact string for its whole lifetime (Lua strings never move).
   if app_id ~= nil then desc.app_id = app_id end
-  if custom_title_bar then desc.custom_title_bar = 1 end
+  desc.custom_title_bar = custom_title_bar
+  -- Kept in CUI's descriptor copy like app_id: the App retains the string.
+  if backend ~= nil then desc.backend = backend end
   -- Decision 23 (P1C-1): atomically reserve the process-wide native window slot across
   -- all OS threads and constructing/open/destroying states before touching any backend.
   if ffi.titan_cui_app_slot_try_acquire() == 0 then
@@ -172,14 +310,19 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
     raw = ffi.cui_app_create(desc)
   end
   if raw == nil then
-    const backend = ffi.cui_app_backend(nil) as string
-    raise cui.Error { operation = "app.create", message = "could not create a window (" .. backend .. " backend)" }
+    const why = ffi.cui_app_last_error() as string
+    if why == "" then
+      raise cui.Error { operation = "app.create", message = "could not create a window" }
+    end
+    raise cui.Error { operation = "app.create", message = why }
   end
   -- Owned from here on (retire_app destroys raw and releases the atomic slot only after teardown).
   acquired = false
   app.holds_slot = true
   app.raw = raw
   app.phase = PHASE_IDLE
+  -- CUI_TEST_FORCE_N1=1 selects the bounded-wait path on any backend (tests of that path).
+  app.embed = ffi.cui_app_poll_supported(raw) and os.getenv("CUI_TEST_FORCE_N1") ~= "1"
   cui.attach(ctx, ffi.cui_app_ui(raw))
   return app
 end
@@ -211,24 +354,164 @@ local function service_async(self: App)
   ffi.cui_request_wakeup(ffi.cui_app_ui(self.raw), ms / 1000.0)
 end
 
---- Present the previous frame, wait for input or work, and begin the next frame.
+local function App:waiter_of(): Waiter
+  const w? = self.waiter
+  if w ~= nil then return w end
+  const fresh = new_waiter()
+  self.waiter = fresh
+  return fresh
+end
+
+local const KEEPALIVE_S: float = 3600.0
+
+-- Park the owner until the descriptor reports `events` (CUI bits), `timeout` seconds pass
+-- (< 0: no deadline) or a wake; returns the CUI bits that fired (0: deadline or wake). Every
+-- exit stops both watches; an exit by raise (cancellation, a failed watch) also cancels CUI's
+-- prepared wait, so a cancelled preparation never reaches a read.
+local function App:park(w: Waiter, fd: integer, events: integer, timeout: float): integer
+  const task = async.running()
+  local done = false
+  defer do
+    disarm(w)
+    const raw = self.raw
+    if not done and raw ~= nil then ffi.cui_app_poll_cancel(raw) end
+  end
+  w.fired = 0
+  if fd >= 0 then
+    if w.poll_fd == FD_NONE then
+      const st = uv.poll_init(async.current_loop(), w.poll, fd)
+      if st < 0 then
+        w.poll_fd = FD_BROKEN
+        if w.poll_view:is_initialized() then uv.close(w.poll_view, nil) end
+        fail_wait("poll_init", st)
+      end
+      w.poll_fd = fd
+    elseif w.poll_fd ~= fd then
+      raise cui.Error { operation = "app.wait", message = "the display descriptor changed or cannot be watched" }
+    end
+    const st = uv.poll_start(w.poll, w.on_poll, uv_events(events))
+    if st < 0 then fail_wait("poll_start", st) end
+  end
+  local ms = -1
+  if timeout >= 0.0 then
+    ms = KEEPALIVE_MS
+    if timeout < KEEPALIVE_S then ms = math.tointeger(math.ceil(timeout * 1000.0)) or KEEPALIVE_MS end
+  elseif fd < 0 then
+    ms = KEEPALIVE_MS
+  end
+  if ms >= 0 then
+    -- libuv's cached loop time is from before this frame's present: refresh it, so the
+    -- deadline counts from now and timers that fell due meanwhile fire (and their Tasks
+    -- run) ahead of this park's own timer.
+    uv.update_time(async.current_loop())
+    const st = uv.timer_start(w.timer, w.on_timer, ms, 0)
+    if st < 0 then fail_wait("timer_start", st) end
+  end
+  w.task = task
+  async.suspend(w.token, w.cancel)
+  done = true
+  return w.fired
+end
+
+-- Embedded frame (X11, Wayland, headless, from the owner Task; design §5.4): present, then
+-- prepare / park / dispatch until CUI says the next frame begins, then begin. While idle
+-- the UI Task never blocks in C (presenting with vsync and modal dialogs still do). There is
+-- no Titan-side redraw latch: request_redraw sets CUI's own flag, which the next prepare or
+-- dispatch reads, and wakes the parked owner; CUI anchors every deadline once per frame.
+local function App:embedded_frame(): boolean
+  const ctx = self.ctx
+  const raw = self.raw
+  local running = false
+  cui.host_begin(ctx)
+  cui.publish(ctx, function () running = ffi.cui_app_frame_present(raw) end)
+  if self.phase == PHASE_OPEN then
+    cui.frame_ended(ctx)
+    self:enter_phase(PHASE_IDLE)
+  end
+  cui.rethrow(ctx)
+  if not running then return false end
+  const w = self:waiter_of()
+  local waited = false
+  local st = POLL_WAIT
+  while st ~= POLL_BEGIN do
+    local p = foreign cui_app_poll.new()
+    st = ffi.cui_app_poll_prepare(raw, p)                       -- never runs app code
+    if st == POLL_STOPPED then return false end
+    local fired = 0
+    if st == POLL_WAIT then
+      const fd: integer = p.fd
+      const events: integer = p.events
+      const timeout: float = p.timeout
+      fired = self:park(w, fd, events, timeout)
+      waited = true
+      if self.raw == nil then return false end                   -- closed while parked
+    end
+    cui.host_begin(ctx)
+    cui.publish(ctx, function ()                                 -- input hooks run here
+      const prev = cui.enter_callback(ctx, cui.CALLBACK_WAIT)
+      defer cui.leave_callback(ctx, prev)
+      st = ffi.cui_app_poll_dispatch(raw, fired)
+    end)
+    cui.rethrow(ctx)
+    if st == POLL_STOPPED then return false end
+  end
+  if not waited then
+    -- Binding addendum §3: a frame due at once (animation at the display rate, queued input)
+    -- still lets ready Tasks, due timers and I/O run before it begins.
+    self:park(w, FD_NONE, 0, 0.0)
+    if self.raw == nil then return false end
+  end
+  cui.host_begin(ctx)
+  cui.publish(ctx, function ()
+    cui.destroy_textures(ctx)
+    ffi.cui_app_frame_begin(raw)
+  end)
+  self:enter_phase(PHASE_OPEN)
+  cui.rethrow(ctx)
+  return true
+end
+
+--- Present the previous frame, wait for input or work, and begin the next frame. A paint
+-- or input hook error is raised from here after the frame transition completed.
 -- @return False once the window was closed or `quit` was called.
 -- @cui_origin include/cui/cui_app.h::cui_app_frame
 function App:frame(): boolean
-  self:live("App:frame")
-  cui.check_no_scope(self.ctx, "App:frame")
+  self:host("App:frame")
+  const ctx = self.ctx
+  cui.check_no_scope(ctx, "App:frame")
   const task = current_task()
   if self.owner_task ~= nil and task ~= self.owner_task then
     raise cui.Error { operation = "app.owner", message = "App:frame called from a Task that does not own the App" }
   end
+  if task ~= nil and self.owner_task ~= nil and self.embed then return self:embedded_frame() end
   if task ~= nil then
     service_async(self)
     if self.raw == nil then return false end
   end
-  const running = cui.truth(ffi.cui_app_frame(self.raw))
-  cui.frame_ended(self.ctx)
+  const raw = self.raw
+  local running = false
+  cui.host_begin(ctx)
+  -- Present (paint), the platform wait (input hooks), begin; then the deferred-destroy barrier.
+  cui.publish(ctx, function()
+    const prev = cui.enter_callback(ctx, cui.CALLBACK_WAIT)
+    defer cui.leave_callback(ctx, prev)
+    running = ffi.cui_app_frame(raw)
+    cui.destroy_textures(ctx)
+  end)
+  cui.frame_ended(ctx)
   if running then self:enter_phase(PHASE_OPEN) else self:enter_phase(PHASE_IDLE) end
+  cui.rethrow(ctx)
   return running
+end
+
+--- How `frame()` waits when called from the owner Task: "embedded" (inside the async
+-- scheduler, on X11, Wayland and headless), "n1" (bounded platform waits, on Windows and
+-- macOS), or "blocking" (an App created outside any Task).
+function App:wake_mode(): string
+  self:live("App:wake_mode")
+  if self.owner_task == nil then return "blocking" end
+  if self.embed then return "embedded" end
+  return "n1"
 end
 
 --- Call `body(ui)` for every frame until the window closes (does not close the App).
@@ -243,26 +526,24 @@ function App:ui(): cui.Context
   return self.ctx
 end
 
---- Ask for another frame soon (callable from any Task on the UI thread).
+--- Ask for another frame soon (callable from any Task on the UI thread; wakes a waiting frame()).
 -- @cui_origin include/cui/cui.h::cui_request_redraw
 function App:request_redraw()
   ffi.cui_request_redraw(ffi.cui_app_ui(self:live("App:request_redraw")))
 end
 
---- End the loop after the current frame.
+--- End the loop after the current frame (from any Task; a waiting frame() returns false).
 -- @cui_origin include/cui/cui_app.h::cui_app_quit
 function App:quit()
   ffi.cui_app_quit(self:live("App:quit"))
 end
 
---- Close the window (idempotent).
+--- Close the window (idempotent; from any Task: a waiting frame() returns false).
 -- @cui_origin include/cui/cui_app.h::cui_app_destroy
 function App:close()
-  if self.ctx.state == cui.STATE_RECORDING then
-    raise cui.Error { operation = "draw.reentry", message = "App:close inside a draw.canvas paint function" }
-  end
+  cui.check_host(self.ctx, "App:close")
   cui.check_no_scope(self.ctx, "App:close")
-  retire_app(self)
+  retire_app(self, true)
 end
 
 --- Whether `close` ran.
@@ -274,11 +555,12 @@ end
 -- @return Screenshot, or nil when unavailable (the frame then stays open).
 -- @cui_origin include/cui/cui_app.h::cui_app_screenshot
 function App:screenshot(): Screenshot?
-  const raw = self:live("App:screenshot")
+  const raw = self:host("App:screenshot")
   if self.phase ~= PHASE_OPEN then
     raise cui.Error { operation = "frame.closed", message = "App:screenshot needs an open frame" }
   end
-  cui.check_no_scope(self.ctx, "App:screenshot")
+  const ctx = self.ctx
+  cui.check_no_scope(ctx, "App:screenshot")
   const ui = ffi.cui_app_ui(raw)
   const vs = ffi.cui_viewport_size(ui)
   const vx: float = vs.x
@@ -289,10 +571,17 @@ function App:screenshot(): Screenshot?
   const h = cui.physical_px(vy, scale)
   if w == 0 or h == 0 then return nil end
   const buf: owned unsigned char[] = foreign unsigned char.new_array(w * h * 4)
-  if not cui.truth(ffi.cui_app_screenshot(raw, buf, w, h)) then return nil end
-  -- The frame ended inside the capture (frame-end barrier; textures wait for the next frame).
-  cui.release_roots(self.ctx)
-  self:enter_phase(PHASE_IDLE)
+  local captured = false
+  cui.host_begin(ctx)
+  -- The capture renders the frame, so it ends the frame and runs paint.
+  cui.publish(ctx, function() captured = ffi.cui_app_screenshot(raw, buf, w, h) end)
+  if captured then
+    -- The frame ended inside the capture (frame-end barrier; textures wait for the next frame).
+    cui.release_roots(ctx)
+    self:enter_phase(PHASE_IDLE)
+  end
+  cui.rethrow(ctx)
+  if not captured then return nil end
   const dd = ffi.cui_get_draw_data(ui)
   const dw: integer = dd.width_px
   const dh: integer = dd.height_px
@@ -326,7 +615,7 @@ end
 --- True when the software renderer draws.
 -- @cui_origin include/cui/cui_app.h::cui_app_is_software
 function App:is_software(): boolean
-  return cui.truth(ffi.cui_app_is_software(self:live("App:is_software")))
+  return ffi.cui_app_is_software(self:live("App:is_software"))
 end
 
 --- Active backend: "x11", "wayland", "cocoa", "win32", or "headless".
@@ -362,19 +651,19 @@ end
 --- Start or stop following the OS light/dark setting.
 -- @cui_origin include/cui/cui_app.h::cui_app_follow_system_theme
 function App:follow_system_theme(follow: boolean)
-  ffi.cui_app_follow_system_theme(self:live("App:follow_system_theme"), cui.cbool(follow))
+  ffi.cui_app_follow_system_theme(self:live("App:follow_system_theme"), follow)
 end
 
 --- Switch the window material.
 -- @return True when the requested material is in use.
 -- @cui_origin include/cui/cui_app.h::cui_app_set_backdrop
 function App:set_backdrop(backdrop: WindowBackdrop): boolean
-  return cui.truth(ffi.cui_app_set_backdrop(self:live("App:set_backdrop"), backdrop))
+  return ffi.cui_app_set_backdrop(self:live("App:set_backdrop"), backdrop)
 end
 
 local const DIALOG_PATH_CAP: integer = 4096
 
---- Native file dialog (blocks until the user answers).
+--- Native file dialog (blocks until the user answers; the input hook sees the focus change).
 -- @param kind `app.FILE_OPEN` (default), `app.FILE_SAVE`, or `app.FILE_FOLDER`.
 -- @param title Dialog title.
 -- @param filter_name Filter label, e.g. "Images".
@@ -384,22 +673,30 @@ local const DIALOG_PATH_CAP: integer = 4096
 -- @cui_origin include/cui/cui_app.h::cui_app_file_dialog
 function App:file_dialog(kind: FileDialogKind?, title: string?, filter_name: string?, filter: string?,
                          default_name: string?): string?
-  const raw = self:live("App:file_dialog")
-  local o = foreign cui_file_dialog_opts.new()
-  if kind ~= nil then o.kind = kind end
-  if title ~= nil then o.title = title end
-  if filter_name ~= nil then o.filter_name = filter_name end
-  if filter ~= nil then o.filter = filter end
-  if default_name ~= nil then o.default_name = default_name end
-  const out: owned char[] = foreign char.new_array(DIALOG_PATH_CAP)
-  if not cui.truth(ffi.cui_app_file_dialog(raw, o, out, DIALOG_PATH_CAP)) then return nil end
-  const p: foreign *char = out
-  return p as string
+  const raw = self:host("App:file_dialog")
+  const ctx = self.ctx
+  local chosen: string? = nil
+  cui.host_begin(ctx)
+  cui.publish(ctx, function()
+    local o = foreign cui_file_dialog_opts.new()
+    if kind ~= nil then o.kind = kind end
+    if title ~= nil then o.title = title end
+    if filter_name ~= nil then o.filter_name = filter_name end
+    if filter ~= nil then o.filter = filter end
+    if default_name ~= nil then o.default_name = default_name end
+    const out: owned char[] = foreign char.new_array(DIALOG_PATH_CAP)
+    if ffi.cui_app_file_dialog(raw, o, out, DIALOG_PATH_CAP) then
+      const p: foreign *char = out
+      chosen = p as string
+    end
+  end)
+  cui.rethrow(ctx)
+  return chosen
 end
 
 --- Open a URL or file with the system's default handler.
 -- @return True when handed to the system.
 -- @cui_origin include/cui/cui_app.h::cui_app_open_url
 function open_url(url: string): boolean
-  return cui.truth(ffi.cui_app_open_url(url))
+  return ffi.cui_app_open_url(url)
 end

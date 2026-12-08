@@ -1,16 +1,17 @@
--- Shared part of `cui.app` (native `app.native.titan` today, `app.browser.titan` in
--- Phase 2). Both main variants declare the identical public surface:
+-- Shared part of `cui.app` (native `app.native.titan`, browser `app.browser.titan`).
+-- Both main variants declare the identical public surface:
 --
 --   create(title?, width?, height?, min_width?, min_height?, fixed_size, continuous,
 --          no_vsync, hidden, renderer?, theme?, accent?, follow_system_theme, app_id?,
 --          custom_title_bar, backdrop?, backdrop_opacity?, mount?, overlay,
---          async_poll_ms?, async_idle_ms?): App
+--          async_poll_ms?, async_idle_ms?, backend?): App
 --   App:frame, run, ui, request_redraw, quit, close, is_closed, screenshot, size,
---   set_size, set_title, is_software, backend, maximize, minimize, restore,
+--   set_size, set_title, is_software, backend, wake_mode, maximize, minimize, restore,
 --   window_state, follow_system_theme, set_backdrop, file_dialog; open_url(url)
 --
 -- Parameters with no meaning on a target are accepted and ignored there:
--- `mount`/`overlay` natively, `min_width`/`backdrop`/`custom_title_bar`/`app_id` on the browser.
+-- `mount`/`overlay` natively, `min_width`/`backdrop`/`custom_title_bar`/`app_id`/`backend`
+-- on the browser; `async_poll_ms`/`async_idle_ms` apply only where `wake_mode()` is "n1".
 
 -- App phases (design §8.1).
 local const PHASE_IDLE: integer = 0

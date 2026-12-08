@@ -18,7 +18,7 @@ local json = require("json")
 local overrides = require("overrides")
 
 local KNOWN_OVERRIDE_KEYS = {
-  header_module = true, module_of = true, hand_owned_modules = true, skip_enums = true,
+  header_module = true, module_of = true, hand_owned_modules = true, skip_enums = true, skip_constants = true,
   extra_constants = true, index_params = true, out_only = true, retains_pointer = true,
   parallel_to = true, format_double = true, suppress_opts = true, rename = true, copies_on_call = true,
 }
@@ -157,17 +157,21 @@ local function emit_enums(api, header, module, ver)
     end
   end
 
-  -- Unnamed enums of this header, in JSON order.
+  -- Unnamed enums of this header, in JSON order (minus host-integration constants).
   for _, e in ipairs(api.unnamed_enums) do
     if e.header == header then
-      line("")
-      for i, v in ipairs(e.values) do
-        local tname = strip(v.name)
-        claim(ns, tname, "unnamed enum value " .. v.name)
-        if not doc_lines(v.doc, parts) and i == 1 then
-          line("--- Constant `" .. v.name .. "` (unnamed C enum).")
+      local first = true
+      for _, v in ipairs(e.values) do
+        if not overrides.skip_constants[v.name] then
+          local tname = strip(v.name)
+          claim(ns, tname, "unnamed enum value " .. v.name)
+          if first then line("") end
+          if not doc_lines(v.doc, parts) and first then
+            line("--- Constant `" .. v.name .. "` (unnamed C enum).")
+          end
+          first = false
+          line(string.format("const %s: integer = ffi.%s", tname, v.name))
         end
-        line(string.format("const %s: integer = ffi.%s", tname, v.name))
       end
     end
   end

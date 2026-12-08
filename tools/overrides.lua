@@ -18,6 +18,10 @@ return {
   -- Enums with a Titan replacement or no public meaning.
   skip_enums = { cui_size_kind = true, cui_texture_format = true, cui_sw_format = true },
 
+  -- Unnamed-enum constants of the host event-loop embedding (cui.app uses them privately).
+  skip_constants = { CUI_APP_POLL_READABLE = true, CUI_APP_POLL_WRITABLE = true, CUI_APP_POLL_ERROR = true,
+                     CUI_APP_POLL_STOPPED = true, CUI_APP_POLL_BEGIN = true, CUI_APP_POLL_WAIT = true },
+
   -- Macros that are not enum members but belong with the enum constants.
   extra_constants = {
     { name = "CUI_MOD_PRIMARY", type = "Mod", doc = "The primary shortcut modifier: Command on macOS, Ctrl elsewhere." },

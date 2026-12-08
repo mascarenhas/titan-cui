@@ -9,27 +9,27 @@ end
 -- @return Cell.
 function Bool.new(value: boolean?): Bool
   const b: Bool = { cell = foreign bool.new_array(1) }
-  if value then b.cell[0] = 1 end
+  b.cell[0] = value or false
   return b
 end
 
 --- Current value.
 -- @return Value.
 function Bool:get(): boolean
-  return self.cell[0] ~= 0
+  return self.cell[0]
 end
 
 --- Store a value.
 -- @param value New value.
 function Bool:set(value: boolean)
-  self.cell[0] = value and 1 or 0
+  self.cell[0] = value
 end
 
 --- Flip the value.
 -- @return The new value.
 function Bool:toggle(): boolean
-  const v = self.cell[0] == 0
-  self.cell[0] = v and 1 or 0
+  const v = not self.cell[0]
+  self.cell[0] = v
   return v
 end
 

@@ -13,10 +13,23 @@ record Context
   local ended_once: boolean
   local const roots: {value}
   local const textures: {integer}
-  local record_seq: integer
-  local recording_id: integer
   local scopes: integer
   local frame_gen: integer
+  -- State-scope dispatch (dispatch.titan): the C-visible publication record, the kind of
+  -- callback running, the first callback failure of the current host operation, the
+  -- persistent hook closures, and the closures C may call back during the current frame.
+  local const dispatch: owned *cui_titan_dispatch
+  local callback: integer
+  local cb_failed: boolean
+  local cb_error: value
+  local cb_trace: string?
+  local hook: (function(InputEvent): boolean)?
+  local route: (function(InputEvent): boolean)?
+  local const paints: {function(float, float, float, float)}
+  local const labels: {function(float): string}
+  local const file_lists: {function(string, boolean): {FileEntry}}
+  local const tree_labels: {function(integer): string}
+  local const tree_drops: {function(integer, integer): boolean}
 end
 
 -- Provider-private construction and state plumbing (via import "cui.titan").
@@ -24,9 +37,12 @@ end
 --- A context without native objects (CLOSED until `attach`). It is allocated before anything
 -- native is acquired, so a failing allocation can never strand a native object (P1C-3).
 local function new_context(owns: boolean): Context
+  const dispatch: owned *cui_titan_dispatch = foreign cui_titan_dispatch.new()
+  dispatch.serial = new_serial()
   return { raw = nil, sw = nil, owns = owns, owner = nil, state = STATE_CLOSED, width = 0, height = 0, scale = 1.0,
-           ended_once = false, roots = {}, textures = {}, record_seq = 0, recording_id = 0, scopes = 0,
-           frame_gen = 0 }
+           ended_once = false, roots = {}, textures = {}, scopes = 0, frame_gen = 0, dispatch = dispatch,
+           callback = CALLBACK_NONE, cb_failed = false, cb_error = nil, cb_trace = nil, hook = nil, route = nil,
+           paints = {}, labels = {}, file_lists = {}, tree_labels = {}, tree_drops = {} }
 end
 
 --- Hand the native context to `ui` (CLOSED → IDLE); allocation-free and non-raising.
@@ -40,37 +56,39 @@ local function set_owner(ui: Context, owner: value)
   ui.owner = owner
 end
 
---- Token of the next DrawList. Reading it changes no state, so the DrawList can be allocated
--- before RECORDING is published.
-local function next_recording(ui: Context): integer
-  return ui.record_seq + 1
+-- Arrays are cleared in place: Titan Arrays never shrink their storage, so clearing
+-- neither allocates nor raises (teardown paths depend on that).
+local function clear_frame_callbacks(ui: Context)
+  const paints = ui.paints
+  for i = #paints, 1, -1 do paints[i] = nil end
+  const labels = ui.labels
+  for i = #labels, 1, -1 do labels[i] = nil end
+  const lists = ui.file_lists
+  for i = #lists, 1, -1 do lists[i] = nil end
+  const tree_labels = ui.tree_labels
+  for i = #tree_labels, 1, -1 do tree_labels[i] = nil end
+  const drops = ui.tree_drops
+  for i = #drops, 1, -1 do drops[i] = nil end
 end
 
---- Publish RECORDING for `token` (OPEN → RECORDING). Raises only before publishing; allocation-free.
-local function begin_recording(ui: Context, token: integer)
-  if ui.state ~= STATE_OPEN then state_error(ui) end
-  ui.record_seq = token
-  ui.recording_id = token
-  ui.state = STATE_RECORDING
-end
-
---- Revoke `token` (RECORDING → OPEN) on return or raise; a no-op unless `token` is recording.
-local function end_recording(ui: Context, token: integer)
-  if ui.state == STATE_RECORDING and ui.recording_id == token then
-    ui.recording_id = 0
-    ui.state = STATE_OPEN
-  end
-end
-
---- Whether `token` names the DrawList currently recording on `ui`.
-local function recording_with(ui: Context, token: integer): boolean
-  return ui.state == STATE_RECORDING and ui.recording_id == token
-end
-
---- IDLE/OPEN transitions driven by the owner of a borrowed context (OPEN starts a new frame generation).
+--- IDLE/OPEN transitions (OPEN starts a new frame generation and forgets the previous
+-- frame's callback closures, whose C userdata died with the previous frame arena).
 local function set_state(ui: Context, state: integer)
-  if state == STATE_OPEN then ui.frame_gen = ui.frame_gen + 1 end
+  if state == STATE_OPEN then
+    ui.frame_gen = ui.frame_gen + 1
+    clear_frame_callbacks(ui)
+  end
   ui.state = state
+end
+
+--- The current frame generation (incremented when a frame opens).
+local function frame_generation(ui: Context): integer
+  return ui.frame_gen
+end
+
+-- Texture ids below this were created before the renderer's last context loss (0: none).
+local function first_live_texture(ui: Context): integer
+  return ui.dispatch.first_live_texture
 end
 
 --- Root `v` until the current frame's `cui_end_frame` has run (frame-end barrier).
@@ -79,14 +97,12 @@ local function keep_for_frame(ui: Context, v: value)
   roots[#roots + 1] = v
 end
 
---- Queue a texture for destruction at the next draw-consumption barrier.
+--- Queue a texture for destruction at the next `begin_frame` (or explicit close) barrier.
 local function queue_texture(ui: Context, tex: integer)
   const list = ui.textures
   list[#list + 1] = tex
 end
 
--- Both lists are cleared in place: Titan Arrays never shrink their storage, so clearing
--- neither allocates nor raises (teardown paths depend on that).
 local function release_roots(ui: Context)
   const roots = ui.roots
   for i = #roots, 1, -1 do roots[i] = nil end
@@ -109,32 +125,48 @@ local function destroy_textures(ui: Context)
   drop_textures(ui)
 end
 
---- Native App barrier after `cui_app_frame`: frame N ended and was presented.
+--- Barrier after a borrowed context's frame was ended and presented: releases the frame
+-- roots. Queued textures wait for the next begin (a retained frame may still draw them).
 local function frame_ended(ui: Context)
   release_roots(ui)
-  destroy_textures(ui)
 end
 
---- Renderer-destroy barrier, step 1: close a borrowed context before its App's native teardown.
--- Allocation-free. The frame roots stay alive through `cui_app_destroy`, which ends an open
--- frame itself (cui_app.c:185).
+-- Unregister the C input hook before the native context goes (allocation-free, non-raising).
+local function unhook(ui: Context, raw: foreign *cui_ctx)
+  if ui.hook ~= nil then
+    ui.hook = nil
+    ffi.cui_set_input_hook(raw, nil, nil)
+  end
+end
+
+--- Renderer-destroy barrier, step 1: close a borrowed context before its owner's native teardown.
+-- Allocation-free. Unregisters the input hook, so no later callback reaches Titan state. The
+-- frame roots stay alive through the native teardown, which ends an open frame itself
+-- (cui_app.c:185).
 local function detach(ui: Context)
+  const raw = ui.raw
+  if raw ~= nil then unhook(ui, raw) end
   ui.state = STATE_CLOSED
   ui.raw = nil
 end
 
---- Step 2, after native teardown: release the roots and discard queued textures in place
--- (never destroyed through a dead renderer).
+--- Step 2, after native teardown: release the roots, the callback closures, and the queued
+-- textures in place (textures are never destroyed through a dead renderer).
 local function release_detached(ui: Context)
   release_roots(ui)
   drop_textures(ui)
+  clear_frame_callbacks(ui)
+  ui.hook = nil
+  ui.route = nil
 end
 
 -- Teardown of an offscreen context (explicit close and GC finalizer): idempotent, allocation-free,
--- never raises. `cui_destroy` releases the renderer's textures before the renderer goes.
+-- never raises, unpublished (a callback C makes now is refused and touches no Titan state).
+-- `cui_destroy` releases the renderer's textures before the renderer goes.
 local function retire_context(ctx: Context)
   const raw = ctx.raw
   const sw = ctx.sw
+  if raw ~= nil then unhook(ctx, raw) end
   ctx.state = STATE_CLOSED
   ctx.raw = nil
   ctx.sw = nil
@@ -173,7 +205,7 @@ function Context.offscreen(width: integer?, height: integer?, scale: float?, the
   desc.renderer = ffi.cui_sw_iface(sw)
   if theme ~= nil then desc.theme = theme end
   if accent ~= nil then desc.accent = accent end
-  if no_default_fonts then desc.no_default_fonts = 1 end
+  desc.no_default_fonts = no_default_fonts
   const raw = ffi.cui_create(desc)
   if raw == nil then
     retire_context(ctx)
@@ -187,11 +219,16 @@ function Context.offscreen(width: integer?, height: integer?, scale: float?, the
 end
 
 --- Close an offscreen context (idempotent). Contexts lent by an App are closed by the App.
+-- Images closed earlier are destroyed first.
 function Context:close()
-  if self.state == STATE_RECORDING then fail("draw.reentry", "Context:close inside a draw.canvas paint function") end
+  check_host(self, "Context:close")
   if not self.owns then fail("context.borrowed", "this Context belongs to an App; close the App instead") end
   check_no_scope(self, "Context:close")
+  if self.state == STATE_CLOSED then return end
+  host_begin(self)
+  destroy_textures_published(self)
   retire_context(self)
+  rethrow(self)
 end
 
 --- Whether the context was closed (always allowed).
@@ -200,10 +237,10 @@ function Context:is_closed(): boolean
   return self.state == STATE_CLOSED
 end
 
--- Offscreen-only frame operations: refuse borrowed contexts (cui_begin_frame would end
--- the App's open frame) and paint-time reentry.
+-- Offscreen-only frame operations: refuse callbacks, closed and borrowed contexts
+-- (cui_begin_frame would end the App's open frame).
 local function Context:offscreen_raw(operation: string): foreign *cui_ctx
-  if self.state == STATE_RECORDING then fail("draw.reentry", operation .. " inside a draw.canvas paint function") end
+  check_host(self, operation)
   if self.state == STATE_CLOSED then fail("context.closed", operation .. " on a closed Context") end
   if not self.owns then fail("context.borrowed", operation .. " is only for offscreen contexts; the App frames this one") end
   return self.raw
@@ -223,26 +260,26 @@ function Context:set_viewport(width: integer, height: integer, scale: float?)
   self.scale = s
 end
 
---- Begin an offscreen frame.
+--- Begin an offscreen frame. Images closed since the previous frame are destroyed here.
 -- @param dt Seconds since the previous frame (default 1/60).
 function Context:begin_frame(dt: float?)
   const raw = self:offscreen_raw("Context:begin_frame")
   if self.state ~= STATE_IDLE then fail("frame.open", "Context:begin_frame while a frame is open") end
-  destroy_textures(self)
+  host_begin(self)
   ffi.cui_set_viewport(raw, self.width, self.height, self.scale)
-  ffi.cui_begin_frame(raw, dt or (1.0 / 60.0))
-  set_state(self, STATE_OPEN)
+  begin_frame_published(self, dt or (1.0 / 60.0))
+  rethrow(self)
 end
 
---- End the offscreen frame (layout and draw data; `render_rgba` makes pixels).
+--- End the offscreen frame (layout, paint, draw data; `render_rgba` makes pixels). A paint
+-- callback's error is raised from here, after the frame ended.
 function Context:end_frame()
-  const raw = self:offscreen_raw("Context:end_frame")
+  self:offscreen_raw("Context:end_frame")
   if self.state ~= STATE_OPEN then fail("frame.closed", "Context:end_frame without an open frame") end
   check_no_scope(self, "Context:end_frame")
-  ffi.cui_end_frame(raw)
-  self.state = STATE_IDLE
-  self.ended_once = true
-  release_roots(self)
+  host_begin(self)
+  end_frame_published(self)
+  rethrow(self)
 end
 
 --- Run `body` between `begin_frame` and `end_frame` (the frame also ends on raise).
@@ -285,28 +322,40 @@ function Context:render_size(): (integer, integer)
   return w, h
 end
 
--- Platform input (offscreen tests; the browser App feeds DOM events through these).
+-- Platform input (offscreen tests; the browser App feeds DOM events the same way). With an
+-- input hook installed the hook runs inside these calls; its error is raised from them.
+
+local function Context:inject(operation: string, kind: integer, x: float, y: float, code: integer, mods: integer,
+                              down: boolean, text: string?)
+  if self.callback ~= CALLBACK_NONE then
+    fail("input.reentry", operation .. " inside a " .. callback_name(self.callback) .. " callback")
+  end
+  raw_live(self)
+  host_begin(self)
+  input_published(self, kind, x, y, code, mods, down, text)
+  rethrow(self)
+end
 
 --- Feed a pointer move (window points).
 function Context:input_mouse_move(x: float, y: float)
-  ffi.cui_input_mouse_move(raw_live(self), x, y)
+  self:inject("Context:input_mouse_move", INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil)
 end
 
 --- Feed a mouse button change.
 -- @param button `cui.MOUSE_LEFT`, `cui.MOUSE_RIGHT`, or `cui.MOUSE_MIDDLE`.
 -- @param down Pressed.
 function Context:input_mouse_button(button: MouseButton, down: boolean)
-  ffi.cui_input_mouse_button(raw_live(self), button, cbool(down))
+  self:inject("Context:input_mouse_button", INPUT_MOUSE_BUTTON, 0.0, 0.0, button, 0, down, nil)
 end
 
 --- The pointer left the window.
 function Context:input_mouse_leave()
-  ffi.cui_input_mouse_leave(raw_live(self))
+  self:inject("Context:input_mouse_leave", INPUT_MOUSE_LEAVE, 0.0, 0.0, 0, 0, false, nil)
 end
 
 --- Feed a wheel scroll in lines (+dy scrolls up).
 function Context:input_scroll(dx: float, dy: float)
-  ffi.cui_input_scroll(raw_live(self), dx, dy)
+  self:inject("Context:input_scroll", INPUT_SCROLL, dx, dy, 0, 0, false, nil)
 end
 
 --- Feed a key change.
@@ -314,32 +363,79 @@ end
 -- @param down Pressed.
 -- @param mods `cui.MOD_*` bits (default 0).
 function Context:input_key(key: Key, down: boolean, mods: integer?)
-  ffi.cui_input_key(raw_live(self), key, cbool(down), mods or 0)
+  self:inject("Context:input_key", INPUT_KEY, 0.0, 0.0, key, mods or 0, down, nil)
 end
 
 --- Feed committed UTF-8 text.
 function Context:input_text(utf8: string)
-  ffi.cui_input_text(raw_live(self), utf8)
+  self:inject("Context:input_text", INPUT_TEXT, 0.0, 0.0, 0, 0, false, utf8)
 end
 
 --- Feed window focus.
 function Context:input_focus(focused: boolean)
-  ffi.cui_input_focus(raw_live(self), cbool(focused))
+  self:inject("Context:input_focus", INPUT_FOCUS, 0.0, 0.0, 0, 0, focused, nil)
 end
 
 --- Feed a touch landing or lifting.
 function Context:input_touch(finger: integer, down: boolean, x: float, y: float)
-  ffi.cui_input_touch(raw_live(self), finger, cbool(down), x, y)
+  self:inject("Context:input_touch", INPUT_TOUCH, x, y, finger, 0, down, nil)
 end
 
 --- Feed a touch move.
 function Context:input_touch_move(finger: integer, x: float, y: float)
-  ffi.cui_input_touch_move(raw_live(self), finger, x, y)
+  self:inject("Context:input_touch_move", INPUT_TOUCH_MOVE, x, y, finger, 0, false, nil)
 end
 
 --- A system gesture stole the finger.
 function Context:input_touch_cancel(finger: integer)
-  ffi.cui_input_touch_cancel(raw_live(self), finger)
+  self:inject("Context:input_touch_cancel", INPUT_KIND_TOUCH_CANCEL, 0.0, 0.0, finger, 0, false, nil)
+end
+
+--- Install (or with nil remove) a hook that sees every input before CUI does.
+-- The hook runs synchronously while input is delivered (`input_*`, the App's event wait)
+-- and returns true to consume the event. It may change application state and call
+-- `request_redraw`; widget calls, frame transitions and input injection raise inside it.
+-- Its error is raised from the call that delivered the input.
+-- @param hook Receives a copy of each event.
+-- @cui_origin include/cui/cui.h::cui_set_input_hook
+function Context:set_input_hook(hook: (function(InputEvent): boolean)?)
+  const kind = self.callback
+  if kind == CALLBACK_HOOK or kind == CALLBACK_ROUTE then
+    fail("input.hook", "Context:set_input_hook inside a " .. callback_name(kind) .. " callback")
+  end
+  const raw = raw_live(self)
+  self.hook = hook
+  register_hook(self, raw)
+end
+
+--- Deliver one captured KEY, TEXT or FOCUS event through `route` (CUI's component input):
+-- after a frame began and before widgets are built. The input hook is suspended meanwhile.
+-- @param ev The event (`cui.InputEvent { kind = ..., ... }`).
+-- @param route Returns true when it handled the event (stops CUI's default actions).
+-- @cui_origin include/cui/cui.h::cui_dispatch_input
+function Context:dispatch_input(ev: InputEvent, route: function(InputEvent): boolean)
+  if self.callback ~= CALLBACK_NONE then
+    fail("input.reentry", "Context:dispatch_input inside a " .. callback_name(self.callback) .. " callback")
+  end
+  const raw = raw_live(self)
+  if self.state ~= STATE_OPEN then fail("frame.closed", "Context:dispatch_input needs an open frame") end
+  local e = foreign cui_input_event.new()
+  e.kind = ev.kind
+  e.position.x = ev.x
+  e.position.y = ev.y
+  e.delta.x = ev.dx
+  e.delta.y = ev.dy
+  e.button = ev.button
+  e.key = ev.key
+  e.mods = ev.mods
+  e.finger = ev.finger
+  e.down = ev.down
+  e.focused = ev.focused
+  const text? = ev.text
+  if text ~= nil then e.text = cstr(raw, text) end
+  host_begin(self)
+  route_published(self, raw, e, route)
+  rethrow(self)
 end
 
 -- Queries and requests.
@@ -371,7 +467,7 @@ end
 
 --- True while something animates or input is settling.
 function Context:needs_redraw(): boolean
-  return truth(ffi.cui_needs_redraw(raw_live(self)))
+  return ffi.cui_needs_redraw(raw_live(self))
 end
 
 --- Seconds until CUI wants a frame; negative means only on input.
@@ -391,17 +487,17 @@ end
 
 --- Key pressed this frame (with repeat).
 function Context:key_pressed(key: Key): boolean
-  return truth(ffi.cui_key_pressed(raw_live(self), key))
+  return ffi.cui_key_pressed(raw_live(self), key)
 end
 
 --- Key held down.
 function Context:key_down(key: Key): boolean
-  return truth(ffi.cui_key_down(raw_live(self), key))
+  return ffi.cui_key_down(raw_live(self), key)
 end
 
 --- Shortcut pressed this frame, e.g. `ui:shortcut(cui.MOD_PRIMARY, cui.KEY_K)`.
 function Context:shortcut(mods: integer, key: Key): boolean
-  return truth(ffi.cui_shortcut(raw_live(self), mods, key))
+  return ffi.cui_shortcut(raw_live(self), mods, key)
 end
 
 --- Modifier bits held now (`cui.MOD_*`).
@@ -416,22 +512,22 @@ end
 
 --- Mouse button held.
 function Context:mouse_down(button: MouseButton): boolean
-  return truth(ffi.cui_mouse_down(raw_live(self), button))
+  return ffi.cui_mouse_down(raw_live(self), button)
 end
 
 --- Mouse button clicked this frame.
 function Context:mouse_clicked(button: MouseButton): boolean
-  return truth(ffi.cui_mouse_clicked(raw_live(self), button))
+  return ffi.cui_mouse_clicked(raw_live(self), button)
 end
 
 --- A text field has keyboard focus (do not treat typing as shortcuts).
 function Context:wants_keyboard(): boolean
-  return truth(ffi.cui_wants_keyboard(raw_live(self)))
+  return ffi.cui_wants_keyboard(raw_live(self))
 end
 
 --- The pointer is over UI that takes it.
 function Context:wants_mouse(): boolean
-  return truth(ffi.cui_wants_mouse(raw_live(self)))
+  return ffi.cui_wants_mouse(raw_live(self))
 end
 
 --- Request a cursor for this frame (`cui.CURSOR_*`).
@@ -458,7 +554,7 @@ end
 
 --- The window has focus.
 function Context:window_focused(): boolean
-  return truth(ffi.cui_window_focused(raw_live(self)))
+  return ffi.cui_window_focused(raw_live(self))
 end
 
 --- Id of the component with keyboard focus (0 for none).
@@ -534,17 +630,17 @@ end
 
 --- The most recent component is hovered.
 function Context:last_hovered(): boolean
-  return truth(ffi.cui_last_hovered(raw_live(self)))
+  return ffi.cui_last_hovered(raw_live(self))
 end
 
 --- Inside a disabled scope.
 function Context:is_disabled(): boolean
-  return truth(ffi.cui_is_disabled(raw_live(self)))
+  return ffi.cui_is_disabled(raw_live(self))
 end
 
 --- Disable (or not) the following components until `pop_disabled`.
 function Context:push_disabled(disabled: boolean)
-  ffi.cui_push_disabled(raw_of(self), cbool(disabled))
+  ffi.cui_push_disabled(raw_of(self), disabled)
 end
 
 --- End the latest `push_disabled`.
@@ -565,7 +661,7 @@ end
 
 --- Restrict Tab navigation to components built inside an active scope.
 function Context:push_focus_scope(id: integer, active: boolean)
-  ffi.cui_push_focus_scope(raw_of(self), id, cbool(active))
+  ffi.cui_push_focus_scope(raw_of(self), id, active)
 end
 
 --- End the latest `push_focus_scope`.
@@ -586,12 +682,12 @@ end
 
 --- Trigger clicks on press instead of release (persists across frames).
 function Context:set_click_on_press(enabled: boolean)
-  ffi.cui_set_click_on_press(raw_live(self), cbool(enabled))
+  ffi.cui_set_click_on_press(raw_live(self), enabled)
 end
 
 --- Override click-on-press for the following components.
 function Context:push_click_on_press(enabled: boolean)
-  ffi.cui_push_click_on_press(raw_of(self), cbool(enabled))
+  ffi.cui_push_click_on_press(raw_of(self), enabled)
 end
 
 --- End the latest `push_click_on_press`.

@@ -37,7 +37,7 @@ local function open_box(kind: integer, ui: cui.Context, id: string?, dir: cui.Di
   if gap ~= nil then o.gap = gap end
   if columns ~= nil then o.columns = columns end
   if min_column_width ~= nil then o.min_column_width = min_column_width end
-  if wrap then o.wrap = 1 end
+  o.wrap = wrap
   if align ~= nil then o.align = align end
   if justify ~= nil then o.justify = justify end
   if bg ~= nil then o.bg = cui.c_color(bg) end
@@ -49,9 +49,9 @@ local function open_box(kind: integer, ui: cui.Context, id: string?, dir: cui.Di
   if radius_br ~= nil then o.radius_br = radius_br end
   if radius_bl ~= nil then o.radius_bl = radius_bl end
   if elevation ~= nil then o.elevation = elevation end
-  if scroll_x then o.scroll_x = 1 end
-  if scroll_y then o.scroll_y = 1 end
-  if clip then o.clip = 1 end
+  o.scroll_x = scroll_x
+  o.scroll_y = scroll_y
+  o.clip = clip
   if opacity ~= nil then o.opacity = opacity end
   if direction ~= nil then o.direction = direction end
   if kind == ROW then return ffi.cui_row_begin(raw, o) end
@@ -212,11 +212,11 @@ function begin_card(ui: cui.Context, id: string?, width: cui.Size?, height: cui.
   if gap ~= nil then o.gap = gap end
   if dir ~= nil then o.dir = dir end
   if align ~= nil then o.align = align end
-  if wrap then o.wrap = 1 end
-  if hoverable then o.hoverable = 1 end
-  if muted then o.muted = 1 end
-  if selected then o.selected = 1 end
-  return cui.truth(ffi.cui_card_begin(raw, o))
+  o.wrap = wrap
+  o.hoverable = hoverable
+  o.muted = muted
+  o.selected = selected
+  return ffi.cui_card_begin(raw, o)
 end
 
 --- Close the innermost card.
@@ -248,10 +248,10 @@ function begin_scroll(ui: cui.Context, id: string?, width: cui.Size?, height: cu
   if id ~= nil then o.id = cui.cstr(raw, id) end
   if width ~= nil then o.width = cui.c_size(width) end
   if height ~= nil then o.height = cui.c_size(height) end
-  if horizontal then o.horizontal = 1 end
+  o.horizontal = horizontal
   if pad ~= nil then o.pad = pad end
   if gap ~= nil then o.gap = gap end
-  if fade_edges then o.fade_edges = 1 end
+  o.fade_edges = fade_edges
   if fade_color ~= nil then o.fade_color = cui.c_color(fade_color) end
   ffi.cui_scroll_begin(raw, o)
 end
@@ -293,7 +293,7 @@ local function open_split(ui: cui.Context, id: string, ratio: float?, ratio_cell
   const raw = cui.raw_of(ui)
   if ratio ~= nil and ratio_cell ~= nil then cui.fail("layout.split", "pass ratio or ratio_cell, not both") end
   local o = foreign cui_split_opts.new()
-  if vertical then o.vertical = 1 end
+  o.vertical = vertical
   if min_first ~= nil then o.min_first = min_first end
   if min_second ~= nil then o.min_second = min_second end
   if width ~= nil then o.width = cui.c_size(width) end

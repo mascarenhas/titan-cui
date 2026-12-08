@@ -1,0 +1,584 @@
+-- State-scope dispatch of CUI's synchronous C callbacks into Titan closures
+-- (design §4, binding addendum §2). Provider-private; contributors of `cui` and
+-- modules that `import "cui.titan"` use it.
+--
+-- Every C call that can call back runs inside a publication of the calling Lua state
+-- (`in scope do ... end`, never across a Titan suspend). Each trampoline is a
+-- `local foreign function` of this module, the module that published, and adopts the
+-- publication through the token in its C userdata. Callbacks are routed by the owning
+-- Context's serial (the exact owner), never to "the innermost publication", so an
+-- A -> B -> A nesting of Contexts reaches the right one. A callback failure is stored
+-- on its Context (the first one wins; a separate flag, because `raise false` is legal)
+-- and re-raised by `rethrow` with its original trace only after the publishing caller
+-- has finished its state transitions, so a failing callback never leaves a frame open.
+-- A refused adoption (depth, capacity, memory, a stale userdata) runs the callback's
+-- neutral default and is reported by `rethrow` as `callback.refused`.
+
+-- `Context.callback`: which kind of callback is running on a Context (guards, §4.6).
+local const CALLBACK_NONE: integer = 0
+local const CALLBACK_PAINT: integer = 1
+local const CALLBACK_HOOK: integer = 2
+local const CALLBACK_ROUTE: integer = 3
+local const CALLBACK_LABEL: integer = 4
+local const CALLBACK_FILE_LIST: integer = 5
+local const CALLBACK_TREE: integer = 6
+local const CALLBACK_TEXTURE: integer = 7
+local const CALLBACK_WAIT: integer = 8
+
+-- `input_published` kind for `cui_input_touch_cancel` (CUI has no event kind for it);
+-- every other kind is the public `cui.INPUT_*` value.
+local const INPUT_KIND_TOUCH_CANCEL: integer = 100
+
+-- run_file_list result for a refused callback (-1 is the C "cannot read" result).
+local const FILE_LIST_REFUSED: integer = -2
+
+-- Exact-owner registry: a Context is present only while it has a live publication.
+local const live: {integer: Context} = {}
+local next_serial: integer = 0
+
+local function new_serial(): integer
+  next_serial = next_serial + 1
+  return next_serial
+end
+
+--- The Context with a live publication under `serial`, if any.
+local function owner_of(serial: integer): Context?
+  return live[serial]
+end
+
+local function callback_name(kind: integer): string
+  if kind == CALLBACK_PAINT then return "draw.canvas paint"
+  elseif kind == CALLBACK_HOOK then return "input hook"
+  elseif kind == CALLBACK_ROUTE then return "dispatch_input route"
+  elseif kind == CALLBACK_LABEL then return "label"
+  elseif kind == CALLBACK_FILE_LIST then return "file list"
+  elseif kind == CALLBACK_TREE then return "tree table"
+  elseif kind == CALLBACK_TEXTURE then return "texture"
+  elseif kind == CALLBACK_WAIT then return "event wait"
+  end
+  return "CUI"
+end
+
+--- Refuse `operation` unless no callback runs on `ui` (frame transitions, close, publishing entries).
+local function check_host(ui: Context, operation: string)
+  const kind = ui.callback
+  if kind ~= CALLBACK_NONE then
+    fail("callback.reentry", operation .. " inside a " .. callback_name(kind) .. " callback")
+  end
+end
+
+--- Mark `kind` running on `ui`; returns the previous kind for `leave_callback`.
+local function enter_callback(ui: Context, kind: integer): integer
+  const prev = ui.callback
+  ui.callback = kind
+  return prev
+end
+
+local function leave_callback(ui: Context, prev: integer)
+  ui.callback = prev
+end
+
+--- Whether a paint callback runs on `ui` (DrawList guard).
+local function painting(ui: Context): boolean
+  return ui.callback == CALLBACK_PAINT
+end
+
+--- Clear the failure latches; once, at the entry of an outer host operation.
+local function host_begin(ui: Context)
+  ui.cb_failed = false
+  ui.cb_error = nil
+  ui.cb_trace = nil
+  ui.dispatch.refused = 0
+end
+
+--- Store a callback failure on its owner (first failure wins). Runs inside a trampoline's
+-- `catch`; raising here makes the trampoline count a refusal instead.
+local function record_failure(serial: integer, err: value, trace: string)
+  const ui? = live[serial]
+  if ui == nil then raise "titan-cui: callback failure without a published owner" end
+  if ui.cb_failed then return end
+  ui.cb_failed = true
+  ui.cb_error = err
+  ui.cb_trace = trace
+end
+
+--- Consume the latches after the caller's transitions: re-raise the first callback failure
+-- with its original trace, or report refused callbacks as `callback.refused`.
+local function rethrow(ui: Context)
+  const d = ui.dispatch
+  if ui.cb_failed then
+    const err = ui.cb_error
+    const trace = ui.cb_trace or ""
+    ui.cb_failed = false
+    ui.cb_error = nil
+    ui.cb_trace = nil
+    d.refused = 0
+    raise err, trace
+  end
+  const refused: integer = d.refused
+  if refused > 0 then
+    d.refused = 0
+    fail("callback.refused", refused .. " CUI callback(s) could not enter Titan (state scope refused)")
+  end
+end
+
+-- Called first inside a successfully entered `in scope do`: registers the owner (the only
+-- step that can raise, before anything else changes), then exposes the token. Returns the
+-- token `pub_leave` restores.
+local function pub_enter(ui: Context, token: foreign titan_scope_token): foreign titan_scope_token
+  const d = ui.dispatch
+  if d.depth == 0 then live[d.serial] = ui end
+  const saved = d.token
+  d.token = token
+  d.depth = d.depth + 1
+  return saved
+end
+
+local function pub_leave(ui: Context, saved: foreign titan_scope_token)
+  const d = ui.dispatch
+  d.token = saved
+  d.depth = d.depth - 1
+  if d.depth == 0 then live[d.serial] = nil end
+end
+
+--- Run `op` with `ui` published. Callback failures are stored, not raised; `op`'s own raises
+-- propagate after the publication is retracted.
+local function publish(ui: Context, op: function())
+  local scope = foreign titan_scope.new()
+  in scope do
+    const saved = pub_enter(ui, scope.token)
+    defer pub_leave(ui, saved)
+    op()
+  end
+end
+
+--- Published begin: destroy the queued textures (deferred-destroy barrier), `cui_begin_frame`,
+-- then OPEN (new frame generation). The caller sets the viewport before and calls `rethrow` after.
+local function begin_frame_published(ui: Context, dt: float)
+  const raw = ui.raw
+  local scope = foreign titan_scope.new()
+  in scope do
+    const saved = pub_enter(ui, scope.token)
+    defer pub_leave(ui, saved)
+    destroy_textures(ui)
+    ffi.cui_begin_frame(raw, dt)
+  end
+  set_state(ui, STATE_OPEN)
+end
+
+--- Published end (paint, font and emoji uploads), then IDLE and the frame-end barrier
+-- (roots released). Queued textures stay until the next begin. The caller calls `rethrow`.
+local function end_frame_published(ui: Context)
+  const raw = ui.raw
+  local scope = foreign titan_scope.new()
+  in scope do
+    const saved = pub_enter(ui, scope.token)
+    defer pub_leave(ui, saved)
+    ffi.cui_end_frame(raw)
+  end
+  set_state(ui, STATE_IDLE)
+  ui.ended_once = true
+  release_roots(ui)
+end
+
+--- Destroy the queued textures inside a publication (explicit close paths, before `detach`).
+local function destroy_textures_published(ui: Context)
+  if #ui.textures == 0 or ui.raw == nil then return end
+  local scope = foreign titan_scope.new()
+  in scope do
+    const saved = pub_enter(ui, scope.token)
+    defer pub_leave(ui, saved)
+    destroy_textures(ui)
+  end
+end
+
+local function input_now(raw: foreign *cui_ctx, kind: integer, x: float, y: float, code: integer, mods: integer,
+                         down: boolean, text: string?)
+  if kind == INPUT_MOUSE_MOVE then
+    ffi.cui_input_mouse_move(raw, x, y)
+  elseif kind == INPUT_MOUSE_BUTTON then
+    ffi.cui_input_mouse_button(raw, code, down)
+  elseif kind == INPUT_MOUSE_LEAVE then
+    ffi.cui_input_mouse_leave(raw)
+  elseif kind == INPUT_SCROLL then
+    ffi.cui_input_scroll(raw, x, y)
+  elseif kind == INPUT_KEY then
+    ffi.cui_input_key(raw, code, down, mods)
+  elseif kind == INPUT_TEXT then
+    ffi.cui_input_text(raw, text or "")
+  elseif kind == INPUT_FOCUS then
+    ffi.cui_input_focus(raw, down)
+  elseif kind == INPUT_TOUCH then
+    ffi.cui_input_touch(raw, code, down, x, y)
+  elseif kind == INPUT_TOUCH_MOVE then
+    ffi.cui_input_touch_move(raw, code, x, y)
+  elseif kind == INPUT_KIND_TOUCH_CANCEL then
+    ffi.cui_input_touch_cancel(raw, code)
+  else
+    fail("input.kind", "unknown input kind " .. kind)
+  end
+end
+
+--- Feed one input to CUI, published when an input hook is installed (the hook runs inside
+-- `cui_input_*`); without a hook it is a direct C call (no publication, no allocation).
+-- Kinds: `cui.INPUT_*` and `INPUT_KIND_TOUCH_CANCEL`. MOUSE_BUTTON: code = button; SCROLL:
+-- x, y = dx, dy; KEY: code = key; FOCUS: down = focused; TOUCH*: code = finger.
+local function input_published(ui: Context, kind: integer, x: float, y: float, code: integer, mods: integer,
+                               down: boolean, text: string?)
+  const raw = ui.raw
+  if ui.hook == nil then
+    input_now(raw, kind, x, y, code, mods, down, text)
+    return
+  end
+  local scope = foreign titan_scope.new()
+  in scope do
+    const saved = pub_enter(ui, scope.token)
+    defer pub_leave(ui, saved)
+    input_now(raw, kind, x, y, code, mods, down, text)
+  end
+end
+
+-- Per-frame userdata in CUI's frame arena (valid for the frame that registered it).
+local function cb_user(ui: Context, raw: foreign *cui_ctx, first: integer, second: integer): foreign *void
+  const mem = ffi.cui_frame_alloc(raw, foreign cui_titan_cb_user.sizeof)
+  if mem == nil then fail("frame.arena", "CUI frame arena exhausted") end
+  const u = mem as foreign *cui_titan_cb_user
+  u.dispatch = ui.dispatch
+  u.slot[0] = first
+  u.slot[1] = second
+  u.generation = ui.frame_gen
+  return mem
+end
+
+local function current_owner(serial: integer, gen: integer): Context?
+  const ui? = live[serial]
+  if ui == nil or gen ~= ui.frame_gen then return nil end
+  return ui
+end
+
+-- Paint (cui_canvas_ex) ---------------------------------------------------------
+
+local function run_paint(serial: integer, slot: integer, gen: integer, x: float, y: float, w: float,
+                         h: float): boolean
+  const ui? = current_owner(serial, gen)
+  if ui == nil then return false end
+  const paint? = ui.paints[slot]
+  if paint == nil then return false end
+  const prev = enter_callback(ui, CALLBACK_PAINT)
+  defer leave_callback(ui, prev)
+  paint(x, y, w, h)
+  return true
+end
+
+local foreign function paint_tramp(raw: *cui_ctx, rect: cui_rect, user: *void)
+  local u = user as *cui_titan_cb_user
+  in u.dispatch.token do
+    if not run_paint(u.dispatch.serial, u.slot[0], u.generation, rect.x, rect.y, rect.w, rect.h) then
+      u.dispatch.refused = u.dispatch.refused + 1
+    end
+  catch
+    record_failure(u.dispatch.serial, error, traceback)
+  else
+    u.dispatch.refused = u.dispatch.refused + 1
+  end
+end
+
+--- `cui_canvas_ex` with a paint callback: `adapter(x, y, w, h)` runs inside `cui_end_frame`
+-- with the canvas's final rectangle (window points). The userdata is copied by CUI.
+local function canvas_call(ui: Context, id: foreign *char, width: foreign cui_size, height: foreign cui_size,
+                           adapter: function(float, float, float, float),
+                           opts: foreign const *cui_canvas_opts): foreign cui_canvas_result
+  const raw = raw_of(ui)
+  const paints = ui.paints
+  const slot = #paints + 1
+  paints[slot] = adapter
+  local u = foreign cui_titan_cb_user.new()
+  u.dispatch = ui.dispatch
+  u.slot[0] = slot
+  u.generation = ui.frame_gen
+  return ffi.cui_canvas_ex(raw, id, width, height, paint_tramp, u, foreign cui_titan_cb_user.sizeof, opts)
+end
+
+-- Input hook and route -------------------------------------------------------------
+
+local function input_event_of(e: foreign const *cui_input_event): InputEvent
+  local text: string? = nil
+  if e.text ~= nil then text = e.text as string end
+  return { kind = e.kind, x = e.position.x, y = e.position.y, dx = e.delta.x, dy = e.delta.y, button = e.button,
+           key = e.key, mods = e.mods, finger = e.finger, down = e.down, focused = e.focused, text = text }
+end
+
+-- 1 handled, 0 not handled, -1 refused.
+local function run_hook(serial: integer, event: foreign const *cui_input_event): integer
+  const ui? = live[serial]
+  if ui == nil then return -1 end
+  const hook? = ui.hook
+  if hook == nil then return -1 end
+  const ev = input_event_of(event)
+  const prev = enter_callback(ui, CALLBACK_HOOK)
+  defer leave_callback(ui, prev)
+  if hook(ev) then return 1 end
+  return 0
+end
+
+local foreign function hook_tramp(raw: *cui_ctx, event: const *cui_input_event, user: *void): bool
+  local d = user as *cui_titan_dispatch
+  local handled: bool = false
+  in d.token do
+    const r = run_hook(d.serial, event)
+    if r < 0 then
+      d.refused = d.refused + 1
+    else
+      handled = r == 1
+    end
+  catch
+    record_failure(d.serial, error, traceback)
+  else
+    d.refused = d.refused + 1
+  end
+  return handled
+end
+
+local function run_route(serial: integer, event: foreign const *cui_input_event): integer
+  const ui? = live[serial]
+  if ui == nil then return -1 end
+  const route? = ui.route
+  if route == nil then return -1 end
+  const ev = input_event_of(event)
+  const prev = enter_callback(ui, CALLBACK_ROUTE)
+  defer leave_callback(ui, prev)
+  if route(ev) then return 1 end
+  return 0
+end
+
+local foreign function route_tramp(raw: *cui_ctx, user: *void, event: const *cui_input_event): bool
+  local d = user as *cui_titan_dispatch
+  local handled: bool = false
+  in d.token do
+    const r = run_route(d.serial, event)
+    if r < 0 then
+      d.refused = d.refused + 1
+    else
+      handled = r == 1
+    end
+  catch
+    record_failure(d.serial, error, traceback)
+  else
+    d.refused = d.refused + 1
+  end
+  return handled
+end
+
+--- Install or remove the C input hook for `ui` (the Titan closure is `ui.hook`).
+local function register_hook(ui: Context, raw: foreign *cui_ctx)
+  if ui.hook ~= nil then
+    ffi.cui_set_input_hook(raw, hook_tramp, ui.dispatch)
+  else
+    ffi.cui_set_input_hook(raw, nil, nil)
+  end
+end
+
+--- Route one event through CUI (published), with the C hook unregistered meanwhile.
+local function route_published(ui: Context, raw: foreign *cui_ctx, event: foreign const *cui_input_event,
+                               route: function(InputEvent): boolean)
+  ui.route = route
+  ffi.cui_set_input_hook(raw, nil, nil)
+  local scope = foreign titan_scope.new()
+  defer do
+    ui.route = nil
+    if ui.raw == raw then register_hook(ui, raw) end
+  end
+  in scope do
+    const saved = pub_enter(ui, scope.token)
+    defer pub_leave(ui, saved)
+    ffi.cui_dispatch_input(raw, event, route_tramp, ui.dispatch)
+  end
+end
+
+-- Labels, file lists, tree tables ---------------------------------------------------
+
+local function copy_text(s: string, out: foreign *char, cap: integer)
+  if cap <= 0 then return end
+  local limit = #s
+  if limit > cap - 1 then limit = cap - 1 end
+  const n = utf8_prefix(s, limit)
+  if n > 0 then ffi.memcpy(out, s, n) end
+  out[n] = 0
+end
+
+local function run_label(serial: integer, slot: integer, gen: integer, v: float, out: foreign *char,
+                         cap: integer): boolean
+  const ui? = current_owner(serial, gen)
+  if ui == nil then return false end
+  const label? = ui.labels[slot]
+  if label == nil then return false end
+  const prev = enter_callback(ui, CALLBACK_LABEL)
+  defer leave_callback(ui, prev)
+  copy_text(label(v), out, cap)
+  return true
+end
+
+local foreign function label_tramp(user: *void, v: double, out: *char, cap: size_t)
+  local u = user as *cui_titan_cb_user
+  if cap > 0 then out[0] = 0 end
+  in u.dispatch.token do
+    if not run_label(u.dispatch.serial, u.slot[0], u.generation, v, out, cap) then
+      u.dispatch.refused = u.dispatch.refused + 1
+    end
+  catch
+    record_failure(u.dispatch.serial, error, traceback)
+  else
+    u.dispatch.refused = u.dispatch.refused + 1
+  end
+end
+
+--- Userdata for a `cui_axis_label_fn` field set to `label_tramp` (frame arena, this frame only).
+local function axis_user(ui: Context, label: function(float): string): foreign *void
+  const raw = raw_of(ui)
+  const labels = ui.labels
+  const slot = #labels + 1
+  labels[slot] = label
+  return cb_user(ui, raw, slot, 0)
+end
+
+local foreign function name_at(names: *char, offset: size_t): *char
+  return names + offset
+end
+
+local function run_file_list(serial: integer, slot: integer, gen: integer, path: foreign const *char,
+                             out: foreign *cui_file_entry, cap: integer, names: foreign *char, names_cap: integer,
+                             hidden: boolean): integer
+  const ui? = current_owner(serial, gen)
+  if ui == nil then return FILE_LIST_REFUSED end
+  const list? = ui.file_lists[slot]
+  if list == nil then return FILE_LIST_REFUSED end
+  const prev = enter_callback(ui, CALLBACK_FILE_LIST)
+  defer leave_callback(ui, prev)
+  local dir = ""
+  if path ~= nil then dir = path as string end
+  const entries = list(dir, hidden)
+  local n = #entries
+  if n > cap then n = cap end
+  local used = 0
+  for i = 1, n do
+    const e? = entries[i]
+    if e == nil then return -1 end
+    const len = #e.name
+    if used + len + 1 > names_cap then return -1 end
+    const dst = name_at(names, used)
+    if len > 0 then ffi.memcpy(dst, e.name, len) end
+    dst[len] = 0
+    out[i - 1].name = dst
+    out[i - 1].dir = e.dir
+    out[i - 1].size = e.size
+    out[i - 1].modified = e.modified
+    used = used + len + 1
+  end
+  return n
+end
+
+local foreign function file_list_tramp(user: *void, path: const *char, out: *cui_file_entry, cap: int, names: *char,
+                                       names_cap: size_t, hidden: bool): int
+  local u = user as *cui_titan_cb_user
+  local count: int = -1
+  in u.dispatch.token do
+    const n = run_file_list(u.dispatch.serial, u.slot[0], u.generation, path, out, cap, names, names_cap, hidden)
+    if n == FILE_LIST_REFUSED then
+      u.dispatch.refused = u.dispatch.refused + 1
+    else
+      count = n
+    end
+  catch
+    record_failure(u.dispatch.serial, error, traceback)
+  else
+    u.dispatch.refused = u.dispatch.refused + 1
+  end
+  return count
+end
+
+--- Userdata for a `cui_file_list_fn` field set to `file_list_tramp` (frame arena, this frame only).
+local function file_list_user(ui: Context, list: function(string, boolean): {FileEntry}): foreign *void
+  const raw = raw_of(ui)
+  const lists = ui.file_lists
+  const slot = #lists + 1
+  lists[slot] = list
+  return cb_user(ui, raw, slot, 0)
+end
+
+local function run_tree_label(serial: integer, slot: integer, gen: integer, node: integer): foreign *char
+  const ui? = current_owner(serial, gen)
+  if ui == nil then return nil end
+  const label? = ui.tree_labels[slot]
+  if label == nil then return nil end
+  const prev = enter_callback(ui, CALLBACK_TREE)
+  defer leave_callback(ui, prev)
+  return cstr(ui.raw, label(node))
+end
+
+local foreign function tree_label_tramp(user: *void, node: int): const *char
+  local u = user as *cui_titan_cb_user
+  local result: const *char = ""
+  in u.dispatch.token do
+    const p = run_tree_label(u.dispatch.serial, u.slot[0], u.generation, node)
+    if p == nil then
+      u.dispatch.refused = u.dispatch.refused + 1
+    else
+      result = p
+    end
+  catch
+    record_failure(u.dispatch.serial, error, traceback)
+  else
+    u.dispatch.refused = u.dispatch.refused + 1
+  end
+  return result
+end
+
+-- 1 allowed, 0 refused by the closure, -1 callback refused.
+local function run_tree_drop(serial: integer, slot: integer, gen: integer, target: integer, where: integer): integer
+  const ui? = current_owner(serial, gen)
+  if ui == nil then return -1 end
+  const can_drop? = ui.tree_drops[slot]
+  if can_drop == nil then return -1 end
+  const prev = enter_callback(ui, CALLBACK_TREE)
+  defer leave_callback(ui, prev)
+  if can_drop(target, where) then return 1 end
+  return 0
+end
+
+local foreign function tree_drop_tramp(user: *void, target: int, where: int): bool
+  local u = user as *cui_titan_cb_user
+  local allowed: bool = false
+  in u.dispatch.token do
+    const r = run_tree_drop(u.dispatch.serial, u.slot[1], u.generation, target, where)
+    if r < 0 then
+      u.dispatch.refused = u.dispatch.refused + 1
+    else
+      allowed = r == 1
+    end
+  catch
+    record_failure(u.dispatch.serial, error, traceback)
+  else
+    u.dispatch.refused = u.dispatch.refused + 1
+  end
+  return allowed
+end
+
+--- One userdata for a tree table's `label` and `can_drop` (they share `opts.user`): set
+-- `label = tree_label_tramp` and/or `can_drop = tree_drop_tramp` for the closures given.
+local function tree_user(ui: Context, label: (function(integer): string)?,
+                         can_drop: (function(integer, integer): boolean)?): foreign *void
+  const raw = raw_of(ui)
+  local first = 0
+  local second = 0
+  if label ~= nil then
+    const labels = ui.tree_labels
+    first = #labels + 1
+    labels[first] = label
+  end
+  if can_drop ~= nil then
+    const drops = ui.tree_drops
+    second = #drops + 1
+    drops[second] = can_drop
+  end
+  return cb_user(ui, raw, first, second)
+end

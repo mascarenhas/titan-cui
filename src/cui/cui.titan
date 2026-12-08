@@ -9,6 +9,7 @@ local strings = import "string"
 local math = import "math"
 foreign import "cui/cui.h"
 foreign import "cui/cui_render.h"
+foreign import "cui/cui_titan_dispatch.h"
 foreign import "string.h"
 
 --- titan-cui version.
@@ -18,9 +19,9 @@ const VERSION: string = "0.1.0"
 const CUI_VERSION: string = ffi.CUI_VERSION_STRING as string
 
 -- Context states (design §8.1). Shared with cui.app through `import "cui.titan"`.
+-- Paint is not a state: it runs inside `cui_end_frame` with `Context.callback` set.
 local const STATE_IDLE: integer = 0
 local const STATE_OPEN: integer = 1
-local const STATE_RECORDING: integer = 2
 local const STATE_CLOSED: integer = 3
 
 -- Largest accepted image, capture, or physical viewport side; largest pixel buffer in bytes;
@@ -34,36 +35,24 @@ local function fail(operation: string, message: string)
 end
 
 local function state_error(ui: Context)
-  const state = ui.state
-  if state == STATE_CLOSED then
+  if ui.state == STATE_CLOSED then
     fail("context.closed", "cui.Context used after its App or offscreen context was closed")
-  elseif state == STATE_RECORDING then
-    fail("draw.reentry", "cui.Context used inside a draw.canvas paint function")
   end
   fail("frame.closed", "widget call outside an open frame (call it between frame begin and end)")
 end
 
---- Raw context for widget calls: requires an open frame.
+--- Raw context for widget calls: requires an open frame and no running callback (S11, §4.6).
 local function raw_of(ui: Context): foreign *cui_ctx
+  if ui.callback ~= CALLBACK_NONE then check_host(ui, "widget call") end
   if ui.state ~= STATE_OPEN then state_error(ui) end
   return ui.raw
 end
 
---- Raw context for queries, requests, input, and theme calls: open or idle.
+--- Raw context for queries, requests, and theme calls: open or idle (also inside callbacks).
 local function raw_live(ui: Context): foreign *cui_ctx
   const state = ui.state
   if state ~= STATE_OPEN and state ~= STATE_IDLE then state_error(ui) end
   return ui.raw
-end
-
---- C `_Bool` to Titan boolean (the single 0.6.4 cut-over point for `F-A`).
-local function truth(b: foreign bool): boolean
-  return b ~= 0
-end
-
---- Titan boolean to C `_Bool`.
-local function cbool(v: boolean): foreign bool
-  return v and 1 or 0
 end
 
 --- Copy a string into CUI's frame arena (valid until the next frame begins).
@@ -273,16 +262,27 @@ local function color_of_c(c: foreign cui_color): Color
   return (r << 24) | (g << 16) | (b << 8) | a
 end
 
---- Titan `Size` to a C `cui_size`.
+--- Titan `Size` to a C `cui_size` (`cui.FIT`/`cui.FILL` are CUI's own `CUI_FIT`/`CUI_FILL`).
 local function c_size(s: Size): foreign cui_size
-  local out = foreign cui_size.new()
   case s
-  when fit() then out.kind = ffi.CUI_SIZE_FIT
-  when grow(w) then out.kind = ffi.CUI_SIZE_GROW; out.value = w
-  when px(v) then out.kind = ffi.CUI_SIZE_FIXED; out.value = v
-  when pct(p) then out.kind = ffi.CUI_SIZE_PERCENT; out.value = p
+  when fit() then return ffi.CUI_FIT
+  when grow(w) then
+    if w == 1.0 then return ffi.CUI_FILL end
+    local out = foreign cui_size.new()
+    out.kind = ffi.CUI_SIZE_GROW
+    out.value = w
+    return out
+  when px(v) then
+    local out = foreign cui_size.new()
+    out.kind = ffi.CUI_SIZE_FIXED
+    out.value = v
+    return out
+  when pct(p) then
+    local out = foreign cui_size.new()
+    out.kind = ffi.CUI_SIZE_PERCENT
+    out.value = p
+    return out
   end
-  return out
 end
 
 local function rect_of_c(r: foreign cui_rect): Rect

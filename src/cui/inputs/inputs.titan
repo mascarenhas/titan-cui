@@ -20,11 +20,11 @@ local function edit(kind: integer, ui: cui.Context, id: string, buffer: cui.Text
   if icon ~= nil then o.icon = cui.cstr(raw, icon) end
   if hint ~= nil then o.hint = cui.cstr(raw, hint) end
   if error ~= nil then o.error = cui.cstr(raw, error) end
-  if password then o.password = 1 end
-  if disabled then o.disabled = 1 end
-  if clearable then o.clearable = 1 end
-  if autofocus then o.autofocus = 1 end
-  if read_only then o.read_only = 1 end
+  o.password = password
+  o.disabled = disabled
+  o.clearable = clearable
+  o.autofocus = autofocus
+  o.read_only = read_only
   if size ~= nil then o.size = size end
   if width ~= nil then o.width = cui.c_size(width) end
   if height ~= nil then o.height = height end
@@ -116,16 +116,16 @@ function number(ui: cui.Context, id: string, min: float, max: float, value: floa
   if label ~= nil then o.label = cui.cstr(raw, label) end
   if step ~= nil then o.step = step end
   if decimals ~= nil then o.decimals = decimals end
-  if disabled then o.disabled = 1 end
+  o.disabled = disabled
   if width ~= nil then o.width = cui.c_size(width) end
   if suffix ~= nil then o.suffix = cui.cstr(raw, suffix) end
   const key = cui.cstr(raw, id)
   if value_cell ~= nil then
-    const changed = cui.truth(ffi.cui_number_ex(raw, key, value_cell.cell, min, max, o))
+    const changed: boolean = ffi.cui_number_ex(raw, key, value_cell.cell, min, max, o)
     return changed, value_cell:get()
   end
   local v: foreign double = value or 0.0
-  const changed = cui.truth(ffi.cui_number_ex(raw, key, v, min, max, o))
+  const changed: boolean = ffi.cui_number_ex(raw, key, v, min, max, o)
   const out: float = v
   return changed, out
 end
@@ -150,11 +150,11 @@ function select(ui: cui.Context, id: string, items: {string}, index: integer?, l
   if label ~= nil then o.label = cui.cstr(raw, label) end
   if placeholder ~= nil then o.placeholder = cui.cstr(raw, placeholder) end
   if icons ~= nil then o.icons = cui.opt_str_array(raw, icons) end
-  if searchable then o.searchable = 1 end
-  if disabled then o.disabled = 1 end
+  o.searchable = searchable
+  o.disabled = disabled
   if width ~= nil then o.width = cui.c_size(width) end
   local idx: foreign int = (index or 0) - 1
-  const changed = cui.truth(ffi.cui_select_ex(raw, cui.cstr(raw, id), cui.str_array(raw, items), #items, idx, o))
+  const changed: boolean = ffi.cui_select_ex(raw, cui.cstr(raw, id), cui.str_array(raw, items), #items, idx, o)
   const out: integer = idx
   return changed, out + 1
 end

@@ -40,5 +40,5 @@ end
 -- @cui_origin include/cui/cui_render.h::cui_write_png
 function save_png(path: string, rgba: string, width: integer, height: integer): boolean
   cui.check_pixels("files.size", width, height, rgba)
-  return cui.truth(ffi.cui_write_png(path, rgba, width, height, width * 4))
+  return ffi.cui_write_png(path, rgba, width, height, width * 4)
 end

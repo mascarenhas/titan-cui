@@ -1,0 +1,48 @@
+--- One input event as an input hook or a `dispatch_input` route sees it (CUI's
+-- `cui_input_event`). Built only when a hook or route is installed; `text` is a copy.
+record InputEvent
+  --- `cui.INPUT_*`.
+  const kind: InputEventKind
+  --- Pointer or touch position in window points (mouse move and touch).
+  const x: float
+  const y: float
+  --- Scroll amount in lines (scroll only; +dy scrolls up).
+  const dx: float
+  const dy: float
+  --- `cui.MOUSE_*` (mouse button only).
+  const button: MouseButton
+  --- `cui.KEY_*` (key only).
+  const key: Key
+  --- `cui.MOD_*` bits (key only).
+  const mods: integer
+  --- Touch finger id (touch only).
+  const finger: integer
+  --- Pressed (key, button, touch).
+  const down: boolean
+  --- Window focus (focus only).
+  const focused: boolean
+  --- Committed UTF-8 text (text only).
+  const text: string?
+end
+
+--- New event for `Context:dispatch_input` (fields a kind does not use stay 0/false/nil).
+-- @param kind `cui.INPUT_*`.
+-- @return Event.
+function InputEvent.new(kind: InputEventKind, x: float?, y: float?, dx: float?, dy: float?, button: MouseButton?,
+                        key: Key?, mods: integer?, finger: integer?, down: boolean, focused: boolean,
+                        text: string?): InputEvent
+  return { kind = kind, x = x or 0.0, y = y or 0.0, dx = dx or 0.0, dy = dy or 0.0, button = button or 0,
+           key = key or 0, mods = mods or 0, finger = finger or 0, down = down, focused = focused, text = text }
+end
+
+--- One folder entry a file-list function reports (CUI's `cui_file_entry`).
+record FileEntry
+  --- Entry name, without the folder.
+  const name: string
+  --- A folder.
+  const dir: boolean
+  --- Size in bytes.
+  const size: integer
+  --- Modification time in seconds since 1970 (UTC); 0 when unknown.
+  const modified: integer
+end
