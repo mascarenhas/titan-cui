@@ -27,23 +27,34 @@ jobs:
   linux:
     name: Linux x64 ${{ matrix.platform }} (ubuntu-24.04)
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          # x11: the default desktop backend; window tests run under Xvfb.
-          - platform: x11
-            packages: libx11-dev xvfb xauth
+          # linux: the default; Wayland, X11 and headless in one provider, chosen at run
+          # time, linking no window system. Tests run under Xvfb, cage and with no display;
+          # this cell also builds and smokes the titan-cui-browser rock.
+          - platform: linux
+            packages: libx11-dev libwayland-dev libwayland-bin libxkbcommon-dev wayland-protocols xvfb xauth cage clang
             full: true
+            browser: true
+          # x11: the single-backend X11 provider; window tests run under Xvfb.
+          - platform: x11
+            packages: libx11-dev xvfb xauth clang
+            full: true
+            browser: false
           # headless: no X11 at all (patches/0001); window tests need no display.
           - platform: headless
-            packages: ""
+            packages: clang
             full: true
-          # wayland: build evidence only (no compositor on the runner).
+            browser: false
+          # wayland: the single-backend Wayland provider; window tests run under cage
+          # (a headless wlroots compositor, software rendering).
           - platform: wayland
-            packages: libwayland-dev libwayland-bin libxkbcommon-dev wayland-protocols
-            full: false
+            packages: libwayland-dev libwayland-bin libxkbcommon-dev wayland-protocols cage clang
+            full: true
+            browser: false
     defaults:
       run:
         shell: bash
@@ -53,6 +64,8 @@ jobs:
       CUI_PLATFORM: ${{ matrix.platform }}
       # Required cells fail (never skip) when app.create cannot open a window.
       CUI_REQUIRE_APP: ${{ matrix.full && '1' || '' }}
+      # The linux provider must carry every Linux backend (never silently fewer).
+      CUI_REQUIRE_BACKENDS: ${{ matrix.platform == 'linux' && 'wayland,x11' || '' }}
 
     steps:
       - uses: actions/checkout@v6
@@ -170,6 +183,26 @@ jobs:
         if: matrix.full
         run: make test
 
+      - name: Run the test suites on Wayland (cage) and with no display
+        if: matrix.platform == 'linux'
+        run: |
+          CUI_TEST_BACKEND=wayland make test
+          CUI_TEST_BACKEND=headless make test
+
+      - name: C tests (waking, the host's loop, choosing a backend), plain and with ASan+UBSan
+        if: matrix.full
+        run: |
+          make c-test
+          CUI_ASAN=1 CC=clang make c-test
+
+      - name: No window system linked (audit-linux, one --static program on every backend)
+        if: matrix.platform == 'linux'
+        run: make audit-linux
+
+      - name: Generated bindings up to date (needs titan-dts-gen)
+        if: matrix.platform == 'linux'
+        run: make gen-check
+
       - name: Build the examples (dynamic and --static)
         if: matrix.full
         run: make examples
@@ -187,8 +220,61 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # The browser companion: wasi-sdk 34, Binaryen 133, Node 26 and headless Chrome,
+      # then the titan-browser rock matching the installed titan (after the SDK cache was
+      # saved, so the cache stays the native SDK).
+      - name: Install the browser toolchain
+        if: matrix.browser
+        run: |
+          set -euo pipefail
+          tools=$RUNNER_TEMP/browser-tools
+          mkdir -p "$tools"
+          curl -fL --retry 3 -o "$tools/wasi-sdk.tar.gz" \
+            https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz
+          tar -xzf "$tools/wasi-sdk.tar.gz" -C "$tools"
+          curl -fL --retry 3 -o "$tools/binaryen.tar.gz" \
+            https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+          tar -xzf "$tools/binaryen.tar.gz" -C "$tools"
+          {
+            echo "WASI_SDK_PATH=$tools/wasi-sdk-34.0-x86_64-linux"
+            echo "BINARYEN_ROOT=$tools/binaryen-version_133"
+          } >> "$GITHUB_ENV"
+
+      - name: Install Node 26
+        if: matrix.browser
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Install headless Chrome
+        if: matrix.browser
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          path=$(npx --yes @puppeteer/browsers install chrome-headless-shell@stable --path "$RUNNER_TEMP/chrome" \
+            | awk '{ print $NF }' | tail -1)
+          test -x "$path"
+          {
+            echo "TITAN_CHROME=$path"
+            echo "TITAN_NODE=$(command -v node)"
+          } >> "$GITHUB_ENV"
+
+      - name: Install the titan-browser rock
+        if: matrix.browser
+        env:
+          TITAN_ROCK_VERSION: ${{ steps.titan.outputs.version }}
+        run: luarocks --tree="$TITAN_PREFIX" install titan-browser "$TITAN_ROCK_VERSION"
+
+      - name: Build, stage and lint the browser provider
+        if: matrix.browser
+        run: |
+          make browser stage-browser
+          make lint-browser
+
       - name: Install, consume, and uninstall the titan-cui rock
         if: matrix.full
+        env:
+          CUI_SMOKE_BROWSER: ${{ matrix.browser && '1' || '0' }}
         run: bash .github/scripts/package-smoke.sh "$RUNNER_TEMP/cui-package-smoke"
 
   macos:
@@ -511,10 +597,12 @@ jobs:
       - name: Re-derive vendor/cui and gen/cui-api.json
         run: '"$LUA" scripts/vendor_cui.lua --verify'
 
+      # (the generated browser bindings need titan-dts-gen from a Titan SDK: the
+      # Linux linux cell checks them with make gen-check)
       - name: Source list and generated bindings
         run: |
           make LUA="$LUA" check-sources
-          make LUA="$LUA" gen-check
+          "$LUA" tools/gen_cui_bindings.lua --check
 
       # Flag splitting, response files and the archiver; package-smoke's
       # preflight refusals on stand-in SDKs (Unix and emulated Windows layouts).

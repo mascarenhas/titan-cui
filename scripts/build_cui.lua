@@ -5,15 +5,24 @@
 --
 -- Commands:
 --   libcui             compile vendor/cui into <out>/libcui-<platform>.a
---   build              libcui + the provider <out>/cui.so and <out>/cui.a (Windows: cui.dll)
+--   build              libcui + the provider <out>/cui.so and <out>/cui.a (Windows: cui.dll;
+--                      --target browser: <out>/cui.a, checked like stage-browser checks it)
 --   lint               strict lint: provider modules, provider tests, examples as outside consumers
---   lint-browser       strict lint of the shared modules for --target browser (needs the browser SDK)
+--   lint-browser       strict lint of the browser modules for --target browser (needs the browser SDK)
 --   tests              build <out>/cui-tests and each example's test executable
 --   test               tests, then run them (arguments after -- go to every test executable)
 --   examples           build each example as an outside consumer, dynamic and (Unix) --static
 --   screenshot         run each example with CUI_SCREENSHOT into <out>/shots/<example>.png
+--   c-test             the C tests of tests/c against libcui (CUI_ASAN=1: with ASan and UBSan);
+--                      on linux, also choosing the backend in each environment (design §6.5)
+--   vendor-test        CUI's own test suite on the patched sources (maintainers: needs CMake)
+--   audit-linux        linux: nothing built on the archive needs a window system's library
+--                      (archive, dlopen tables, linked provider and examples, one --static
+--                      program on every backend)
 --   check-sources      compare scripts/cui_sources.lua with vendor/cui/CMakeLists.txt
---   print-static-libs  the link flags a Unix --static consumer needs on Titan 0.6.4
+--   stage              copy a built provider and the license texts into a rock (--from, --to)
+--   stage-browser      copy a browser cui.a, the bindings modules and the license texts into
+--                      <to>/ (dist/browser), checking the archive and the assets
 --   print-out          the output directory these options select
 --   self-test          check flag splitting and response-file quoting (and the archiver)
 --
@@ -28,15 +37,28 @@
 --   --output DIR       exact output directory (overrides --root)
 --   --roots a,b,...    only these provider modules (build, lint, tests)
 --   --jobs N           parallel jobs ($TITAN_JOBS, else 4)
---   --platform P       x11 | wayland | headless | cocoa | win32 ($CUI_PLATFORM, else the host's)
---   --target browser   the Phase 2 WebAssembly build (C objects with Titan's Wasm EH/SJLJ flags)
+--   --platform P       linux | x11 | wayland | headless | cocoa | win32 ($CUI_PLATFORM, else
+--                      the host's: linux on Linux and the BSDs, cocoa, win32)
+--   --target browser   the WebAssembly provider (C objects with the browser SDK's EH/SJLJ flags)
+--   --from DIR         stage, stage-browser: the build output to take
+--   --to DIR           stage: the rock's prefix; stage-browser: its dist/browser directory
 --   -v                 echo every command
 --
--- Environment: TITAN_BUILD_PROFILE (production|validation), CC, AR, RANLIB,
--- CUI_<P>_CFLAGS / CUI_<P>_LIBS (X11, WAYLAND) to bypass pkg-config,
--- PKG_CONFIG / PKG_CONFIG_PATH. Override and pkg-config flags are split into
--- words as a POSIX shell splits them (quotes, backslash escapes), and an
--- option keeps its operand whether joined or separate (-L/p or -L /p).
+-- Environment: TITAN_BUILD_PROFILE (production|validation; for --target browser the
+-- browser SDK's own profile when unset), CC, AR, RANLIB, CUI_<P>_CFLAGS / CUI_<P>_LIBS
+-- (X11, WAYLAND) to bypass pkg-config, PKG_CONFIG / PKG_CONFIG_PATH, WASI_SDK_PATH
+-- (--target browser), CUI_ASAN (c-test). Override and pkg-config flags are split into
+-- words as a POSIX shell splits them (quotes, backslash escapes), and an option keeps
+-- its operand whether joined or separate (-L/p or -L /p).
+--
+-- linux builds the backends whose headers pkg-config finds (CUI_LINUX_CFLAGS, with
+-- CUI_LINUX_BACKENDS=wayland,x11, instead); CUI_REQUIRE_BACKENDS=wayland,x11 fails the
+-- build when one is left out. Tests and screenshots run on CUI_TEST_BACKEND (x11 under
+-- Xvfb by default; wayland under cage; headless), never the desktop's display unless
+-- CUI_USE_DISPLAY=1.
+--
+-- Unix providers record the system libraries they link with titanc --export-lib
+-- (--export-framework on macOS), so static consumers need no -l flags of their own.
 
 local function script_root()
    local dir = (arg and arg[0] or ""):match("^(.*)[/\\]scripts[/\\][^/\\]*$")
@@ -47,6 +69,7 @@ local ROOT = script_root()
 local SOURCES = dofile(ROOT .. "/scripts/cui_sources.lua")
 local WINDOWS = package.config:sub(1, 1) == "\\"
 local VERBOSE = false
+local LUA_INTERPRETER = arg and arg[-1] or "lua"
 
 ---------------------------------------------------------------------------
 -- Process and file helpers
@@ -278,7 +301,7 @@ end
 local function default_platform(os_name)
    if os_name == "windows" then return "win32" end
    if os_name == "darwin" then return "cocoa" end
-   return "x11"
+   return "linux"   -- Wayland, X11 and headless, chosen when the app is created
 end
 
 local function parse_args(argv)
@@ -310,6 +333,8 @@ local function parse_args(argv)
       elseif a == "--jobs" or a == "-j" then o.jobs = tonumber(value()) or fail("bad --jobs")
       elseif a == "--platform" then o.platform = value()
       elseif a == "--target" then o.target = value()
+      elseif a == "--from" then o.from = value()
+      elseif a == "--to" then o.to = value()
       elseif a == "-v" then VERBOSE = true
       elseif a:sub(1, 1) == "-" then fail("unknown option " .. a)
       elseif not o.command then o.command = a
@@ -320,21 +345,32 @@ local function parse_args(argv)
    if not o.command then fail("usage: lua scripts/build_cui.lua <command> [options] (see the header of this file)") end
    o.os = host_os()
    o.profile = os.getenv("TITAN_BUILD_PROFILE")
+   if (not o.profile or o.profile == "") and o.target == "browser" and o.command ~= "stage-browser" then
+      -- the browser SDK is built in one profile, and titanc -T browser insists on it
+      local root = (capture({ o.titanc, "--print-root" }, { allow_fail = true }) or ""):gsub("%s+$", "")
+      o.profile = ((read_file(root .. "/lib/titan-browser/0.6/build-profile") or ""):gsub("%s+", ""))
+      if o.profile == "" then fail("no browser SDK under " .. root .. "/lib/titan-browser/0.6 (titanc --print-root)") end
+   end
    if not o.profile or o.profile == "" then o.profile = "production" end
    if o.profile ~= "production" and o.profile ~= "validation" then fail("TITAN_BUILD_PROFILE must be production or validation") end
+   -- every titanc run gets the profile chosen here
+   o.titanc_env = { "TITAN_BUILD_PROFILE=" .. o.profile }
    if o.target and o.target ~= "browser" then fail("--target only accepts browser") end
    if o.target == "browser" then
       o.platform = "browser"
    else
       o.platform = o.platform or default_platform(o.os)
       local p = SOURCES.platforms[o.platform]
-      if not p then fail("unknown platform " .. o.platform .. " (x11, wayland, headless, cocoa, win32)") end
+      if not p then fail("unknown platform " .. o.platform .. " (linux, x11, wayland, headless, cocoa, win32)") end
       if not p.os[o.os] then
          fail(("platform %s is not supported on %s"):format(o.platform, o.os)
             .. (o.platform == "headless" and " (the headless backend is for Linux and the BSDs)" or ""))
       end
    end
    o.out = o.output or (o.root .. "/" .. o.platform .. "-" .. o.profile)
+   -- the provider's directory: a browser output root must hold nothing but titanc's
+   -- own output, so the browser provider goes below the libcui objects' directory
+   o.provider = o.target == "browser" and (o.out .. "/provider") or o.out
    o.roots = o.roots or (o.target == "browser" and SOURCES.browser_roots or SOURCES.roots)
    return o
 end
@@ -379,11 +415,12 @@ local function cflags_to_titanc(words)
    return t
 end
 
--- Linker words (an argument sequence) -> titanc arguments, and the set of
--- libraries they name with -l. An option keeps its operand, joined (-L/p,
--- -lX11) or separate (-L /p, -l X11, -framework Cocoa).
+-- Linker words (an argument sequence) -> titanc arguments; the libraries they
+-- name with -l, in order; and the arguments other than -l (-L, --ldflag). An
+-- option keeps its operand, joined (-L/p, -lX11) or separate (-L /p, -l X11,
+-- -framework Cocoa).
 local function libs_to_titanc(words)
-   local t, named = {}, {}
+   local t, names, link = {}, {}, {}
    local i = 1
    while i <= #words do
       local w = words[i]
@@ -391,34 +428,50 @@ local function libs_to_titanc(words)
       if flag then
          if value == "" then value = operand(words, i, "linker"); i = i + 1 end
          append(t, { flag, value })
-         if flag == "-l" then named[value] = true end
+         if flag == "-l" then names[#names + 1] = value else append(link, { flag, value }) end
       elseif LDFLAG_OPERAND[w] then
-         append(t, { "--ldflag=" .. w, "--ldflag=" .. operand(words, i, "linker") })
+         local pair = { "--ldflag=" .. w, "--ldflag=" .. operand(words, i, "linker") }
+         append(t, pair)
+         append(link, pair)
          i = i + 1
       else
          t[#t + 1] = "--ldflag=" .. w
+         link[#link + 1] = "--ldflag=" .. w
       end
       i = i + 1
    end
-   return t, named
+   return t, names, link
 end
 
 -- A platform's flags from compiler and linker flag strings (pkg-config output
--- or the CUI_<P>_* overrides): { cflags = titanc args, raw_cflags = compiler
--- words, libs = titanc args }. The platform's own libraries follow, unless
--- already named; pkg-config's come first since they may carry -L.
+-- or the CUI_<P>_* overrides). The platform's own libraries follow pkg-config's
+-- (which may carry -L), each library once:
+--   cflags     titanc arguments for compiling CUI
+--   raw_cflags the compiler words as written
+--   libs       titanc arguments linking an executable (-L, -l, frameworks)
+--   link       the same without -l (search paths, other linker flags)
+--   exports    titanc arguments for a Unix provider: link, then --export-lib for each
+--              library and --export-framework for each framework, which titanc links
+--              and records for static consumers
 local function platform_flags(p, cf, lf, origin)
    local cwords, cerr = shell_words(cf)
    local lwords, lerr = shell_words(lf)
    if not cwords or not lwords then fail("cannot split " .. origin .. ": " .. (cerr or lerr)) end
-   local libs, named = libs_to_titanc(lwords)
-   for _, lib in ipairs(p.libs or {}) do
-      if not named[lib] then append(libs, { "-l", lib }) end
+   local libs, names, link = libs_to_titanc(lwords)
+   local seen, all = {}, {}
+   for _, lib in ipairs(names) do
+      if not seen[lib] then seen[lib] = true; all[#all + 1] = lib end
    end
+   for _, lib in ipairs(p.libs or {}) do
+      if not seen[lib] then seen[lib] = true; all[#all + 1] = lib; append(libs, { "-l", lib }) end
+   end
+   local exports = append({}, link)
+   for _, lib in ipairs(all) do append(exports, { "--export-lib", lib }) end
    for _, fw in ipairs(p.frameworks or {}) do
       append(libs, { "--ldflag=-framework", "--ldflag=" .. fw })
+      append(exports, { "--export-framework", fw })
    end
-   return { cflags = cflags_to_titanc(cwords), raw_cflags = cwords, libs = libs }
+   return { cflags = cflags_to_titanc(cwords), raw_cflags = cwords, libs = libs, link = link, exports = exports }
 end
 
 local function pkg_config(args)
@@ -429,12 +482,77 @@ local function pkg_config(args)
    return capture(argv, { allow_fail = true, quiet_stderr = true })
 end
 
+-- What a Wayland backend's sources need besides pkg-config's modules: the scanner, the
+-- protocol XML (wayland-protocols 1.31+) and, with wayland_core, the wayland.xml beside the
+-- scanner. Returns the paths, or nil and what is missing.
+local function wayland_tools(b)
+   local scanner = os.getenv("WAYLAND_SCANNER") or "wayland-scanner"
+   if not have(scanner) then return nil, "wayland-scanner" end
+   local dir = (pkg_config({ "--variable=pkgdatadir", "wayland-protocols" }) or ""):gsub("%s+$", "")
+   if dir == "" or not pkg_config({ "--atleast-version=1.31", "wayland-protocols" }) then return nil, "wayland-protocols 1.31 or newer" end
+   local core
+   if b.wayland_core then
+      core = (pkg_config({ "--variable=pkgdatadir", "wayland-scanner" }) or ""):gsub("%s+$", "") .. "/wayland.xml"
+      if not exists(core) then return nil, "wayland.xml (pkg-config --variable=pkgdatadir wayland-scanner)" end
+   end
+   return { scanner = scanner, protocols = dir, core = core }
+end
+
+-- CUI_PLATFORM=linux: the backends to build, the ones whose headers pkg-config finds
+-- (CUI_LINUX_CFLAGS instead: all, or those CUI_LINUX_BACKENDS names), with their compiler
+-- flags; the libraries are opened at run time, so none are linked. CUI_REQUIRE_BACKENDS
+-- (comma list) fails the build when one of those is left out.
+local function linux_flags(o, p)
+   local cf, built, left = {}, {}, {}
+   local override = os.getenv("CUI_LINUX_CFLAGS")
+   local only = os.getenv("CUI_LINUX_BACKENDS")
+   for _, b in ipairs(p.backends) do
+      local ok, why = true, nil
+      if override then
+         ok = not only or (("," .. only .. ","):find("," .. b.name .. ",", 1, true) ~= nil)
+         why = "not in CUI_LINUX_BACKENDS"
+      else
+         local mods = split_words(b.pkg_config)
+         local flags = pkg_config({ "--cflags", table.unpack(mods) })
+         ok, why = flags ~= nil, "pkg-config " .. b.pkg_config
+         if ok then cf[#cf + 1] = flags end
+      end
+      local tools
+      if ok and b.wayland_protocols then
+         tools, why = wayland_tools(b)
+         ok = tools ~= nil
+      end
+      if ok then
+         built[#built + 1] = { backend = b, tools = tools }
+      else
+         left[#left + 1] = b.name .. " (" .. why .. ")"
+      end
+   end
+   for name in (os.getenv("CUI_REQUIRE_BACKENDS") or ""):gmatch("[^,%s]+") do
+      local found = name == "headless"
+      for _, e in ipairs(built) do found = found or e.backend.name == name end
+      if not found then fail("CUI_REQUIRE_BACKENDS names " .. name .. ", which cannot be built here: " .. table.concat(left, ", ")) end
+   end
+   local names = {}
+   for _, e in ipairs(built) do names[#names + 1] = e.backend.name end
+   names[#names + 1] = "headless"
+   local flags = platform_flags(p, override or table.concat(cf, " "), "", override and "CUI_LINUX_CFLAGS" or "pkg-config --cflags")
+   flags.backends = built
+   flags.backend_names = names
+   flags.left_out = left
+   return flags
+end
+
 local system_flags_cache
 local function system_flags(o)
    if system_flags_cache then return system_flags_cache end
    local p = SOURCES.platforms[o.platform]
    if not p then
-      system_flags_cache = { cflags = {}, raw_cflags = {}, libs = {} }
+      system_flags_cache = { cflags = {}, raw_cflags = {}, libs = {}, link = {}, exports = {} }
+      return system_flags_cache
+   end
+   if p.backends then
+      system_flags_cache = linux_flags(o, p)
       return system_flags_cache
    end
    local cf, lf, origin = "", "", "the platform flags"
@@ -477,7 +595,15 @@ local function sdk_root(o)
 end
 
 local function provider_path(o)
-   return o.out .. (WINDOWS and ";" or ";") .. sdk_root(o) .. "/lib/titan/0.6"
+   return o.provider .. ";" .. sdk_root(o) .. (o.target == "browser" and "/lib/titan-browser/0.6" or "/lib/titan/0.6")
+end
+
+-- The environment of a titanc run: the build profile chosen for this build
+-- (parse_args), then `extra` ("NAME=value" entries).
+local function titanc_env(o, extra)
+   local env = append({}, o.titanc_env)
+   if extra then append(env, extra) end
+   return env
 end
 
 local function abspath(path)
@@ -599,26 +725,46 @@ local function c_sources(o)
    append(list, SOURCES.core)
    append(list, SOURCES.fonts)
    if o.target ~= "browser" then
+      local p = SOURCES.platforms[o.platform]
       append(list, SOURCES.app_common)
-      append(list, SOURCES.platforms[o.platform].sources or {})
+      append(list, p.sources or {})
+      if p.backends then
+         for _, e in ipairs(system_flags(o).backends) do append(list, e.backend.sources) end
+      end
    end
    return list
 end
 
-local function wayland_protocols(o, p)
-   local scanner = os.getenv("WAYLAND_SCANNER") or "wayland-scanner"
-   if not have(scanner) then fail("Wayland windows need wayland-scanner (Debian/Ubuntu: libwayland-bin; Fedora: wayland-devel)") end
-   local dir = (pkg_config({ "--variable=pkgdatadir", "wayland-protocols" }) or ""):gsub("%s+$", "")
-   if dir == "" then fail("Wayland windows need wayland-protocols 1.31 or newer (pkg-config wayland-protocols)") end
+-- The protocols' client headers and code from wayland-scanner, into <out>/wayland; with
+-- tools.core (CUI_PLATFORM=linux), also the code of wayland.xml's own interfaces and
+-- cui_wl_rename.h, which gives each of them a private name (every Wayland file is compiled
+-- with -include it). Returns the directory and the C files.
+local function wayland_protocols(o, protocols, tools)
+   if not tools then
+      tools = wayland_tools({}) or fail("Wayland windows need wayland-scanner and wayland-protocols 1.31 or newer "
+         .. "(Debian/Ubuntu: libwayland-bin wayland-protocols; Fedora: wayland-devel wayland-protocols-devel)")
+   end
    local gen = o.out .. "/wayland"
    mkdir_p(gen)
    local srcs = {}
-   for _, proto in ipairs(p.wayland_protocols) do
+   for _, proto in ipairs(protocols) do
       local name = proto:match("([^/]+)$")
-      local xml = dir .. "/" .. proto .. ".xml"
-      run({ scanner, "client-header", xml, gen .. "/" .. name .. "-client-protocol.h" })
-      run({ scanner, "private-code", xml, gen .. "/" .. name .. "-protocol.c" })
+      local xml = tools.protocols .. "/" .. proto .. ".xml"
+      run({ tools.scanner, "client-header", xml, gen .. "/" .. name .. "-client-protocol.h" })
+      run({ tools.scanner, "private-code", xml, gen .. "/" .. name .. "-protocol.c" })
       srcs[#srcs + 1] = gen .. "/" .. name .. "-protocol.c"
+   end
+   if tools.core then
+      run({ tools.scanner, "private-code", tools.core, gen .. "/wayland-protocol.c" })
+      srcs[#srcs + 1] = gen .. "/wayland-protocol.c"
+      local h = { "/* Generated by scripts/build_cui.lua from " .. tools.core .. ": the core protocol",
+                  " * objects under private names (patches/0004-linux-runtime-backends.patch) */",
+                  "#ifndef CUI_WL_RENAME_H", "#define CUI_WL_RENAME_H" }
+      for iface in (read_file(tools.core) or fail("cannot read " .. tools.core)):gmatch('<interface name="(wl_[%w_]+)"') do
+         h[#h + 1] = ("#define %s_interface cui__wlcore_%s_interface"):format(iface, iface)
+      end
+      h[#h + 1] = "#endif"
+      write_file(gen .. "/cui_wl_rename.h", table.concat(h, "\n") .. "\n")
    end
    return gen, srcs
 end
@@ -739,22 +885,32 @@ local function cmd_libcui(o)
       append(argv, { "-I", vend .. "/include", "-I", vend .. "/src", "-I", ROOT .. "/src" })
       local extra_c = {}
       if p and p.wayland_protocols then
-         local gen, srcs = wayland_protocols(o, p)
+         local gen, srcs = wayland_protocols(o, p.wayland_protocols)
          append(argv, { "-I", gen })
          extra_c = srcs
       end
+      for _, e in ipairs(sys.backends or {}) do   -- CUI_PLATFORM=linux
+         append(argv, { "-D", e.backend.define })
+         if e.backend.wayland_protocols then
+            local gen, srcs = wayland_protocols(o, e.backend.wayland_protocols, e.tools)
+            append(argv, { "-I", gen, "--cflag=-include", "--cflag=" .. gen .. "/cui_wl_rename.h" })
+            extra_c = srcs
+         end
+      end
+      if sys.backend_names then io.write("libcui: window backends ", table.concat(sys.backend_names, ", "), "\n") end
       append(argv, sys.cflags)
       for _, d in ipairs(p and p.defines or {}) do append(argv, { "-D", d }) end
       append(argv, { "--cflag=-std=gnu99", "--cflag=-ffunction-sections", "--cflag=-fdata-sections" })
       if o.target ~= "browser" and o.os ~= "windows" then argv[#argv + 1] = "--cflag=-fvisibility=hidden" end
       append(argv, { "--cflag=-Wno-unused-parameter", "--cflag=-Wno-missing-field-initializers" })
+      for _, f in ipairs(o.extra_cflags or {}) do argv[#argv + 1] = "--cflag=" .. f end
       local srcs = {}
       for _, rel in ipairs(c_sources(o)) do srcs[#srcs + 1] = vend .. "/" .. rel end
       if o.target ~= "browser" then srcs[#srcs + 1] = ROOT .. "/src/cui/app/app_gate.c" end
       append(srcs, extra_c)
       for _, s in ipairs(srcs) do append(argv, { "--c-source", s }) end
       argv[#argv + 1] = "--print-c-objects"
-      local out = capture(argv)
+      local out = capture(argv, { env = titanc_env(o) })
       local objs = {}
       for line in out:gmatch("[^\r\n]+") do
          local path = line:match("^%s*(.-)%s*$")
@@ -783,18 +939,29 @@ end
 -- libcui, then the provider (titanc --incremental), brought up to date with
 -- the current sources at most once per invocation. Every command that uses
 -- the archive or the provider calls this first.
+local check_browser_archive   -- (below, with stage-browser)
+
 local function cmd_build(o)
    if o.provider_fresh then return end
    with_output_lock(o, function()
       local archive = cmd_libcui(o)
-      local argv = { o.titanc, "--incremental", "-j", tostring(o.jobs), "--tree", ROOT .. "/src", "-o", o.out }
+      local argv = { o.titanc, "--incremental", "-j", tostring(o.jobs), "--tree", ROOT .. "/src", "-o", o.provider }
       if o.target == "browser" then append(argv, { "-T", "browser" }) end
       append(argv, provider_flags(o))
-      append(argv, { "-X", archive })
-      if o.target ~= "browser" then append(argv, system_flags(o).libs) end
+      if o.target ~= "browser" then
+         -- Unix: titanc links the libraries and records them for static consumers;
+         -- a Windows DLL links them itself
+         append(argv, WINDOWS and system_flags(o).libs or system_flags(o).exports)
+      end
       append(argv, o.roots)
-      run(argv)
-      io.write("provider: ", o.out, WINDOWS and "/cui.dll\n" or "/cui.so, cui.a\n")
+      append(argv, { "-X", archive })   -- last: -X takes every word that follows it
+      run(argv, { env = titanc_env(o) })
+      if o.target == "browser" then
+         check_browser_archive(o.provider .. "/cui.a")
+         io.write("provider: ", o.provider, "/cui.a (browser)\n")
+      else
+         io.write("provider: ", o.provider, WINDOWS and "/cui.dll\n" or "/cui.so, cui.a\n")
+      end
       o.provider_fresh = true
    end)
 end
@@ -822,7 +989,7 @@ local function example_modules(name)
 end
 
 local function consumer_env(o)
-   return { "TITAN_PATH_0_6=" .. provider_path(o) }
+   return titanc_env(o, { "TITAN_PATH_0_6=" .. provider_path(o) })
 end
 
 local function cmd_lint(o)
@@ -831,14 +998,14 @@ local function cmd_lint(o)
    append(argv, { "--tree", ROOT .. "/src" })
    append(argv, provider_flags(o))
    append(argv, o.roots)
-   run(argv)
+   run(argv, { env = titanc_env(o) })
    if is_dir(ROOT .. "/tests") then
       argv = { o.titanc }
       append(argv, LINT)
       append(argv, { "--tree", ROOT .. "/src;" .. ROOT .. "/tests" })
       append(argv, provider_flags(o))
       append(argv, { "--test", "--test-dir", ROOT .. "/tests" })
-      run(argv)
+      run(argv, { env = titanc_env(o) })
    end
    local exs = examples()
    if #exs > 0 then cmd_build(o) end   -- examples are linted against the current provider
@@ -872,18 +1039,19 @@ local function cmd_lint_browser(o)
    append(argv, { "-T", "browser", "--tree", ROOT .. "/src" })
    append(argv, provider_flags(o))
    append(argv, SOURCES.browser_roots)
-   run(argv)
+   local profile = (read_file(sdk_root(o) .. "/lib/titan-browser/0.6/build-profile") or ""):gsub("%s+", "")
+   run(argv, { env = { "TITAN_BUILD_PROFILE=" .. (profile ~= "" and profile or o.profile) } })
    io.write("lint-browser: clean\n")
 end
 
 local function test_executables(o)
    local list = {}
    if is_dir(ROOT .. "/tests") then
-      list[#list + 1] = { exe = o.out .. "/cui-tests", env = nil, window = true }
+      list[#list + 1] = { exe = o.out .. "/cui-tests", env = nil, provider = true }
    end
    for _, ex in ipairs(examples()) do
       if is_dir(ROOT .. "/examples/" .. ex .. "/tests") then
-         list[#list + 1] = { exe = o.out .. "/examples/" .. ex .. "-tests/run", env = consumer_env(o), window = true }
+         list[#list + 1] = { exe = o.out .. "/examples/" .. ex .. "-tests/run", env = consumer_env(o) }
       end
    end
    return list
@@ -898,7 +1066,7 @@ local function cmd_tests(o)
       append(argv, { "-X", o.archive })
       append(argv, system_flags(o).libs)
       append(argv, { "-o", o.out .. "/tests", "--exe", o.out .. "/cui-tests" })
-      run(argv)
+      run(argv, { env = titanc_env(o) })
    end
    local exs = examples()
    for _, ex in ipairs(exs) do
@@ -911,18 +1079,55 @@ local function cmd_tests(o)
    end
 end
 
--- Wraps a command that opens windows. On X11 it runs under its own Xvfb
--- server whenever xvfb-run exists, so tests and screenshots are reproducible
--- and never depend on (or pop up on) the developer's desktop; set
--- CUI_USE_DISPLAY=1 to use $DISPLAY instead. Without xvfb-run, $DISPLAY is used.
-local function window_wrap(o, argv)
-   if o.platform == "x11" and os.getenv("CUI_USE_DISPLAY") ~= "1" and have("xvfb-run") then
-      -- -noreset: one test process opens and closes several X connections; without it
-      -- the server resets when its last client leaves and the next XOpenDisplay fails
-      local w = { "xvfb-run", "-a", "-s", "-screen 0 1280x800x24 -noreset" }
-      return append(w, argv)
+-- The window system tests and screenshots run on: the platform's own; for linux (all
+-- three backends in one archive) $CUI_TEST_BACKEND, else x11 when xvfb-run is there,
+-- else headless. nil: as they are (cocoa, win32: the desktop).
+local function test_display(o)
+   if o.platform == "linux" then
+      local b = os.getenv("CUI_TEST_BACKEND")
+      if b and b ~= "" then return b end
+      return have("xvfb-run") and "x11" or "headless"
    end
-   return argv
+   if o.platform == "x11" or o.platform == "wayland" or o.platform == "headless" then return o.platform end
+   return nil
+end
+
+-- Runs argv where windows open on display d: "x11" under an Xvfb server of its own
+-- (-noreset: one process opens and closes several X connections, and the server must
+-- not reset when the last one leaves), "wayland" under a headless cage compositor of
+-- its own (wlroots, software rendering), "headless" with no display at all. Each gets
+-- an empty private XDG_RUNTIME_DIR and the other display variables unset, so the
+-- result never depends on (or pops up on) the developer's desktop, whose
+-- $XDG_RUNTIME_DIR/wayland-0 the linux archive would otherwise find.
+-- CUI_USE_DISPLAY=1 runs on the desktop's display instead; d == nil runs argv as is.
+-- env: extra NAME=value. Returns true when argv exited 0.
+local function run_on_display(o, d, argv, env)
+   if not d or WINDOWS or os.getenv("CUI_USE_DISPLAY") == "1" then
+      return run(argv, { env = env, allow_fail = true })
+   end
+   if d == "x11" and not have("xvfb-run") then fail("X11 tests need xvfb-run (or CUI_USE_DISPLAY=1)") end
+   if d == "wayland" and not have("cage") then
+      fail("Wayland tests need cage, a headless wlroots compositor (or CUI_USE_DISPLAY=1)")
+   end
+   local xdg = (capture({ "mktemp", "-d", "/tmp/cui-xdg.XXXXXX" }) or ""):gsub("%s+$", "")
+   if xdg == "" then fail("cannot make a runtime directory") end
+   run({ "chmod", "700", xdg })
+   local cmd = { "env", "-u", "DISPLAY", "-u", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR=" .. xdg }
+   append(cmd, env or {})
+   local ok
+   if d == "wayland" then
+      local status = xdg .. "/status"
+      append(cmd, { "WLR_BACKENDS=headless", "WLR_LIBINPUT_NO_DEVICES=1", "WLR_RENDERER=pixman",
+                    "cage", "--", "sh", "-c", cmdline(argv) .. "; echo $? > " .. quote(status) })
+      run(cmd, { allow_fail = true })
+      ok = (read_file(status) or ""):match("^%s*(%d+)") == "0"
+   else
+      if d == "x11" then append(cmd, { "xvfb-run", "-a", "-s", "-screen 0 1280x800x24 -noreset" }) end
+      append(cmd, argv)
+      ok = run(cmd, { allow_fail = true })
+   end
+   os.execute("rm -rf " .. quote(xdg))
+   return ok
 end
 
 local function with_timeout(seconds, argv)
@@ -933,18 +1138,27 @@ local function with_timeout(seconds, argv)
    return argv
 end
 
+-- The window and waking tests once more on the bounded poll (N1, the macOS and Windows
+-- loop), where the platform waits in the host's event loop by default.
+local N1_PASS = { "-f", "^app_window_test%.", "-f", "^wake_test%.", "-f", "^backend_test%." }
+
 local function cmd_test(o)
    cmd_tests(o)
+   local display = test_display(o)
    local failed = 0
    for _, t in ipairs(test_executables(o)) do
       local argv = { t.exe }
       append(argv, o.passthrough)
-      argv = with_timeout(300, argv)   -- external watchdog: a stalled window wait fails instead of hanging
-      if t.window then argv = window_wrap(o, argv) end
-      local ok = run(argv, { env = t.env, allow_fail = true })
-      if not ok then failed = failed + 1 end
+      -- external watchdog: a stalled window wait fails instead of hanging
+      if not run_on_display(o, display, with_timeout(300, argv), t.env) then failed = failed + 1 end
+      if t.provider and #o.passthrough == 0 and o.platform ~= "cocoa" and o.platform ~= "win32" then
+         io.write("test: the window and waking tests on the bounded poll (CUI_TEST_FORCE_N1=1)\n")
+         if not run_on_display(o, display, with_timeout(300, append({ t.exe }, N1_PASS)), { "CUI_TEST_FORCE_N1=1" }) then
+            failed = failed + 1
+         end
+      end
    end
-   if failed > 0 then fail(failed .. " test executable(s) failed") end
+   if failed > 0 then fail(failed .. " test run(s) failed") end
    io.write("test: passed\n")
 end
 
@@ -958,8 +1172,10 @@ local function cmd_examples(o)
             "-o", o.out .. "/examples/" .. ex, "--exe", o.out .. "/examples/" .. ex .. "/" .. exe, "main" },
           { env = consumer_env(o) })
       if not WINDOWS then
+         -- a static consumer: the provider's recorded --export-lib libraries are linked
+         -- for it, so only search paths (pkg-config's -L) are passed, never -l
          local argv = { o.titanc, "--incremental", "-j", tostring(o.jobs), "--static" }
-         append(argv, sys.libs)
+         append(argv, sys.link)
          append(argv, { "--tree", dir, "-o", o.out .. "/examples/" .. ex .. "-static",
                         "--exe", o.out .. "/examples/" .. ex .. "-static/" .. ex, "main" })
          run(argv, { env = consumer_env(o) })
@@ -989,14 +1205,403 @@ local function cmd_screenshot(o)
          os.remove(db)
          append(argv, { "--db", db })
       end
-      argv = window_wrap(o, with_timeout(60, argv))
       local env = consumer_env(o)
       append(env, { "CUI_SCREENSHOT=" .. png, "CUI_SCREENSHOT_FRAMES=20", "CUI_RENDERER=software" })
-      run(argv, { env = env })
+      if not run_on_display(o, test_display(o), with_timeout(60, argv), env) then fail("screenshot: " .. ex .. " failed") end
       local w, h = png_size(png)
       if not w or w == 0 or h == 0 then fail("no screenshot written for " .. ex .. " (" .. png .. ")") end
       io.write(("screenshot: %s (%dx%d)\n"):format(png, w, h))
    end
+end
+
+---------------------------------------------------------------------------
+-- C tests (tests/c) and CUI's own suite
+---------------------------------------------------------------------------
+
+-- titanc linker arguments as a C compiler takes them.
+local function cc_link_words(args)
+   local t, i = {}, 1
+   while i <= #args do
+      local a = args[i]
+      if a == "-l" or a == "-L" then t[#t + 1] = a .. args[i + 1]; i = i + 1
+      else t[#t + 1] = (a:gsub("^%-%-ldflag=", "")) end
+      i = i + 1
+   end
+   return t
+end
+
+local SANITIZE = { "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer" }
+
+-- libwayland's read calls, which the Wayland test counts through the linker's --wrap
+local WAYLAND_WRAPS = { "wl_display_prepare_read", "wl_display_read_events", "wl_display_cancel_read", "wl_display_flush" }
+
+-- tests/c on CUI_PLATFORM=linux: the waking tests on each backend, and design §6.5's
+-- B cases of choosing one (backend_test.c says what each mode checks). display: where
+-- it runs (run_on_display); env: on top of that; needs: the backend the case needs in
+-- the archive; x11: the test opens a second X connection itself (-lX11); hide_wayland:
+-- libwayland-client, -cursor and libxkbcommon are made unloadable for the test.
+local LINUX_C_CASES = {
+   { id = "W/headless", test = "wake_test", display = "headless" },
+   { id = "W/x11", test = "wake_test", display = "x11", needs = "x11", x11 = true },
+   { id = "W/wayland", test = "wake_test", display = "wayland", needs = "wayland" },
+   { id = "B1", test = "backend_test", args = { "expect", "x11" }, display = "x11", needs = "x11" },
+   { id = "B2", test = "backend_test", args = { "expect", "wayland" }, display = "wayland", needs = "wayland" },
+   { id = "B3", test = "backend_test", args = { "expect", "x11", "50" }, display = "x11", needs = "x11",
+     env = { "WAYLAND_DISPLAY=missing" } },
+   { id = "B4", test = "backend_test", args = { "refuse", "wayland", "wayland" }, display = "headless" },
+   { id = "B4/x11", test = "backend_test", args = { "refuse", "x11", "x11" }, display = "headless" },
+   { id = "B5", test = "backend_test", args = { "expect", "headless" }, display = "headless" },
+   { id = "B6", test = "backend_test", args = { "theme" }, display = "x11", needs = "x11",
+     env = { "WAYLAND_DISPLAY=missing", "GTK_THEME=Adwaita:dark" } },
+   { id = "B7", test = "backend_test", args = { "expect", "x11", "0", "cannot load libwayland-client.so.0" },
+     display = "x11", needs = "wayland", env = { "WAYLAND_DISPLAY=wayland-0" }, hide_wayland = true },
+}
+local HIDDEN_WAYLAND = { "libwayland-client.so.0", "libwayland-cursor.so.0", "libxkbcommon.so.0" }
+
+-- B7's host without Wayland's libraries: a user and mount namespace (unshare -r -m)
+-- with /dev/null bound over each, where the loader would find them. Where namespaces
+-- are not allowed, the test's own dlopen refuses them (CUI_TEST_DLOPEN_DENY; the test
+-- is linked with --wrap=dlopen). Returns argv and env.
+local function hide_wayland(argv, env)
+   if have("unshare") and os.execute("unshare -r -m true >/dev/null 2>&1") == true then
+      local binds = {}
+      local dirs = {}
+      for d in (os.getenv("LD_LIBRARY_PATH") or ""):gmatch("[^:]+") do dirs[#dirs + 1] = d end
+      append(dirs, { "/usr/lib64", "/lib64", "/usr/lib", "/lib", "/usr/local/lib",
+                     "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu" })
+      local seen = {}
+      for _, lib in ipairs(HIDDEN_WAYLAND) do
+         for _, d in ipairs(dirs) do
+            local real = exists(d .. "/" .. lib) and (capture({ "readlink", "-f", d .. "/" .. lib }) or ""):gsub("%s+$", "")
+            if real and real ~= "" and not seen[real] then
+               seen[real] = true
+               binds[#binds + 1] = "mount --bind /dev/null " .. quote(real) .. " &&"
+            end
+         end
+      end
+      io.write("c-test: B7 hides ", #binds, " library file(s) in a mount namespace\n")
+      return { "unshare", "-r", "-m", "sh", "-c", table.concat(binds, " ") .. " exec " .. cmdline(argv) }, env
+   end
+   io.write("c-test: B7 without namespaces: the test's dlopen refuses the libraries (CUI_TEST_DLOPEN_DENY)\n")
+   return argv, append(append({}, env or {}), { "CUI_TEST_DLOPEN_DENY=" .. table.concat(HIDDEN_WAYLAND, ",") })
+end
+
+-- tests/c/*_test.c against libcui-<platform>: on a single-backend platform each test
+-- once, on its display; on linux, LINUX_C_CASES. With CUI_ASAN=1, CUI and the tests are
+-- built with AddressSanitizer and UBSan (CC, default clang, for the archive too), in
+-- <out>/c-test-asan.
+local function cmd_c_test(o)
+   if not SOURCES.platforms[o.platform] or not (o.os == "linux" or o.os == "bsd") then
+      io.write("c-test: no C tests for ", o.platform, " on ", o.os, "\n")
+      return
+   end
+   local asan = os.getenv("CUI_ASAN") == "1"
+   local cc = os.getenv("CC") or (asan and have("clang") and "clang") or "cc"
+   if asan then
+      o.out = o.out .. "/c-test-asan"
+      o.extra_cflags = SANITIZE
+      o.titanc_env = append(append({}, o.titanc_env or {}), { "CC=" .. cc })
+   end
+   local archive = cmd_libcui(o)
+   local sys = system_flags(o)
+   local bin = o.out .. "/c-tests"
+   mkdir_p(bin)
+   local multi = SOURCES.platforms[o.platform].backends ~= nil
+   local built = {}
+   local function build(test, x11)
+      local key = test .. (x11 and "-x11" or "")
+      if built[key] then return built[key] end
+      local exe = bin .. "/" .. key
+      local argv = { cc, "-std=gnu99", "-g", "-O1", "-Wall", "-Wextra", "-o", exe, "-I", ROOT .. "/vendor/cui/include" }
+      if not multi then argv[#argv + 1] = "-DCUI_TEST_" .. o.platform:upper() end
+      if x11 then argv[#argv + 1] = "-DCUI_TEST_X11" end
+      if asan then append(argv, SANITIZE) end
+      append(argv, sys.raw_cflags)
+      append(argv, { ROOT .. "/tests/c/" .. test .. ".c", archive })
+      if o.platform == "wayland" then
+         for _, f in ipairs(WAYLAND_WRAPS) do argv[#argv + 1] = "-Wl,--wrap=" .. f end
+      end
+      if test == "backend_test" then argv[#argv + 1] = "-Wl,--wrap=dlopen" end
+      append(argv, cc_link_words(sys.libs))
+      if x11 and multi then append(argv, split_words(pkg_config({ "--libs", "x11" }) or "-lX11")) end
+      run(argv)
+      built[key] = exe
+      return exe
+   end
+   local cases = {}
+   if multi then
+      local have_backend = { headless = true }
+      for _, name in ipairs(sys.backend_names) do have_backend[name] = true end
+      for _, c in ipairs(LINUX_C_CASES) do
+         if not c.needs or have_backend[c.needs] then cases[#cases + 1] = c
+         else io.write("c-test: ", c.id, " skipped: no ", c.needs, " backend in this build\n") end
+      end
+   else
+      for _, src in ipairs(list_dir(ROOT .. "/tests/c", "_test%.c$")) do
+         local test = src:gsub("%.c$", "")
+         if test ~= "backend_test" then   -- (choosing a backend: linux only)
+            cases[#cases + 1] = { id = test, test = test, display = test_display(o) }
+         end
+      end
+   end
+   local failed = 0
+   local sanitizer_env = asan and { "ASAN_OPTIONS=detect_leaks=1:abort_on_error=0", "UBSAN_OPTIONS=print_stacktrace=1" } or {}
+   for _, c in ipairs(cases) do
+      local argv = { build(c.test, c.x11) }
+      append(argv, c.args or {})
+      local env = append(append({}, sanitizer_env), c.env or {})
+      if c.hide_wayland then argv, env = hide_wayland(argv, env) end
+      io.write("c-test: ", c.id, " (", c.test, " ", table.concat(c.args or {}, " "), ") on ", c.display or "the desktop", "\n")
+      if not run_on_display(o, c.display, with_timeout(180, argv), env) then
+         io.stderr:write("c-test: ", c.id, " failed\n")
+         failed = failed + 1
+      end
+   end
+   if failed > 0 then fail(("c-test: %d of %d failed"):format(failed, #cases)) end
+   io.write(("c-test: %d passed (%s%s)\n"):format(#cases, o.platform, asan and ", ASan+UBSan" or ""))
+end
+
+-- CUI's own suite (vendor/cui/tests) on the patched sources, built with CMake for
+-- this platform: a maintainer gate, as building titan-cui needs no CMake.
+-- cui_test_maximize is left out: it needs a window manager, and fails the same way
+-- on the unpatched sources under Xvfb or headless. Under cage, cui_test_window_state is
+-- left out too: cage keeps every window maximized, and the unpatched Wayland build
+-- fails it the same way.
+local function cmd_vendor_test(o)
+   if not have("cmake") or not have("ctest") then fail("vendor-test needs cmake and ctest") end
+   local dir = o.out .. "/vendor-test"
+   local cfg = { "cmake", "-S", ROOT .. "/vendor/cui", "-B", dir, "-DCUI_PLATFORM=" .. o.platform,
+                 "-DCUI_BUILD_EXAMPLES=OFF", "-DCMAKE_BUILD_TYPE=Release" }
+   if have("ninja") then append(cfg, { "-G", "Ninja" }) end
+   local extra = assert(shell_words(os.getenv("CUI_CMAKE_ARGS") or ""))   -- e.g. -DCMAKE_PREFIX_PATH=...
+   append(cfg, extra)
+   run(cfg)
+   run({ "cmake", "--build", dir, "--parallel", tostring(o.jobs) })
+   local display = test_display(o)
+   local skip = display == "wayland" and "^(cui_test_maximize|cui_test_window_state)$" or "^cui_test_maximize$"
+   local ok = run_on_display(o, display, with_timeout(900, { "ctest", "--test-dir", dir, "-j", tostring(o.jobs),
+      "--output-on-failure", "-E", skip }))
+   if not ok then fail("vendor-test: CUI's suite failed") end
+   io.write("vendor-test: passed (", o.platform, display and (" on " .. display) or "", ")\n")
+end
+
+---------------------------------------------------------------------------
+-- audit-linux: nothing built on the linux archive refers to a window system's library
+---------------------------------------------------------------------------
+
+local WINDOW_SYMBOL = { "^X", "^_X", "^wl_", "^xkb_", "^egl", "^glX" }
+local function window_symbol(name)
+   for _, p in ipairs(WINDOW_SYMBOL) do if name:match(p) then return true end end
+   return false
+end
+
+-- Where the loader finds soname (ldconfig's cache, then the usual directories), or nil.
+local function system_library(soname)
+   local cache = capture({ "/sbin/ldconfig", "-p" }, { allow_fail = true, quiet_stderr = true }) or ""
+   for line in cache:gmatch("[^\n]+") do
+      local name, path = line:match("^%s*(%S+)%s.*=>%s*(%S+)%s*$")
+      if name == soname and (line:find("x86%-64", 1) or line:find("AArch64", 1) or not line:find("%(libc6%)")) then
+         return path
+      end
+   end
+   for _, d in ipairs({ "/usr/lib64", "/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib", "/lib" }) do
+      if exists(d .. "/" .. soname) then return d .. "/" .. soname end
+   end
+   return nil
+end
+
+-- The global symbols `path` defines (nm -D for a shared library, nm for an archive),
+-- added to `into`; symbol versions dropped.
+local function defined_symbols(path, into, dynamic)
+   local argv = { "nm", "--defined-only", "-P" }
+   if dynamic then argv[#argv + 1] = "-D" end
+   argv[#argv + 1] = path
+   for line in (capture(argv, { quiet_stderr = true }) or ""):gmatch("[^\n]+") do
+      local name, kind = line:match("^(%S+)%s+(%a)%s")
+      if name and kind ~= "U" then into[(name:gsub("@.*$", ""))] = true end
+   end
+   return into
+end
+
+local function needed(path)
+   local set = {}
+   for lib in (capture({ "readelf", "-d", path }) or ""):gmatch("%(NEEDED%)[^%[]*%[([^%]]+)%]") do set[lib] = true end
+   return set
+end
+
+local function sorted_keys(t)
+   local list = {}
+   for k in pairs(t) do list[#list + 1] = k end
+   table.sort(list)
+   return list
+end
+
+-- The dlopen tables of cui_dynsym_<lib>.h: { soname, functions } per X-macro list,
+-- the soname from the comment above it.
+local function dynsym_tables(header)
+   local text = read_file(header) or fail("cannot read " .. header)
+   local tables, current, prev = {}, nil, ""
+   for line in text:gmatch("[^\n]*") do
+      if current then
+         for name in line:gmatch("X%(([%w_]+)%)") do current.functions[#current.functions + 1] = name end
+         if not line:match("\\%s*$") then current = nil end
+      elseif line:match("^#define CUI__DYN_[%w_]+%(X%)") then
+         current = { soname = prev:match("/%*%s*(lib[%w%-%._]+%.so%.%d+)") or fail("no soname above " .. line), functions = {} }
+         tables[#tables + 1] = current
+         if not line:match("\\%s*$") then current = nil end
+      end
+      prev = line
+   end
+   return tables
+end
+
+-- design §6.4 and the binding addendum §7:
+--  1. Every undefined symbol of every object in libcui-linux.a is defined by another
+--     of its objects (CUI, the generated protocol code, the renamed core interfaces) or
+--     by the C library, libm, libdl, libpthread or the compiler runtime. A window
+--     system's function there was called around the dlopen tables; a core protocol
+--     object (wl_*_interface) is OS data, of which there must be none.
+--  2. Each dlopen table lists exactly the window-system functions its backend calls
+--     (the undefined ones of the backend compiled alone, as a single-backend build has
+--     it), and the system's copy of the library defines every one.
+--  3. The provider and the examples, dynamic and --static, linked: no window-system
+--     symbol is undefined, and each needs no library the same artifact built for the
+--     headless platform does not (the same Titan code and SDK: the matching dependency
+--     class), except libdl, libm and libpthread.
+--  4. B8: the --static hello-cui, linked with no -l, opens its window on X11 (Xvfb),
+--     Wayland (cage) and headless, each asked for by name.
+local function cmd_audit_linux(o)
+   if o.platform ~= "linux" then fail("audit-linux audits the linux platform (CUI_PLATFORM=linux)") end
+   for _, tool in ipairs({ "nm", "readelf" }) do
+      if not have(tool) then fail("audit-linux needs " .. tool .. " (binutils)") end
+   end
+   cmd_examples(o)   -- (the archive and the provider first)
+   local sys = system_flags(o)
+   local problems = {}
+   local function problem(fmt, ...) problems[#problems + 1] = fmt:format(...) end
+
+   -- 1. the archive's objects
+   local cc = os.getenv("CC") or "cc"
+   local allowed = {}
+   for _, lib in ipairs({ "libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "libgcc_s.so.1" }) do
+      local path = system_library(lib)
+      if path then defined_symbols(path, allowed, true) end
+   end
+   local libgcc = (capture({ cc, "-print-libgcc-file-name" }, { allow_fail = true }) or ""):gsub("%s+$", "")
+   if libgcc ~= "" and exists(libgcc) then defined_symbols(libgcc, allowed, false) end
+   local inside = defined_symbols(o.archive, {}, false)
+   local undefined, objects = {}, 0
+   for line in (capture({ "nm", "-A", "-P", "-u", o.archive }, { quiet_stderr = true }) or ""):gmatch("[^\n]+") do
+      local member, name, kind = line:match("%[([^%]]+)%]:%s+(%S+)%s+(%a)")
+      if member then
+         undefined[name] = undefined[name] or {}
+         undefined[name][member] = kind
+      end
+   end
+   for line in (capture({ "ar", "t", o.archive }) or ""):gmatch("[^\n]+") do objects = objects + 1 end
+   -- (the static linker defines these for position-independent code)
+   local LINKER_DEFINED = { _GLOBAL_OFFSET_TABLE_ = true, _DYNAMIC = true, __dso_handle = true, __ehdr_start = true }
+   local counts = { inside = 0, system = 0 }
+   for _, name in ipairs(sorted_keys(undefined)) do
+      local where = table.concat(sorted_keys(undefined[name]), " ")
+      if inside[name] then counts.inside = counts.inside + 1
+      elseif name:match("^wl_[%w_]+_interface$") then problem("OS data %s, used by %s (must be zero)", name, where)
+      elseif window_symbol(name) then problem("window-system function %s, called around the dlopen tables by %s", name, where)
+      elseif allowed[name] then counts.system = counts.system + 1
+      elseif LINKER_DEFINED[name] then counts.system = counts.system + 1
+      else
+         local weak = true
+         for _, kind in pairs(undefined[name]) do weak = weak and (kind == "w" or kind == "v") end
+         if not weak then problem("%s, used by %s, is defined nowhere allowed", name, where) end
+      end
+   end
+   io.write(("audit-linux: %s: %d objects; %d symbols resolved inside, %d by libc/libm/libdl/libpthread/libgcc\n")
+      :format(o.archive, objects, counts.inside, counts.system))
+
+   -- 2. the dlopen tables against the calls and the libraries
+   local vend = ROOT .. "/vendor/cui"
+   local tmp = o.out .. "/audit"
+   mkdir_p(tmp)
+   for _, e in ipairs(sys.backends or {}) do
+      local b = e.backend
+      local obj = tmp .. "/" .. b.name .. "-alone.o"
+      local argv = { cc, "-c", "-std=gnu99", "-w", "-I", vend .. "/include", "-I", vend .. "/src", "-I", vend .. "/src/platform" }
+      if b.wayland_protocols then append(argv, { "-I", o.out .. "/wayland" }) end
+      append(argv, split_words(pkg_config({ "--cflags", table.unpack(split_words(b.pkg_config)) }) or os.getenv("CUI_LINUX_CFLAGS") or ""))
+      append(argv, { "-o", obj, vend .. "/" .. b.sources[1] })
+      run(argv)
+      local calls = {}
+      for line in (capture({ "nm", "-P", "-u", obj }) or ""):gmatch("[^\n]+") do
+         local name = line:match("^(%S+)")
+         if name and window_symbol(name) and not name:match("_interface$") then calls[name] = true end
+      end
+      local header = vend .. "/src/platform/cui_dynsym_" .. b.name .. ".h"
+      local listed = {}
+      for _, t in ipairs(dynsym_tables(header)) do
+         local path = system_library(t.soname)
+         local defs = path and defined_symbols(path, {}, true)
+         if not path then io.write("audit-linux: ", t.soname, " is not installed here: its functions are not checked against it\n") end
+         for _, f in ipairs(t.functions) do
+            listed[f] = true
+            if defs and not defs[f] then problem("%s lists %s, which %s (%s) does not define", header:match("[^/]+$"), f, t.soname, path) end
+         end
+         io.write(("audit-linux: %s: %d functions%s\n"):format(t.soname, #t.functions, path and (" in " .. path) or ""))
+      end
+      for _, f in ipairs(sorted_keys(calls)) do
+         if not listed[f] then problem("the %s backend calls %s, which no table in %s lists", b.name, f, header:match("[^/]+$")) end
+      end
+      for _, f in ipairs(sorted_keys(listed)) do
+         if not calls[f] then problem("%s lists %s, which the %s backend never calls", header:match("[^/]+$"), f, b.name) end
+      end
+   end
+
+   -- 3. the linked artifacts against the same ones built for headless
+   local base = o.output and (o.out .. "-headless") or (o.root .. "/headless-" .. o.profile)
+   io.write("audit-linux: the headless baseline in ", base, "\n")
+   run({ LUA_INTERPRETER, ROOT .. "/scripts/build_cui.lua", "examples", "--platform", "headless", "--titanc", o.titanc,
+         "--jobs", tostring(o.jobs), "--output", base }, { env = titanc_env(o) })
+   local system_extra = { ["libdl.so.2"] = true, ["libm.so.6"] = true, ["libpthread.so.0"] = true }
+   local artifacts = { { "cui.so", o.out .. "/cui.so", base .. "/cui.so" } }
+   for _, ex in ipairs(examples()) do
+      artifacts[#artifacts + 1] = { ex, o.out .. "/examples/" .. ex .. "/" .. ex, base .. "/examples/" .. ex .. "/" .. ex }
+      artifacts[#artifacts + 1] = { ex .. " --static", o.out .. "/examples/" .. ex .. "-static/" .. ex,
+                                    base .. "/examples/" .. ex .. "-static/" .. ex }
+   end
+   for _, a in ipairs(artifacts) do
+      local label, path, baseline = a[1], a[2], a[3]
+      for line in (capture({ "nm", "-D", "-P", "--undefined-only", path }, { quiet_stderr = true }) or ""):gmatch("[^\n]+") do
+         local name = line:match("^(%S+)")
+         if name and window_symbol((name:gsub("@.*$", ""))) then problem("%s needs the window-system symbol %s", label, name) end
+      end
+      local mine, theirs = needed(path), needed(baseline)
+      local extra = {}
+      for lib in pairs(mine) do
+         if not theirs[lib] and not system_extra[lib] then extra[#extra + 1] = lib end
+      end
+      table.sort(extra)
+      if #extra > 0 then problem("%s needs %s, which the headless build does not", label, table.concat(extra, ", ")) end
+      io.write(("audit-linux: %s: NEEDED %s\n"):format(label, table.concat(sorted_keys(mine), " ")))
+   end
+
+   -- 4. B8: one --static program on each backend
+   local static = o.out .. "/examples/hello-cui-static/hello-cui"
+   for _, d in ipairs(sys.backend_names) do
+      local runner = (d == "x11" and "xvfb-run") or (d == "wayland" and "cage") or nil
+      if runner and not have(runner) and os.getenv("CUI_USE_DISPLAY") ~= "1" then
+         io.write("audit-linux: B8 on ", d, " skipped: ", runner, " is not installed\n")
+      else
+         local png = abspath(tmp .. "/b8-" .. d .. ".png")
+         os.remove(png)
+         local ok = run_on_display(o, d, with_timeout(60, { static }),
+            { "CUI_BACKEND=" .. d, "CUI_SCREENSHOT=" .. png, "CUI_SCREENSHOT_FRAMES=5", "CUI_RENDERER=software" })
+         local w, h = png_size(png)
+         if not ok or not w then problem("B8: the --static hello-cui did not draw on %s", d)
+         else io.write(("audit-linux: B8 the --static hello-cui on %s: %dx%d screenshot\n"):format(d, w, h)) end
+      end
+   end
+
+   if #problems > 0 then fail("audit-linux:\n  " .. table.concat(problems, "\n  ")) end
+   io.write("audit-linux: passed (", table.concat(sys.backend_names, ", "), ")\n")
 end
 
 ---------------------------------------------------------------------------
@@ -1014,12 +1619,24 @@ local function cmake_sources()
    local common = {}
    local cb = cm:match("list%(APPEND CUI_CORE_SOURCES (src/platform/cui_app%.c[^%)]*)%)") or ""
    for s in cb:gmatch("(src/[%w_/]+%.c)") do common[#common + 1] = s end
+   -- The backend branches of the source selection (from the shared app sources to the
+   -- unknown-platform error): each `if`/`elseif(CUI_BACKEND STREQUAL "<name>")` at the
+   -- branch level collects every source appended below it, nested ifs included.
    local backends = {}
-   for name, body in cm:gmatch('CUI_BACKEND STREQUAL "(%w+)"%)%s*\n(.-)\n%s*else') do
-      for list in body:gmatch("list%(APPEND CUI_CORE_SOURCES ([^%)]*)%)") do
-         for s in list:gmatch("(src/platform/[%w_]+%.[cm])") do
-            backends[name] = backends[name] or {}
-            backends[name][#backends[name] + 1] = s
+   local block = cm:match("list%(APPEND CUI_CORE_SOURCES src/platform/cui_app%.c[^\n]*\n(.-)\n[^\n]*message%(FATAL_ERROR \"Unknown CUI_PLATFORM")
+      or fail("the backend source selection was not found in vendor/cui/CMakeLists.txt")
+   local level, current
+   for line in block:gmatch("[^\n]+") do
+      local indent, name = line:match('^(%s*)e?l?s?e?if%(CUI_BACKEND STREQUAL "(%w+)"%)')
+      level = level or (indent and #indent)
+      if name and #indent == level then
+         current = name
+         backends[name] = {}
+      elseif line:match("^%s*else%(%)") and #line:match("^%s*") == level then
+         current = nil
+      elseif current then
+         for list in line:gmatch("list%(APPEND CUI_CORE_SOURCES ([^%)]*)%)") do
+            for s in list:gmatch("(src/platform/[%w_]+%.[cm])") do append(backends[current], { s }) end
          end
       end
    end
@@ -1042,6 +1659,7 @@ local function cmd_check_sources()
       local mine = {}
       append(mine, p.sources or {})
       append(mine, p.objc or {})
+      for _, b in ipairs(p.backends or {}) do append(mine, b.sources) end
       local theirs = backends[name] or {}
       if not same_list(mine, theirs) then
          problems[#problems + 1] = ("platform %s: %s here, %s in CMakeLists.txt"):format(
@@ -1056,12 +1674,140 @@ local function cmd_check_sources()
       :format(#core, #fonts, #common, (function() local n = 0 for _ in pairs(SOURCES.platforms) do n = n + 1 end return n end)()))
 end
 
-local function cmd_print_static_libs(o)
-   if o.target == "browser" or o.os == "windows" then
-      io.write("\n")
-      return
+---------------------------------------------------------------------------
+-- Staging: what the rocks install
+---------------------------------------------------------------------------
+
+local function copy_file(src, dst)
+   write_file(dst, read_file(src) or fail("cannot read " .. src))
+end
+
+-- The license texts of what every payload embeds: CUI, its fonts and icons, the
+-- Unicode data and the stb libraries.
+local LICENSES = {
+   { "CUI-LICENSE.txt", "LICENSE" },
+   { "LICENSE-Inter.txt", "assets/fonts/LICENSE-Inter.txt" },
+   { "LICENSE-Geist.txt", "assets/fonts/LICENSE-Geist.txt" },
+   { "LICENSE-Lucide.txt", "assets/fonts/LICENSE-Lucide.txt" },
+   { "LICENSE-Unicode.txt", "third_party/LICENSE-Unicode.txt" },
+}
+
+-- The four stb headers end with the same license text; stb_truetype.h's copy.
+local function stb_license()
+   local h = read_file(ROOT .. "/vendor/cui/third_party/stb_truetype.h") or fail("vendor/cui/third_party/stb_truetype.h is missing")
+   local text = h:match("\n(This software is available under 2 licenses.-)\n%-+\n%*/")
+      or fail("no license text at the end of vendor/cui/third_party/stb_truetype.h")
+   return "stb_truetype, stb_image, stb_image_write and stb_rect_pack (Sean Barrett), which CUI\n"
+      .. "embeds, each end with this license text:\n\n" .. text .. "\n"
+end
+
+-- THIRD_PARTY_NOTICES.md for an installed payload: the license paths name the
+-- copies under licenses/ next to it.
+local function payload_notices()
+   local s = read_file(ROOT .. "/THIRD_PARTY_NOTICES.md") or fail("THIRD_PARTY_NOTICES.md is missing")
+   for _, l in ipairs(LICENSES) do
+      local to = "`licenses/" .. l[1] .. "`"
+      s = s:gsub("`vendor/cui/" .. l[2]:gsub("%p", "%%%0") .. "`", to)
+      if l[2] ~= "LICENSE" then s = s:gsub("`" .. l[2]:gsub("%p", "%%%0") .. "`", to) end   -- (paths relative to vendor/cui/)
    end
-   io.write(cmdline(system_flags(o).libs), "\n")
+   local note = "> This copy is installed with the `cui` provider. The license texts it names are in\n"
+      .. "> `licenses/` next to it, the stb license in `licenses/LICENSE-stb.txt`; other paths are\n"
+      .. "> in the titan-cui source tree.\n\n"
+   return (s:gsub("\n\n", "\n\n" .. note, 1))
+end
+
+-- licenses/, LICENSE (titan-cui's) and THIRD_PARTY_NOTICES.md into dir; the
+-- relative paths written.
+local function stage_licenses(dir)
+   mkdir_p(dir .. "/licenses")
+   local written = { "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/LICENSE-stb.txt" }
+   for _, l in ipairs(LICENSES) do
+      copy_file(ROOT .. "/vendor/cui/" .. l[2], dir .. "/licenses/" .. l[1])
+      written[#written + 1] = "licenses/" .. l[1]
+   end
+   write_file(dir .. "/licenses/LICENSE-stb.txt", stb_license())
+   copy_file(ROOT .. "/LICENSE", dir .. "/LICENSE")
+   write_file(dir .. "/THIRD_PARTY_NOTICES.md", payload_notices())
+   return written
+end
+
+-- The native rock: the provider into <to>/dist/modules (titan-install publishes
+-- it), the license texts into the rock's own directory.
+local function cmd_stage(o)
+   local from, to = o.from or fail("stage needs --from DIR"), o.to or fail("stage needs --to DIR")
+   mkdir_p(to .. "/dist/modules")
+   for _, f in ipairs(WINDOWS and { "cui.dll" } or { "cui.so", "cui.a" }) do
+      copy_file(from .. "/" .. f, to .. "/dist/modules/" .. f)
+   end
+   stage_licenses(to)
+   io.write("stage: ", to, "/dist/modules (", WINDOWS and "cui.dll" or "cui.so, cui.a", ") and ", to, "/licenses\n")
+end
+
+-- Structural check of a browser provider archive: an ar archive whose every
+-- member is WebAssembly version 1, and at least one. (The protocol check is a
+-- consumer linking and running it.) Returns the number of members.
+check_browser_archive = function(path)
+   local s = read_file(path) or fail("no browser provider " .. path)
+   if s:sub(1, 8) ~= "!<arch>\n" then fail(path .. " is not an ar archive") end
+   local pos, members = 9, 0
+   while pos + 59 <= #s do
+      local header = s:sub(pos, pos + 59)
+      local size = tonumber((header:sub(49, 58):gsub("%s+$", "")))
+      if not size or header:sub(59, 60) ~= "`\n" then fail(("%s: bad member header at byte %d"):format(path, pos - 1)) end
+      local name, data = header:sub(1, 16):gsub("%s+$", ""), pos + 60
+      local skip = 0
+      if name:match("^#1/%d+$") then   -- BSD: the name is the start of the data
+         skip = tonumber(name:sub(4))
+         name = s:sub(data, data + skip - 1):gsub("%z+$", "")
+      end
+      if name ~= "/" and name ~= "//" and name ~= "/SYM64/" and not name:match("^__%.SYMDEF") then
+         members = members + 1
+         if s:sub(data + skip, data + skip + 7) ~= "\0asm\1\0\0\0" then
+            fail(("%s: member %s is not WebAssembly version 1"):format(path, name))
+         end
+      end
+      pos = data + size + size % 2
+   end
+   if members == 0 then fail(path .. " has no members") end
+   return members
+end
+
+-- titan-install's rules for a module rock's browser files (scripts/titan_install.lua):
+-- below dist/browser/, an archive named for its module, every other file inside a
+-- package directory with an asset extension or a license/notice name, and no
+-- top-level name the SDK reserves.
+local BROWSER_ASSET_SUFFIXES = { ".mjs", ".js", ".json", ".d.ts", ".map", ".txt", ".md", ".wasm" }
+
+local function check_browser_asset(rel)
+   local low = rel:lower()
+   local first, base = low:match("^[^/]+"), low:match("[^/]+$")
+   if first:match("^titan") or first:match("^libtitan") or first:match("^_titan") then fail("reserved browser SDK path: " .. rel) end
+   if base:match("%.a$") then return end
+   if base == low then fail("browser asset outside a package directory: " .. rel) end
+   local ok = base == "license" or base == "notice" or base:match("^license%.[%w_-]+$") or base:match("^notice%.[%w_-]+$")
+   for _, suffix in ipairs(BROWSER_ASSET_SUFFIXES) do ok = ok or (#base > #suffix and base:sub(-#suffix) == suffix) end
+   if not ok then fail("browser asset type titan-install refuses: " .. rel) end
+end
+
+-- The browser rock: cui.a (from <from>/provider, where build --target browser
+-- puts it) into <to> (dist/browser), the bindings modules and the license texts
+-- into <to>/cui/.
+local function cmd_stage_browser(o)
+   local from, to = o.from or fail("stage-browser needs --from DIR"), o.to or fail("stage-browser needs --to DIR")
+   local archive = from .. "/provider/cui.a"
+   local members = check_browser_archive(archive)
+   mkdir_p(to .. "/cui")
+   copy_file(archive, to .. "/cui.a")
+   local staged = { "cui.a" }
+   for _, name in ipairs(SOURCES.browser_bindings) do
+      local src = ROOT .. "/gen/browser/" .. name
+      if not exists(src) then fail("gen/browser/" .. name .. " is missing (tools/gen_bindings_js.lua)") end
+      copy_file(src, to .. "/cui/" .. name)
+      staged[#staged + 1] = "cui/" .. name
+   end
+   for _, rel in ipairs(stage_licenses(to .. "/cui")) do staged[#staged + 1] = "cui/" .. rel end
+   for _, rel in ipairs(staged) do check_browser_asset(rel) end
+   io.write(("stage-browser: %s/cui.a (%d WebAssembly members) and %d files in %s/cui\n"):format(to, members, #staged - 1, to))
 end
 
 ---------------------------------------------------------------------------
@@ -1140,8 +1886,18 @@ local function cmd_self_test(o)
       "--ldflag=-framework", "--ldflag=Cocoa", "--ldflag=-framework", "--ldflag=QuartzCore",
       "--ldflag=-framework", "--ldflag=OpenGL" }, "other linker operands")
 
-   -- quoted words read back as written: POSIX shell (print-static-libs),
-   -- GNU response files, Windows response files and command lines
+   -- a Unix provider records its libraries and frameworks (--export-lib/--export-framework,
+   -- each once, pkg-config's first); a static consumer gets only the search paths
+   same(joined.exports, { "-L", "/opt/my x11/lib", "--export-lib", "X11", "--export-lib", "m",
+      "--export-lib", "dl", "--export-lib", "pthread" }, "provider exports (X11 named once)")
+   same(joined.link, { "-L", "/opt/my x11/lib" }, "static consumer link arguments")
+   same(cocoa.exports, { "--ldflag=-framework", "--ldflag=Metal", "--ldflag=-Xlinker", "--ldflag=-rpath",
+      "--ldflag=-Xlinker", "--ldflag=/opt/r p", "--ldflag=-Wl,-z,now", "--export-lib", "m",
+      "--export-framework", "Cocoa", "--export-framework", "QuartzCore", "--export-framework", "OpenGL" },
+      "macOS provider exports")
+
+   -- quoted words read back as written: POSIX shell, GNU response files, Windows
+   -- response files and command lines
    local paths = { "/tmp/my dir/a.o", "/tmp/it's/b$c.o", [[/tmp/back\slash/"q".o]], "/plain/d.o", "@x" }
    local posix = append(map(paths, tostring), { "" })
    same(words(table.concat(map(posix, quote_posix), " ")), posix, "POSIX shell quoting")
@@ -1213,7 +1969,11 @@ local COMMANDS = {
    examples = cmd_examples,
    screenshot = cmd_screenshot,
    ["check-sources"] = cmd_check_sources,
-   ["print-static-libs"] = cmd_print_static_libs,
+   ["c-test"] = cmd_c_test,
+   ["vendor-test"] = cmd_vendor_test,
+   ["audit-linux"] = cmd_audit_linux,
+   stage = cmd_stage,
+   ["stage-browser"] = cmd_stage_browser,
    ["print-out"] = function(o) io.write(o.out, "\n") end,
    ["self-test"] = cmd_self_test,
 }

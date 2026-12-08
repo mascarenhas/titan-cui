@@ -20,11 +20,19 @@ return {
       "cui.controls", "cui.inputs", "cui.overlay", "cui.files",
    },
 
-   -- Modules that exist on the browser target (Phase 2 adds browser variants
-   -- of cui.app and cui.files).
+   -- Modules of the browser provider (titan-cui-browser): the shared ones, the
+   -- browser variant of cui.app and the browser-only cui.web; cui.files is native only.
    browser_roots = {
-      "cui", "cui.layout", "cui.theme", "cui.draw", "cui.icons",
-      "cui.controls", "cui.inputs", "cui.overlay",
+      "cui", "cui.app", "cui.layout", "cui.theme", "cui.draw", "cui.icons",
+      "cui.controls", "cui.inputs", "cui.overlay", "cui.web",
+   },
+
+   -- The generated JavaScript bindings modules (tools/gen_bindings_js.lua) the
+   -- browser rock installs into dist/browser/cui/: base grants, the confined panel
+   -- and trusted page mounts, readback, clipboard.
+   browser_bindings = {
+      "cui.bindings.mjs", "cui-panel.bindings.mjs", "cui-page.bindings.mjs",
+      "cui-capture.bindings.mjs", "cui-clipboard.bindings.mjs",
    },
 
    core = {
@@ -125,6 +133,44 @@ return {
       headless = {
          sources = { "src/platform/cui_app_headless.c" },
          libs = { "m", "pthread" },
+         os = { linux = true, bsd = true },
+      },
+      -- patches/0004-linux-runtime-backends.patch: Wayland, X11 and headless in one
+      -- archive, chosen when the app is created; the window systems' libraries are
+      -- opened with dlopen, so only their headers are needed here (pkg-config --cflags)
+      -- and the provider links libdl, libm and the thread library alone. A backend
+      -- whose headers are missing is left out (CUI_REQUIRE_BACKENDS=wayland,x11 makes
+      -- that an error); headless is always built.
+      linux = {
+         sources = {
+            "src/platform/cui_platform_multi.c",
+            "src/platform/cui_dynsym.c",
+            "src/platform/cui_app_headless.c",
+         },
+         backends = {
+            {
+               name = "wayland",
+               sources = { "src/platform/cui_app_wayland.c" },
+               pkg_config = "wayland-client wayland-egl wayland-cursor xkbcommon",
+               define = "CUI_BACKEND_WAYLAND",
+               wayland_core = true,   -- wayland.xml's interfaces, private (cui_wl_rename.h)
+               wayland_protocols = {
+                  "stable/xdg-shell/xdg-shell",
+                  "stable/viewporter/viewporter",
+                  "staging/fractional-scale/fractional-scale-v1",
+                  "unstable/xdg-decoration/xdg-decoration-unstable-v1",
+               },
+            },
+            {
+               name = "x11",
+               sources = { "src/platform/cui_app_x11.c" },
+               pkg_config = "x11",
+               define = "CUI_BACKEND_X11",
+            },
+         },
+         env = "LINUX",
+         defines = { "CUI_PLATFORM_MULTI" },
+         libs = { "dl", "m", "pthread" },
          os = { linux = true, bsd = true },
       },
       cocoa = {

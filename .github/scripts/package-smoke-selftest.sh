@@ -190,6 +190,13 @@ refuses "a path leaving the tree through .." "titan-install refers to $s/lib/../
 fresh; cp -pR "$s" "$root/copy"
 refuses "a copied SDK" "refers to $s" "$root/copy"
 fresh; REFUSE=$s refuses "a protected tree (CUI_SMOKE_REFUSE)" "refusing protected SDK $s" "$s"
+fresh; CUI_SMOKE_BROWSER=1 refuses "the browser smoke without a browser SDK" "missing lib/titan-browser/0.6/analysis-target" "$s"
+fresh; mkdir -p "$s/lib/titan-browser/0.6"; : > "$s/lib/titan-browser/0.6/analysis-target"
+CUI_SMOKE_BROWSER=1 refuses "the browser SDK files without the titan-browser rock" "needs the titan-browser rock installed" "$s"
+fresh; mkdir -p "$s/lib/titan-browser/0.6" "$s/lib/luarocks/rocks-5.5/titan-browser/0.6.5-1"
+: > "$s/lib/titan-browser/0.6/analysis-target"
+CUI_SMOKE_BROWSER=1 accepts "the browser smoke with the titan-browser rock in the tree" "$s"
+fresh; CUI_SMOKE_BROWSER=yes refuses "a CUI_SMOKE_BROWSER other than 0 or 1" "CUI_SMOKE_BROWSER must be 0 or 1" "$s"
 fresh; before=$(snapshot)
 if out=$(env TITAN_PREFIX="$s" CUI_SMOKE_HOST=unix bash "$smoke" 2>&1); then
   fail "CUI_SMOKE_HOST without --preflight-only was accepted"

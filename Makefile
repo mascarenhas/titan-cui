@@ -5,6 +5,16 @@
 #   make test [TEST_ARGS=...]    build and run every test executable
 #   make examples                build the examples, dynamic and (Unix) --static
 #   make screenshot              CUI_SCREENSHOT proof for every example
+#   make c-test [CUI_ASAN=1]     the C tests of tests/c (waking, the host's event loop; linux:
+#                                choosing the backend at run time)
+#   make vendor-test             CUI's own suite on the patched sources (needs CMake)
+#   make audit-linux             linux: nothing linked needs a window system's library (B8 too)
+#   make browser                 the browser provider (titanc --target browser, wasi-sdk 34)
+#   make stage-browser           browser cui.a + bindings + licenses into $(DIST)/browser
+#   make lint-browser            strict lint of the browser modules
+#   make browser-test [NATIVE_SHOT=png]  the examples and test apps linked against the browser
+#                                provider, run in headless Chromium ($TITAN_CHROME); NATIVE_SHOT
+#                                is a native headless hello-cui screenshot for the byte comparison
 #   make check-sources gen-check vendored source list / generated bindings up to date
 #   make self-test               build script and package-smoke preflight checks (no SDK needed)
 #
@@ -12,7 +22,9 @@
 # so platforms, profiles and concurrent work never share build products. Every
 # target that consumes the cui archive or provider brings them up to date with
 # the current sources first, and invocations sharing an output directory take
-# turns, so `make -j build test examples` is safe.
+# turns, so `make -j build test examples` is safe. CUI_PLATFORM defaults to linux
+# on Linux (Wayland, X11 and headless chosen at run time); tests run on
+# CUI_TEST_BACKEND (x11 under Xvfb, wayland under cage, or headless).
 
 LUA ?= lua
 TITANC ?= titanc
@@ -22,35 +34,53 @@ OUTPUT ?=
 CUI_PLATFORM ?=
 ROOTS ?=
 TEST_ARGS ?=
+DIST ?= dist
+NATIVE_SHOT ?=
+TITAN_NODE ?= node
 
 BUILD_CUI = $(LUA) scripts/build_cui.lua --titanc "$(TITANC)" --jobs $(TITAN_JOBS) \
 	$(if $(OUTPUT),--output "$(OUTPUT)",--root "$(BUILD)") \
-	$(if $(CUI_PLATFORM),--platform $(CUI_PLATFORM)) \
 	$(if $(ROOTS),--roots $(ROOTS))
+NATIVE_CUI = $(BUILD_CUI) $(if $(CUI_PLATFORM),--platform $(CUI_PLATFORM))
+BROWSER_CUI = $(BUILD_CUI) --target browser
 
 .PHONY: all build libcui lint lint-browser tests test examples screenshot check-sources \
-	print-static-libs print-out self-test gen gen-check vendor vendor-verify package-smoke clean
+	c-test vendor-test audit-linux browser browser-test stage-browser print-out self-test gen \
+	gen-check vendor vendor-verify package-smoke clean clean-browser
 
 all: build
 
 # The provider first, once, in one make run; each target still refreshes what it uses.
 lint tests test examples screenshot: build
 
-build libcui lint lint-browser tests examples screenshot check-sources print-static-libs print-out:
-	+$(BUILD_CUI) $@
+build libcui lint lint-browser tests examples screenshot check-sources c-test vendor-test audit-linux print-out:
+	+$(NATIVE_CUI) $@
 
 test:
-	+$(BUILD_CUI) test $(if $(TEST_ARGS),-- $(TEST_ARGS))
+	+$(NATIVE_CUI) test $(if $(TEST_ARGS),-- $(TEST_ARGS))
+
+browser:
+	+$(BROWSER_CUI) build
+
+stage-browser: browser
+	+$(BROWSER_CUI) stage-browser --from "$$($(BROWSER_CUI) print-out)" --to "$(DIST)/browser"
+
+browser-test: browser
+	+out="$$($(BROWSER_CUI) print-out)" && sh tests/browser/build.sh "$$out/img" provider && \
+	"$(TITAN_NODE)" tests/browser/run.mjs --images "$$out/img/www" --shots "$$out/shots" \
+	$(if $(NATIVE_SHOT),--native-shot "$(NATIVE_SHOT)")
 
 self-test:
-	$(BUILD_CUI) self-test
+	$(NATIVE_CUI) self-test
 	bash .github/scripts/package-smoke-selftest.sh
 
 gen:
 	$(LUA) tools/gen_cui_bindings.lua
+	$(LUA) tools/gen_bindings_js.lua
 
 gen-check:
 	$(LUA) tools/gen_cui_bindings.lua --check
+	$(LUA) tools/gen_bindings_js.lua --check
 
 # Maintainer-only (git, python3): re-vendor CUI from upstream plus patches/series.
 vendor:
@@ -63,6 +93,9 @@ vendor-verify:
 package-smoke:
 	.github/scripts/package-smoke.sh
 
-# Removes only the selected output directory (never other platforms, profiles or roots).
+# Remove only the selected output directory (never other platforms, profiles or roots).
 clean:
-	rm -rf "$$($(BUILD_CUI) print-out)"
+	rm -rf "$$($(NATIVE_CUI) print-out)"
+
+clean-browser:
+	rm -rf "$$($(BROWSER_CUI) print-out)" "$(DIST)/browser"

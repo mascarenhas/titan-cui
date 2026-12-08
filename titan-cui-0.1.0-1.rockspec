@@ -18,21 +18,24 @@ titan-cui-browser rock.
 }
 dependencies = {
    "lua ~> 5.5",
-   "titan >= 0.6.4, < 0.7",
+   "titan >= 0.6.5, < 0.7",
 }
 
 -- The provider's logical modules are listed in scripts/cui_sources.lua; the
 -- build script reads them from there. CUI_PLATFORM (x11, wayland, headless),
 -- CUI_X11_CFLAGS/CUI_X11_LIBS, PKG_CONFIG_PATH, TITAN_BUILD_PROFILE and
 -- TITAN_JOBS pass through the environment of `luarocks make`/`install`.
+-- `stage` copies the provider into dist/modules (published by titan-install)
+-- and the license texts of everything the provider embeds into the rock's
+-- directory (licenses/, LICENSE, THIRD_PARTY_NOTICES.md).
 build = {
    type = "command",
    build_command = '"$(LUA)" scripts/build_cui.lua build --titanc "$(SCRIPTS_DIR)/titanc" --output build/rock',
-   install_command = 'mkdir -p "$(PREFIX)/dist/modules" && cp -p build/rock/cui.so build/rock/cui.a "$(PREFIX)/dist/modules/"',
+   install_command = '"$(LUA)" scripts/build_cui.lua stage --from build/rock --to "$(PREFIX)"',
    platforms = {
       windows = {
          build_command = '"$(LUA)" scripts\\build_cui.lua build --titanc "$(SCRIPTS_DIR)\\titanc.exe" --output build\\rock',
-         install_command = '(if not exist "$(PREFIX)\\dist\\modules" mkdir "$(PREFIX)\\dist\\modules") && copy /Y build\\rock\\cui.dll "$(PREFIX)\\dist\\modules\\cui.dll"',
+         install_command = '"$(LUA)" scripts\\build_cui.lua stage --from build\\rock --to "$(PREFIX)"',
       },
    },
    -- Installed into the rock directory so the manual and the agent skill ship

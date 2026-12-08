@@ -2,7 +2,12 @@
 # Install titan-cui through LuaRocks into a dedicated scratch Titan SDK, check
 # the published provider and rock payload, build and run outside consumers
 # that find `cui` only through that SDK (no -I, no checkout on any path), then
-# remove the rock with titan-uninstall.
+# remove the rock with titan-uninstall. With CUI_SMOKE_BROWSER=1 (needs the
+# Titan browser SDK in that prefix, wasi-sdk 34 and Node), also the companion
+# titan-cui-browser: its payload, a browser consumer of the installed cui.a run
+# in Node and (when TITAN_CHROME or a Chrome is found) Chromium, and removal in
+# dependency order. On Linux, the static consumers must need no window
+# system's library, and `build_cui.lua audit-linux` checks the rock's build.
 #
 #   TITAN_PREFIX=/path/to/scratch-sdk .github/scripts/package-smoke.sh [ABSENT_WORKSPACE]
 #   .github/scripts/package-smoke.sh --preflight-only     (checks only; never mutates)
@@ -40,6 +45,9 @@ if [ "${1:-}" = "--preflight-only" ]; then preflight_only=1; shift; fi
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 rockspec=titan-cui-0.1.0-1.rockspec
+browser_rockspec=titan-cui-browser-0.1.0-1.rockspec
+smoke_browser=${CUI_SMOKE_BROWSER:-0}
+case $smoke_browser in 0 | 1) ;; *) die "CUI_SMOKE_BROWSER must be 0 or 1" ;; esac
 
 case $(uname -s) in
   Linux | Darwin | FreeBSD | NetBSD | OpenBSD | DragonFly) windows=0 ;;
@@ -269,6 +277,14 @@ for cmd in "${scripts[@]}" "${binaries[@]}"; do
   f=$(canon_file "$w") || die "$cmd resolves to $w, which is not a file"
   within "$f" "$sdk" || die "$cmd resolves to $f, outside $sdk"
 done
+# 8. The browser part needs the browser SDK installed in this tree as the
+#    titan-browser rock (titan-cui-browser depends on it), not only its files.
+if [ "$smoke_browser" = 1 ]; then
+  [ -f "$sdk_u/lib/titan-browser/0.6/analysis-target" ] ||
+    die "CUI_SMOKE_BROWSER=1 needs the Titan browser SDK in $sdk (missing lib/titan-browser/0.6/analysis-target)"
+  [ -n "$(ls -d "$sdk_u"/lib/luarocks/rocks-5.5/titan-browser/*/ 2> /dev/null)" ] ||
+    die "CUI_SMOKE_BROWSER=1 needs the titan-browser rock installed in $sdk (luarocks --tree=$sdk install titan-browser)"
+fi
 echo "package-smoke: preflight passed for $sdk"
 ((preflight_only)) && exit 0
 
@@ -286,18 +302,56 @@ workspace=${1:-$(mktemp -d "${TMPDIR:-/tmp}/cui-package-smoke.XXXXXX")}
 [ -e "$workspace" ] && [ -n "$(ls -A "$workspace" 2> /dev/null)" ] && die "$workspace is not empty"
 mkdir -p "$workspace"
 lib=$sdk_u/lib/titan/0.6
+blib=$sdk_u/lib/titan-browser/0.6
+# The linux provider (every Linux window backend, chosen at run time; the default):
+# its programs must need no window system's library. CUI_PLATFORM=x11, wayland or
+# headless builds the single-backend provider instead, which is checked as is.
+linux=0
+if ! ((windows)) && [ "$(uname -s)" = Linux ] && [ "${CUI_PLATFORM:-linux}" = linux ]; then linux=1; fi
+# Nothing below may write into a protected tree: checked against this stamp at the end.
+stamp=$workspace/protected.stamp
+: > "$stamp"
+
+# The checked launcher, by absolute path (the prefix holds no blanks or cmd.exe
+# metacharacters, so the cmd.exe line needs no inner quoting).
+remove() {
+  if ((windows)); then
+    MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c "$uninstall $1 0.1.0-1"
+  else
+    "$uninstall" "$1" 0.1.0-1
+  fi
+}
+# A run that fails part way still removes every rock it installed, newest first,
+# so the scratch SDK is left as it was found.
+attempted=()
+cleanup() {
+  local rc=$? i
+  for ((i = ${#attempted[@]} - 1; i >= 0; i--)); do
+    if lr show "${attempted[i]}" > /dev/null 2>&1; then
+      echo "package-smoke: removing ${attempted[i]} after the failure" >&2
+      remove "${attempted[i]}" >&2 || true
+    fi
+  done
+  exit "$rc"
+}
+trap cleanup EXIT
 
 # Build from a copy of the checkout (without build products), so the shared
-# working copy is never written.
+# working copy is never written. On Linux every window backend must be built.
 src=$workspace/src
 mkdir "$src"
-(cd "$repo" && tar --exclude=./build --exclude=./.git -cf - .) | (cd "$src" && tar -xf -)
+(cd "$repo" && tar --exclude=./build --exclude=./dist --exclude=./.git -cf - .) | (cd "$src" && tar -xf -)
+if ((linux)); then export CUI_REQUIRE_BACKENDS=wayland,x11; fi
+attempted+=(titan-cui)
 (cd "$src" && lr make "$rockspec")
 
 rock_dir=$(lr show --rock-dir titan-cui | tr -d '\r')
 rock_dir=$(to_unix "$rock_dir")
 test -s "$rock_dir/doc/index.md"
 test -s "$rock_dir/skills/titan-cui/SKILL.md"
+licenses="LICENSE THIRD_PARTY_NOTICES.md licenses/CUI-LICENSE.txt licenses/LICENSE-Inter.txt licenses/LICENSE-Geist.txt
+  licenses/LICENSE-Lucide.txt licenses/LICENSE-Unicode.txt licenses/LICENSE-stb.txt"
+for f in $licenses; do test -s "$rock_dir/$f" || die "the rock has no $f"; done
 paths_file=$sdk_u/lib/titan/.module-rocks/titan-cui.paths
 test -s "$paths_file"
 if ((windows)); then
@@ -342,33 +396,127 @@ function main(_args: {string}): integer
 end
 TITAN
 expected="cui consumer: $((320 * 200 * 4)) bytes"
-# print-static-libs prints POSIX shell words (quoted where needed)
-static_libs=$(cd "$src" && "$lua_interp" scripts/build_cui.lua print-static-libs --titanc "$titanc")
-eval "static_args=($static_libs)"
-(
-  cd "$consumer"
-  if ((windows)); then
-    "$titanc" --output build --exe build/consumer.exe main
-    test "$(./build/consumer.exe | tr -d '\r')" = "$expected"
-  else
-    "$titanc" --output build --exe build/consumer main
-    test "$(./build/consumer)" = "$expected"
-    "$titanc" --static ${static_args[@]+"${static_args[@]}"} --output build-static --exe build-static/consumer main
-    test "$(./build-static/consumer)" = "$expected"
+
+# A Linux program on the installed provider needs no window system's library:
+# none in NEEDED, no window-system symbol left for the dynamic linker.
+no_window_deps() {
+  if readelf -d "$1" | grep -E '\(NEEDED\).*\[(libX11|libxcb|libwayland|libxkbcommon|libEGL|libGL)' >&2; then
+    die "$1 needs a window system's library"
   fi
-)
+  if nm -D --undefined-only "$1" | awk '{ print $NF }' | grep -E '^(X|_X|wl_|xkb_|egl|glX)' >&2; then
+    die "$1 leaves window-system symbols to the dynamic linker"
+  fi
+}
+
+# CUI_SCREENSHOT proof of a windowed program on one backend: $1 backend, $2 the program.
+# Its own runtime directory, and Xvfb for x11, so the developer's display is never used.
+draws_on() {
+  local backend=$1 exe=$2 png xdg
+  png=$workspace/$backend-$(basename "$exe").png
+  xdg=$(mktemp -d "${TMPDIR:-/tmp}/cui-smoke-xdg.XXXXXX")
+  local run=(env -u DISPLAY -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$xdg" CUI_BACKEND="$backend"
+    CUI_SCREENSHOT="$png" CUI_SCREENSHOT_FRAMES=5 CUI_RENDERER=software)
+  if [ "$backend" = x11 ]; then run+=(xvfb-run -a -s "-screen 0 1280x800x24 -noreset"); fi
+  "${run[@]}" "$exe"
+  rm -rf "$xdg"
+  [ "$(head -c 8 "$png" | od -An -c | tr -d ' ')" = '211PNG\r\n032\n' ] || die "no screenshot of $exe on $backend"
+  echo "package-smoke: $(basename "$exe") drew on $backend"
+}
+
+native_consumer() {   # the dynamic consumer, built and run
+  (
+    cd "$consumer"
+    if ((windows)); then
+      "$titanc" --output build --exe build/consumer.exe main
+      test "$(./build/consumer.exe | tr -d '\r')" = "$expected"
+    else
+      "$titanc" --output build --exe build/consumer main
+      test "$(./build/consumer)" = "$expected"
+    fi
+  )
+}
+native_consumer
+if ! ((windows)); then
+  # --static with no -l: the provider recorded its system libraries (--export-lib)
+  (
+    cd "$consumer"
+    "$titanc" --static --output build-static --exe build-static/consumer main
+    test "$(./build-static/consumer)" = "$expected"
+  )
+fi
+if ((linux)); then
+  no_window_deps "$consumer/build/consumer"
+  no_window_deps "$consumer/build-static/consumer"
+  # a windowed program of the installed provider, --static, on headless and X11
+  "$titanc" --static --tree "$src/examples/hello-cui" --output "$workspace/hello-static" \
+    --exe "$workspace/hello-static/hello-cui" main
+  no_window_deps "$workspace/hello-static/hello-cui"
+  draws_on headless "$workspace/hello-static/hello-cui"
+  if command -v xvfb-run > /dev/null; then
+    draws_on x11 "$workspace/hello-static/hello-cui"
+  else
+    echo "package-smoke: xvfb-run is not installed; the X11 run is skipped"
+  fi
+  # the rock's own build: archive, dlopen tables, linked artifacts, B8
+  (cd "$src" && "$lua_interp" scripts/build_cui.lua audit-linux --titanc "$titanc" --output build/rock)
+fi
+
+# ------------------------------------------------------- the browser companion
+
+browser_installed=0
+if [ "$smoke_browser" = 1 ]; then
+  # (the companion's luarocks make pinned to this tree too, like every lr call)
+  attempted+=(titan-cui-browser)
+  (cd "$src" && lr make "$browser_rockspec")
+  browser_installed=1
+  browser_paths=$sdk_u/lib/titan/.module-rocks/titan-cui-browser.paths
+  test -s "$browser_paths"
+  test -f "$blib/cui.a" && test ! -L "$blib/cui.a"
+  grep -qx "lib/titan-browser/0.6/cui.a" "$browser_paths"
+  for f in cui cui-panel cui-page cui-capture cui-clipboard; do
+    test -s "$blib/cui/$f.bindings.mjs" || die "the browser rock has no cui/$f.bindings.mjs"
+  done
+  for f in $licenses; do test -s "$blib/cui/$f" || die "the browser rock has no cui/$f"; done
+  # an outside browser consumer of the installed cui.a, in Node and Chromium
+  profile=$(tr -d ' \n\r' < "$blib/build-profile")
+  (
+    cd "$consumer"
+    TITAN_BUILD_PROFILE=$profile "$titanc" --target browser --output build-browser --exe build-browser/consumer.mjs main
+    "$blib/titan-browser-run" --engine node build-browser/consumer.mjs > node.out
+    grep -qxF "$expected" node.out || die "the browser consumer printed $(cat node.out) in Node"
+    echo "package-smoke: the browser consumer ran in Node"
+    if [ -n "${TITAN_CHROME:-}" ] || command -v chrome-headless-shell google-chrome chromium > /dev/null 2>&1; then
+      "$blib/titan-browser-run" --engine chromium build-browser/consumer.mjs > chromium.out
+      grep -qxF "$expected" chromium.out || die "the browser consumer printed $(cat chromium.out) in Chromium"
+      echo "package-smoke: the browser consumer ran in Chromium"
+    else
+      echo "package-smoke: no Chromium (set TITAN_CHROME); the Chromium run is skipped"
+    fi
+  )
+fi
 
 # ---------------------------------------------------------------- uninstall
 
-# The checked launcher, by absolute path (the prefix holds no blanks or cmd.exe
-# metacharacters, so the cmd.exe line needs no inner quoting).
-if ((windows)); then
-  MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c "$uninstall titan-cui"
-else
-  "$uninstall" titan-cui
+# In dependency order: the companion only if this run installed it, then the native rock.
+if ((browser_installed)); then
+  remove titan-cui-browser
+  test ! -e "$blib/cui.a" && test ! -e "$blib/cui"
+  test ! -e "$browser_paths"
+  if lr show titan-cui-browser > /dev/null 2>&1; then die "titan-cui-browser is still installed"; fi
+  native_consumer   # the native rock still works without its companion
 fi
+remove titan-cui
 test ! -e "$rock_dir"
 test ! -e "$lib/cui.so" && test ! -e "$lib/cui.a" && test ! -e "$lib/cui.dll"
 test ! -e "$paths_file"
-if lr show titan-cui > /dev/null 2>&1; then exit 1; fi
-echo "PASS: titan-cui install, payload, outside consumers and uninstall in $sdk"
+if lr show titan-cui > /dev/null 2>&1; then die "titan-cui is still installed"; fi
+
+# No residue, and nothing written into a protected tree.
+residue=$( (ls -d "$lib"/cui* "$blib"/cui* "$sdk_u"/lib/titan/.module-rocks/titan-cui* 2> /dev/null || true) | head -5)
+[ -z "$residue" ] || die "left behind: $residue"
+for r in "${refused[@]}"; do
+  [ -d "$r" ] || continue
+  touched=$(find "$r" -newer "$stamp" -not -path '*/var/cache/titan-probes/*' -print 2> /dev/null | head -5)
+  [ -z "$touched" ] || die "a protected tree changed: $touched"
+done
+echo "PASS: titan-cui$( ((browser_installed)) && echo ' and titan-cui-browser') install, payload, outside consumers and uninstall in $sdk"
