@@ -1,4 +1,4 @@
-From 56bce81fd9c51a0d6b737708a583efef7cb20df7 Mon Sep 17 00:00:00 2001
+From 954ceb4d234260cdfd4f54cbdf5b5e9c34ed4d0b Mon Sep 17 00:00:00 2001
 From: titan-cui <titan-cui@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 13:10:25 -0500
 Subject: [PATCH 1/2] Headless app layer: -DCUI_PLATFORM=headless
@@ -8,17 +8,22 @@ build hosts and screenshots. Frames are drawn by the software renderer into
 memory; cui_app_screenshot and CUI_SCREENSHOT read them back. Waiting for an
 event with no timeout sleeps 50 ms, since no input can arrive. File dialogs and
 opening URLs stay in cui_dialogs.c, as for every other backend. Linux and the
-BSDs only; links libm and the thread library.
+BSDs only (CMake and the source both check the system); links libm and the
+thread library.
+
+Window sizes are clamped before any physical size is computed from them, so a
+frame is at most 16384 pixels a side and every float-to-int size conversion is
+in range; CUI_SCALE outside (0.25, 8) means 1.
 
 The app screenshot test runs without a display on a headless build.
 ---
  CHANGELOG.md                    |   1 +
  CMakeLists.txt                  |  11 ++-
  docs/platform.md                |   3 +
- src/platform/cui_app_headless.c | 151 ++++++++++++++++++++++++++++++++
+ src/platform/cui_app_headless.c | 170 ++++++++++++++++++++++++++++++++
  tests/CMakeLists.txt            |   4 +-
  tests/test_app_screenshot.c     |   2 +-
- 6 files changed, 168 insertions(+), 4 deletions(-)
+ 6 files changed, 187 insertions(+), 4 deletions(-)
  create mode 100644 src/platform/cui_app_headless.c
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
@@ -34,7 +39,7 @@ index 45d210f..850499c 100644
  - `plain` leaves out a component's own background, border and rounded corners, so it sits on whatever the app draws behind it, as it already does for the controls in a control well. New for the node editor, the dependency graph, the table, the JSON viewer, the coverage tree, the week calendar and the gantt chart; their content, header bands, panning and zooming, keys and keyboard focus rings stay. See [Node editor](docs/components-more.md#node-editor) ([#62](https://github.com/yappologistic/CUI/issues/62)).
  - Flame graphs and trace views take `colors` and `color_count` to draw spans from an application's own palette. Omit them to keep the six theme series. See [Flame graph](docs/components-more.md#flame-graph) ([#147](https://github.com/yappologistic/CUI/pull/147)).
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 322e943..9bf242b 100644
+index 322e943..f71159d 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -24,8 +24,8 @@ option(CUI_IMAGE_ALL_FORMATS "Also decode BMP, GIF and TGA (PNG and JPEG are alw
@@ -53,8 +58,8 @@ index 322e943..9bf242b 100644
      elseif(CUI_BACKEND STREQUAL "ios")
          list(APPEND CUI_CORE_SOURCES src/platform/cui_app_ios.m)
 +    elseif(CUI_BACKEND STREQUAL "headless")
-+        if(WIN32 OR APPLE)
-+            message(FATAL_ERROR "CUI_PLATFORM=headless is for Linux and the BSDs")
++        if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD|NetBSD|OpenBSD|DragonFly)$")
++            message(FATAL_ERROR "CUI_PLATFORM=headless is for Linux and the BSDs, not ${CMAKE_SYSTEM_NAME}")
 +        endif()
 +        list(APPEND CUI_CORE_SOURCES src/platform/cui_app_headless.c)   # no window system: software frames in memory
      else()
@@ -70,7 +75,7 @@ index 322e943..9bf242b 100644
  # the GPU renderer's libraries, for a static link
  if(CUI_D3D12)
 diff --git a/docs/platform.md b/docs/platform.md
-index d1b97a3..1cf1e5d 100644
+index d1b97a3..7964c11 100644
 --- a/docs/platform.md
 +++ b/docs/platform.md
 @@ -9,9 +9,12 @@ A build has one window backend, set with `-DCUI_PLATFORM=` (`auto` is Win32 on W
@@ -81,17 +86,17 @@ index d1b97a3..1cf1e5d 100644
  
  The GPU renderers and the Wayland window are built with CMake only, not in the single-file distribution. `CUI_RENDERER=gpu` picks the GPU renderer at run time; [Performance](performance.md#direct3d-12-vulkan-and-metal-against-opengl) compares them.
  
-+`-DCUI_PLATFORM=headless` builds the app layer with no window system, for machines without a display (CI, build hosts) and for screenshots: frames are drawn by the software renderer into memory, `cui_app_screenshot` and `CUI_SCREENSHOT` read them back, and `cui_app_backend` returns `"headless"`. No input ever arrives, so a frame with nothing to wait for sleeps 50 ms instead of waiting for an event; the size comes from `cui_app_desc` and `cui_app_set_size`, and the scale from `CUI_SCALE`. File dialogs and opening URLs work as in the X11 build. It links only `libm` and the thread library.
++`-DCUI_PLATFORM=headless` builds the app layer with no window system, for machines without a display (CI, build hosts) and for screenshots: frames are drawn by the software renderer into memory, `cui_app_screenshot` and `CUI_SCREENSHOT` read them back, and `cui_app_backend` returns `"headless"`. No input ever arrives, so a frame with nothing to wait for sleeps 50 ms instead of waiting for an event; the size comes from `cui_app_desc` and `cui_app_set_size` (clamped to at most 16384 physical pixels a side), and the scale from `CUI_SCALE` (between 0.25 and 8, else 1). File dialogs and opening URLs work as in the X11 build. It links only `libm` and the thread library.
 +
  On Windows, `cui_app_file_dialog` with `CUI_FILE_FOLDER` works from either a single-threaded or a multithreaded COM apartment. The call waits for selection or cancellation in both cases.
  
  ## Wayland windows
 diff --git a/src/platform/cui_app_headless.c b/src/platform/cui_app_headless.c
 new file mode 100644
-index 0000000..143a4c9
+index 0000000..d8c253b
 --- /dev/null
 +++ b/src/platform/cui_app_headless.c
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,170 @@
 +/* Headless backend: the whole app layer with no window system, for CI machines
 + * without a display, build hosts and screenshots (CUI_SCREENSHOT). Select it with
 + * -DCUI_PLATFORM=headless (Linux and the BSDs). Frames are drawn by the software
@@ -103,7 +108,17 @@ index 0000000..143a4c9
 +#include <errno.h>
 +#include <time.h>
 +
++#if !defined(__linux__) && !defined(__FreeBSD__) && !defined(__NetBSD__) && !defined(__OpenBSD__) && !defined(__DragonFly__)
++#error "the headless backend is for Linux and the BSDs"
++#endif
++
 +#define CUI__HEADLESS_IDLE_WAIT 0.05   /* seconds: what a wait with no timeout sleeps */
++
++/* The largest side of a frame, in physical pixels. Window sides are kept at most
++ * CUI__HEADLESS_MAX_PX / scale logical pixels, so the physical side (size times scale,
++ * rounded) converts to int safely here and in cui_end_frame, and the bytes of a whole
++ * software frame (w * h * 4) fit in an int. */
++#define CUI__HEADLESS_MAX_PX 16384
 +
 +typedef struct {
 +    int w, h;                   /* logical size */
@@ -125,18 +140,27 @@ index 0000000..143a4c9
 +const char *cui__plat_name(void) { return "headless"; }
 +int cui__plat_system_dark(void) { return -1; }
 +
++/* CUI_SCALE when it is a number in (0.25, 8), else 1: never zero, negative, infinite or NaN. */
 +static float cui__headless_scale(void) {
 +    const char *env = getenv("CUI_SCALE");
 +    if (env) { float s = (float)atof(env); if (s > 0.25f && s < 8) return s; }
 +    return 1.0f;
 +}
 +
++/* A requested window side, in logical pixels, clamped to [1, CUI__HEADLESS_MAX_PX / scale]
++ * before any physical size is computed from it. */
++static int cui__headless_side(int side, float scale) {
++    int most = (int)((float)CUI__HEADLESS_MAX_PX / scale);   /* scale is in (0.25, 8) */
++    if (side < 1) return 1;
++    return side > most ? most : side;
++}
++
 +bool cui__plat_init(cui_app *app) {
 +    cui__headless *h = calloc(1, sizeof *h);
 +    if (!h) return false;
-+    h->w = app->desc.width;
-+    h->h = app->desc.height;
 +    h->scale = cui__headless_scale();
++    h->w = cui__headless_side(app->desc.width, h->scale);
++    h->h = cui__headless_side(app->desc.height, h->scale);
 +    h->state = CUI_WINDOW_NORMAL;
 +    h->before_min = CUI_WINDOW_NORMAL;
 +    const cui_window_placement *pl = app->desc.placement;
@@ -190,7 +214,7 @@ index 0000000..143a4c9
 +    *w = (float)hl->w;
 +    *h = (float)hl->h;
 +    *scale = s;
-+    *fb_w = (int)(hl->w * s + 0.5f);
++    *fb_w = (int)(hl->w * s + 0.5f);   /* in range: cui__headless_side bounds the sides for this scale */
 +    *fb_h = (int)(hl->h * s + 0.5f);
 +}
 +
@@ -200,8 +224,8 @@ index 0000000..143a4c9
 +    cui__headless *hl = cui__hl(app);
 +    if (w < app->desc.min_width) w = app->desc.min_width;
 +    if (h < app->desc.min_height) h = app->desc.min_height;
-+    hl->w = w;
-+    hl->h = h;
++    hl->w = cui__headless_side(w, hl->scale);
++    hl->h = cui__headless_side(h, hl->scale);
 +    cui_request_redraw(app->ui);
 +}
 +

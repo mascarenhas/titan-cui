@@ -10,7 +10,7 @@ Change `patches/` (and `patches/series`) and re-run the script instead.
 
 ## Applied patches (in order)
 
-- `0001-platform-headless-backend.patch` (sha256 `72a58b97d235814771b8d7d052540a839349ca4a022b6fa8c8e0aa0dca4139b7`)
+- `0001-platform-headless-backend.patch` (sha256 `80781ad422b63c8cd2644db8244981937e399aa160d2ef9ffd9c36a66b91ffa9`)
 - `0002-code-titan-lua-highlighting.patch` (sha256 `bc09759429436dbf6af947dc2a009d3f3cfacb216b2e8d0b02bb53bb6eb9342e`)
 
 ## Removed from the upstream tree

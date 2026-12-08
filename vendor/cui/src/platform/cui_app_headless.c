@@ -9,7 +9,17 @@
 #include <errno.h>
 #include <time.h>
 
+#if !defined(__linux__) && !defined(__FreeBSD__) && !defined(__NetBSD__) && !defined(__OpenBSD__) && !defined(__DragonFly__)
+#error "the headless backend is for Linux and the BSDs"
+#endif
+
 #define CUI__HEADLESS_IDLE_WAIT 0.05   /* seconds: what a wait with no timeout sleeps */
+
+/* The largest side of a frame, in physical pixels. Window sides are kept at most
+ * CUI__HEADLESS_MAX_PX / scale logical pixels, so the physical side (size times scale,
+ * rounded) converts to int safely here and in cui_end_frame, and the bytes of a whole
+ * software frame (w * h * 4) fit in an int. */
+#define CUI__HEADLESS_MAX_PX 16384
 
 typedef struct {
     int w, h;                   /* logical size */
@@ -31,18 +41,27 @@ double cui__plat_now(void) {
 const char *cui__plat_name(void) { return "headless"; }
 int cui__plat_system_dark(void) { return -1; }
 
+/* CUI_SCALE when it is a number in (0.25, 8), else 1: never zero, negative, infinite or NaN. */
 static float cui__headless_scale(void) {
     const char *env = getenv("CUI_SCALE");
     if (env) { float s = (float)atof(env); if (s > 0.25f && s < 8) return s; }
     return 1.0f;
 }
 
+/* A requested window side, in logical pixels, clamped to [1, CUI__HEADLESS_MAX_PX / scale]
+ * before any physical size is computed from it. */
+static int cui__headless_side(int side, float scale) {
+    int most = (int)((float)CUI__HEADLESS_MAX_PX / scale);   /* scale is in (0.25, 8) */
+    if (side < 1) return 1;
+    return side > most ? most : side;
+}
+
 bool cui__plat_init(cui_app *app) {
     cui__headless *h = calloc(1, sizeof *h);
     if (!h) return false;
-    h->w = app->desc.width;
-    h->h = app->desc.height;
     h->scale = cui__headless_scale();
+    h->w = cui__headless_side(app->desc.width, h->scale);
+    h->h = cui__headless_side(app->desc.height, h->scale);
     h->state = CUI_WINDOW_NORMAL;
     h->before_min = CUI_WINDOW_NORMAL;
     const cui_window_placement *pl = app->desc.placement;
@@ -96,7 +115,7 @@ void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w
     *w = (float)hl->w;
     *h = (float)hl->h;
     *scale = s;
-    *fb_w = (int)(hl->w * s + 0.5f);
+    *fb_w = (int)(hl->w * s + 0.5f);   /* in range: cui__headless_side bounds the sides for this scale */
     *fb_h = (int)(hl->h * s + 0.5f);
 }
 
@@ -106,8 +125,8 @@ void cui__plat_set_size(cui_app *app, int w, int h) {
     cui__headless *hl = cui__hl(app);
     if (w < app->desc.min_width) w = app->desc.min_width;
     if (h < app->desc.min_height) h = app->desc.min_height;
-    hl->w = w;
-    hl->h = h;
+    hl->w = cui__headless_side(w, hl->scale);
+    hl->h = cui__headless_side(h, hl->scale);
     cui_request_redraw(app->ui);
 }
 
