@@ -7,9 +7,11 @@
 //
 // The base module declares no host roots. It authorizes drawing on, and
 // event delivery from, the canvas and textarea the presenter is given by one
-// of the mount profiles (cui-panel.d.ts, cui-page.d.ts). Every member is
-// declared on its WebIDL owner, so each generated prototype anchor is the
-// object that actually defines the member.
+// of the mount profiles (cui-panel.d.ts, cui-page.d.ts), and the Canvas 2D
+// presenter. It anchors nothing a browser without WebGL2 lacks: the WebGL2
+// grants are cui-webgl.d.ts. Every member is declared on its WebIDL owner, so
+// each generated prototype anchor is the object that actually defines the
+// member.
 
 /** Element: pointer capture on the canvas, and its position for pointer coordinates. */
 declare interface Element {
@@ -74,63 +76,6 @@ declare interface CanvasRenderingContext2D {
                dirtyWidth: number, dirtyHeight: number): void;
 }
 
-declare interface WebGLTexture {}
-declare interface WebGLBuffer {}
-declare interface WebGLProgram {}
-declare interface WebGLShader {}
-declare interface WebGLVertexArrayObject {}
-declare interface WebGLUniformLocation {}
-declare interface WebGLFramebuffer {}
-
-/** WebGL2 presenter: the calls of CUI's OpenGL ES 3 renderer (cui_render_gl.c). */
-declare interface WebGL2RenderingContext {
-  isContextLost(): boolean;
-  viewport(x: number, y: number, width: number, height: number): void;
-  scissor(x: number, y: number, width: number, height: number): void;
-  clearColor(red: number, green: number, blue: number, alpha: number): void;
-  clear(mask: number): void;
-  enable(cap: number): void;
-  disable(cap: number): void;
-  colorMask(red: boolean, green: boolean, blue: boolean, alpha: boolean): void;
-  blendEquation(mode: number): void;
-  blendFuncSeparate(srcRGB: number, dstRGB: number, srcAlpha: number, dstAlpha: number): void;
-  bindFramebuffer(target: number, framebuffer: WebGLFramebuffer | null): void;
-  pixelStorei(pname: number, param: number): void;
-  activeTexture(texture: number): void;
-  createTexture(): WebGLTexture | null;
-  deleteTexture(texture: WebGLTexture | null): void;
-  bindTexture(target: number, texture: WebGLTexture | null): void;
-  texParameteri(target: number, pname: number, param: number): void;
-  texImage2D(target: number, level: number, internalformat: number, width: number, height: number,
-             border: number, format: number, type: number, pixels: Uint8Array | null): void;
-  texSubImage2D(target: number, level: number, xoffset: number, yoffset: number, width: number,
-                height: number, format: number, type: number, pixels: Uint8Array | null): void;
-  createBuffer(): WebGLBuffer | null;
-  deleteBuffer(buffer: WebGLBuffer | null): void;
-  bindBuffer(target: number, buffer: WebGLBuffer | null): void;
-  bufferData(target: number, srcData: Uint8Array | null, usage: number): void;
-  createVertexArray(): WebGLVertexArrayObject | null;
-  deleteVertexArray(vertexArray: WebGLVertexArrayObject | null): void;
-  bindVertexArray(array: WebGLVertexArrayObject | null): void;
-  enableVertexAttribArray(index: number): void;
-  vertexAttribPointer(index: number, size: number, type: number, normalized: boolean, stride: number,
-                      offset: number): void;
-  createShader(type: number): WebGLShader | null;
-  shaderSource(shader: WebGLShader, source: string): void;
-  compileShader(shader: WebGLShader): void;
-  getShaderParameter(shader: WebGLShader, pname: number): boolean;
-  getShaderInfoLog(shader: WebGLShader): string | null;
-  deleteShader(shader: WebGLShader | null): void;
-  createProgram(): WebGLProgram | null;
-  attachShader(program: WebGLProgram, shader: WebGLShader): void;
-  bindAttribLocation(program: WebGLProgram, index: number, name: string): void;
-  linkProgram(program: WebGLProgram): void;
-  getProgramParameter(program: WebGLProgram, pname: number): boolean;
-  getProgramInfoLog(program: WebGLProgram): string | null;
-  deleteProgram(program: WebGLProgram | null): void;
-  useProgram(program: WebGLProgram | null): void;
-  getUniformLocation(program: WebGLProgram, name: string): WebGLUniformLocation | null;
-  uniform1i(location: WebGLUniformLocation | null, x: number): void;
-  uniform2f(location: WebGLUniformLocation | null, x: number, y: number): void;
-  drawElements(mode: number, count: number, type: number, offset: number): void;
-}
+// The WebGL2 context type getContext("webgl2") returns. Its members are
+// granted by cui-webgl.d.ts, which pages compose only where WebGL2 exists.
+declare interface WebGL2RenderingContext {}

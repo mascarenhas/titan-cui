@@ -1,0 +1,241 @@
+--- Browser test app for the WebGL2 presenter's texture epochs and acquisition
+-- failures (tests/browser/gl_cases.mjs drives it through CDP, with the host
+-- side instrumented by tests/browser/gl_host.mjs). `gl_probe <mode> [arg]`:
+--
+--   steps W   one "Next" button; each click runs the next step and prints its
+--             result: refused= (createTexture refused by the host), oversize=
+--             (a W x 1 image beyond the real MAX_TEXTURE_SIZE), valid=, closed=
+--   epochs    image A before a context loss; "Next" during the loss makes image
+--             B; "Next" after the restore makes image C and reports a-lost=,
+--             b-lost=, c-lost=, then updates and closes B (b-update=, b-close=).
+--             A (green), B (blue) and C (red) are drawn every frame.
+--   update    a 4x4 image; "Next" updates it while the host makes
+--             texSubImage2D throw: update= (the raised operation)
+--   restorefail  image A, then frames until one raises (the host refuses part of
+--             the rebuild after a context restore): frame-error=, then after=
+--             (the next frame's raise, or "false" when it returns false)
+--   plain     one heading (renderer selection checks)
+--
+-- Every mode prints backend=, next=x,y,w,h once laid out, and frames= as frames
+-- run. Callbacks never print (printing may wait); the frame loop does.
+-- @module gl_probe
+
+local cui = import "cui"
+local app = import "cui.app"
+local layout = import "cui.layout"
+local controls = import "cui.controls"
+local draw = import "cui.draw"
+local io = import "io"
+local strings = import "string"
+local math = import "math"
+
+record Probe
+  step: integer
+  frames: integer
+  next_rect: string
+  const images: {string: draw.Image}
+end
+
+local function solid(w: integer, h: integer, r: integer, g: integer, b: integer): string
+  return strings.rep(strings.char(r, g, b, 255), w * h)
+end
+
+local function operation_of(err: value): string
+  if err is cui.Error then
+    const e: cui.Error = err
+    return e.operation
+  end
+  return "other"
+end
+
+local function yes(b: boolean): string
+  if b then return "true" end
+  return "false"
+end
+
+-- Lays out a heading, the "Next" button and the images; true when Next was clicked.
+local function scene(ui: cui.Context, p: Probe): boolean
+  p.frames = p.frames + 1
+  local clicked = false
+  layout.column { ui = ui, pad = 24.0, gap = 12.0, width = cui.FILL, body = function ()
+    controls.heading(ui, "GL probe", 2)
+    clicked = controls.button { ui = ui, label = "Next", variant = cui.BUTTON_PRIMARY }
+    const r = ui:last_rect()
+    if r.w > 0.0 then
+      const text = strings.format("%d,%d,%d,%d", math.tointeger(math.floor(r.x)) or 0,
+        math.tointeger(math.floor(r.y)) or 0, math.tointeger(math.floor(r.w)) or 0, math.tointeger(math.floor(r.h)) or 0)
+      if text ~= p.next_rect then
+        p.next_rect = text
+        io.print("next=" .. text)
+      end
+    end
+    layout.row { ui = ui, gap = 8.0, body = function ()
+      const names = { "a", "b", "c", "u", "v" }
+      for i = 1, #names do
+        const name = names[i]
+        const img? = p.images[name]
+        if img ~= nil and not img:is_closed() then
+          draw.canvas { ui = ui, id = "img-" .. name, width = cui.px(48), height = cui.px(48),
+                        paint = function (d: draw.DrawList, _w: float, _h: float)
+                          d:image(img, 0.0, 0.0, 48.0, 48.0)
+                        end }
+        end
+      end
+    end }
+  end }
+  return clicked
+end
+
+local function try_image(ui: cui.Context, w: integer, h: integer, r: integer, g: integer, b: integer): (draw.Image?, string)
+  local img: draw.Image? = nil
+  local result = "ok"
+  do
+    img = draw.create_image(ui, w, h, solid(w, h, r, g, b))
+  catch
+    result = operation_of(error)
+  end
+  return img, result
+end
+
+local function steps(a: app.App, oversize: integer): integer
+  const ui = a:ui()
+  const p = Probe { step = 0, frames = 0, next_rect = "", images = {} }
+  while a:frame() do
+    if scene(ui, p) then
+      p.step = p.step + 1
+      if p.step == 1 then
+        const img?, result = try_image(ui, 16, 16, 255, 0, 0)
+        if img ~= nil then img:close() end
+        io.print("refused=" .. result)
+      elseif p.step == 2 then
+        const img?, result = try_image(ui, oversize, 1, 255, 0, 0)
+        if img ~= nil then img:close() end
+        io.print("oversize=" .. result)
+      elseif p.step == 3 then
+        const img?, result = try_image(ui, 16, 16, 255, 0, 0)
+        if img ~= nil then p.images["v"] = img end
+        io.print("valid=" .. result)
+      elseif p.step == 4 then
+        const img? = p.images["v"]
+        if img ~= nil then img:close() end
+        io.print("closed=ok")
+      end
+    end
+  end
+  return 0
+end
+
+local function epochs(a: app.App): integer
+  const ui = a:ui()
+  const p = Probe { step = 0, frames = 0, next_rect = "", images = {} }
+  const made_a?, ra = try_image(ui, 8, 8, 0, 255, 0)
+  if made_a ~= nil then p.images["a"] = made_a end
+  io.print("a=" .. ra)
+  while a:frame() do
+    if scene(ui, p) then
+      p.step = p.step + 1
+      if p.step == 1 then
+        const img?, rb = try_image(ui, 8, 8, 0, 0, 255)
+        if img ~= nil then p.images["b"] = img end
+        const lost = img ~= nil and img:is_lost()
+        io.print("b=" .. rb .. " b-lost-during=" .. yes(lost))
+      elseif p.step == 2 then
+        const img?, rc = try_image(ui, 8, 8, 255, 0, 0)
+        if img ~= nil then p.images["c"] = img end
+        const ia? = p.images["a"]
+        const ib? = p.images["b"]
+        io.print("c=" .. rc .. " a-lost=" .. yes(ia ~= nil and ia:is_lost()) .. " b-lost=" .. yes(ib ~= nil and ib:is_lost())
+          .. " c-lost=" .. yes(img ~= nil and img:is_lost()))
+        if ib ~= nil then
+          local upd = "ok"
+          do
+            ib:update(0, 0, 8, 8, solid(8, 8, 255, 255, 0))
+          catch
+            upd = operation_of(error)
+          end
+          io.print("b-update=" .. upd)
+        end
+      elseif p.step == 3 then
+        const ib? = p.images["b"]
+        local res = "ok"
+        if ib ~= nil then
+          ib:close()
+        catch
+          res = operation_of(error)
+        end
+        io.print("b-close=" .. res)
+      end
+    end
+  end
+  return 0
+end
+
+local function update_fails(a: app.App): integer
+  const ui = a:ui()
+  const p = Probe { step = 0, frames = 0, next_rect = "", images = {} }
+  const img?, r = try_image(ui, 4, 4, 0, 255, 0)
+  if img ~= nil then p.images["u"] = img end
+  io.print("u=" .. r)
+  while a:frame() do
+    if scene(ui, p) and img ~= nil then
+      p.step = p.step + 1
+      local res = "ok"
+      do
+        img:update(0, 0, 2, 2, solid(2, 2, 255, 0, 0))
+      catch
+        res = operation_of(error)
+      end
+      io.print("update=" .. res)
+    end
+  end
+  return 0
+end
+
+local function restore_fails(a: app.App): integer
+  const ui = a:ui()
+  const p = Probe { step = 0, frames = 0, next_rect = "", images = {} }
+  const img?, r = try_image(ui, 8, 8, 0, 255, 0)
+  if img ~= nil then p.images["a"] = img end
+  io.print("a=" .. r)
+  local failed = "none"
+  while failed == "none" do
+    if not a:frame() then return 0 end
+    scene(ui, p)
+  catch
+    failed = operation_of(error)
+  end
+  io.print("frame-error=" .. failed)
+  local after = "false"
+  do
+    if a:frame() then after = "true" end
+  catch
+    after = operation_of(error)
+  end
+  io.print("after=" .. after)
+  return 0
+end
+
+local function plain(a: app.App): integer
+  const ui = a:ui()
+  const p = Probe { step = 0, frames = 0, next_rect = "", images = {} }
+  while a:frame() do
+    scene(ui, p)
+    if p.frames <= 3 then io.print("frames=" .. p.frames) end
+  end
+  return 0
+end
+
+function main(args: {string}): integer
+  local mode = "plain"
+  if #args >= 1 then mode = args[1] end
+  local arg = 0
+  if #args >= 2 then arg = math.tointeger(args[2]) or 0 end
+  const a = app.create { title = "gl probe", width = 480, height = 360 }
+  defer a:close()
+  io.print("backend=" .. a:backend())
+  if mode == "steps" then return steps(a, arg) end
+  if mode == "epochs" then return epochs(a) end
+  if mode == "update" then return update_fails(a) end
+  if mode == "restorefail" then return restore_fails(a) end
+  return plain(a)
+end

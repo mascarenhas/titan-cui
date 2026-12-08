@@ -2,7 +2,7 @@
 
 export const requestedImports = Object.freeze([]);
 export const requestedRoots = Object.freeze([]);
-export const requestedGlobalAnchors = Object.freeze(["CSSStyleDeclaration", "CanvasRenderingContext2D", "DOMRectReadOnly", "Element", "HTMLCanvasElement", "HTMLElement", "HTMLTextAreaElement", "WebGL2RenderingContext"]);
+export const requestedGlobalAnchors = Object.freeze(["CSSStyleDeclaration", "CanvasRenderingContext2D", "DOMRectReadOnly", "Element", "HTMLCanvasElement", "HTMLElement", "HTMLTextAreaElement"]);
 export const requiredCustomBindings = Object.freeze([]);
 
 const __dts_ENVELOPE = Symbol.for("titan.browser.bindingsEnvelope");
@@ -200,7 +200,6 @@ export function createReflection(roots = {}, options = {}) {
     { id: "HTMLTextAreaElement", prototype: __dts_resolveProto(roots, options, "HTMLTextAreaElement"), get: ["autocomplete", "selectionEnd", "selectionStart", "value"], set: ["autocomplete", "value"] },
     { id: "HTMLCanvasElement", prototype: __dts_resolveProto(roots, options, "HTMLCanvasElement"), get: ["height", "width"], set: ["height", "width"], invoke: ["getContext"] },
     { id: "CanvasRenderingContext2D", prototype: __dts_resolveProto(roots, options, "CanvasRenderingContext2D"), invoke: ["putImageData"] },
-    { id: "WebGL2RenderingContext", prototype: __dts_resolveProto(roots, options, "WebGL2RenderingContext"), invoke: ["activeTexture", "attachShader", "bindAttribLocation", "bindBuffer", "bindFramebuffer", "bindTexture", "bindVertexArray", "blendEquation", "blendFuncSeparate", "bufferData", "clear", "clearColor", "colorMask", "compileShader", "createBuffer", "createProgram", "createShader", "createTexture", "createVertexArray", "deleteBuffer", "deleteProgram", "deleteShader", "deleteTexture", "deleteVertexArray", "disable", "drawElements", "enable", "enableVertexAttribArray", "getProgramInfoLog", "getProgramParameter", "getShaderInfoLog", "getShaderParameter", "getUniformLocation", "isContextLost", "linkProgram", "pixelStorei", "scissor", "shaderSource", "texImage2D", "texParameteri", "texSubImage2D", "uniform1i", "uniform2f", "useProgram", "vertexAttribPointer", "viewport"] },
   ];
   const bindingCaps = Object.create(null);
   const bindingPolicies = Object.create(null);

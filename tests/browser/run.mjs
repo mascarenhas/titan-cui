@@ -3,9 +3,10 @@
 //   node tests/browser/run.mjs --images build/<b>/img/www [--shots DIR] [--native-shot PNG]
 //                              [--bindings DIR] [--web DIR] [CASE...]
 //
-// --images   directory holding hello-cui.mjs, todo-cui.mjs, bw-probe.mjs, bw-hud.mjs
-//            (tests/browser/build.sh); served from the repository root.
-// --bindings directory with the five generated *.bindings.mjs (default gen/browser;
+// --images   directory holding hello-cui.mjs, todo-cui.mjs, bw-probe.mjs, bw-hud.mjs,
+//            bw-todo-query.mjs, bw-gl_*.mjs (tests/browser/build.sh); served from
+//            the repository root.
+// --bindings directory with the generated *.bindings.mjs (default gen/browser;
 //            the package smoke passes the installed dist/browser/cui).
 // --native-shot  the native headless hello-cui screenshot at scale 1 (BW-2 compares bytes).
 // --web      the staged examples/web page (default: <images>/../web).
@@ -18,6 +19,7 @@ import { Harness, decodePng, pixel, colorCount } from "./harness.mjs";
 import { readFile } from "node:fs/promises";
 import { resolve, relative, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { glCases } from "./gl_cases.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const args = process.argv.slice(2);
@@ -33,6 +35,7 @@ const url = p => "/" + relative(ROOT, p).split("\\").join("/");
 const image = name => url(join(images, `${name}.mjs`));
 const mod = name => url(join(bindingsDir, `${name}.bindings.mjs`));
 const BASE = mod("cui"), PAGE = mod("cui-page"), PANEL = mod("cui-panel"), CAPTURE = mod("cui-capture"), CLIPBOARD = mod("cui-clipboard");
+const WEBGL = mod("cui-webgl");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function assert(cond, message) { if (!cond) throw new Error(message); }
@@ -66,7 +69,12 @@ async function run(name, fn) {
   const t0 = Date.now();
   try {
     const note = await fn(open);
-    for (const p of pages) p.assertClean();
+    for (const p of pages) {
+      p.assertClean();
+      if (p.closed) continue;
+      const o = await p.outcome();
+      if (o && o.status === "failed") throw new Error(`program failed: ${o.failure}`);
+    }
     results.push({ name, ok: true, note: note ?? "" });
     console.log(`ok   ${name} (${Date.now() - t0} ms)${note ? " — " + note : ""}`);
   } catch (error) {
@@ -85,7 +93,7 @@ async function run(name, fn) {
 for (const renderer of ["webgl2", "software"]) {
   await run(`BW-${renderer === "webgl2" ? 1 : 2}:${renderer}`, async open => {
     const env = renderer === "software" ? { CUI_RENDERER: "software" } : {};
-    const page = await open({ image: image("bw-probe"), modules: [BASE, PAGE, CAPTURE], mount: "page", container: "viewport", env, args: ["screenshot"] }, { width: 480, height: 360 });
+    const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE, CAPTURE], mount: "page", container: "viewport", env, args: ["screenshot"] }, { width: 480, height: 360 });
     const backend = (await page.waitOutput(/backend=(\w+)/))[1];
     assert(backend === (renderer === "software" ? "canvas2d" : "webgl2"), `backend ${backend}`);
     const shot = await page.waitOutput(/shot=(\d+)x(\d+) fg=(\d+) sum=(-?\d+)/);
@@ -105,11 +113,11 @@ for (const renderer of ["webgl2", "software"]) {
 
 // BW-2: software hello-cui equals the native headless screenshot byte for byte.
 await run("BW-2:native-identity", async open => {
-  const page = await open({ image: image("hello-cui"), modules: [BASE, PAGE], mount: "page", container: "viewport", env: { CUI_RENDERER: "software" } }, { width: 480, height: 360 });
+  const page = await open({ image: image("hello-cui"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", env: { CUI_RENDERER: "software" } }, { width: 480, height: 360 });
   await page.waitFor("window.__cui && window.__cui.status === 'running'");
   await sleep(1500);
   const img = await page.screenshot(join(shots, "hello-cui-software.png"));
-  const webgl = await open({ image: image("hello-cui"), modules: [BASE, PAGE], mount: "page", container: "viewport" }, { width: 480, height: 360 });
+  const webgl = await open({ image: image("hello-cui"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport" }, { width: 480, height: 360 });
   await webgl.waitFor("window.__cui && window.__cui.status === 'running'");
   await sleep(1500);
   const gl = await webgl.screenshot(join(shots, "hello-cui-webgl2.png"));
@@ -128,7 +136,7 @@ await run("BW-2:native-identity", async open => {
 
 // BW-3: texture iface across an image create/update/close cycle.
 await run("BW-3:textures", async open => {
-  const page = await open({ image: image("bw-probe"), modules: [BASE, PAGE], mount: "page", container: "viewport", args: ["image"] }, { width: 480, height: 360 });
+  const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["image"] }, { width: 480, height: 360 });
   await page.waitOutput(/image=ok/);
   const invalid = (await page.waitOutput(/image-invalid=([\w.]+)/))[1];
   assert(invalid !== "none", "out-of-bounds image update was accepted");
@@ -139,7 +147,7 @@ await run("BW-3:textures", async open => {
 
 // BW-4: idle costs no frames and no animation frames; a focused caret blinks.
 await run("BW-4:idle", async open => {
-  const page = await open({ image: image("bw-probe"), modules: [BASE, PAGE], mount: "page", container: "viewport" }, { width: 480, height: 360 });
+  const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport" }, { width: 480, height: 360 });
   await page.waitOutput(/frames=\d+/);
   await sleep(1000);
   const f0 = await framesNow(page), r0 = await page.eval("window.__cui.raf");
@@ -157,26 +165,28 @@ await run("BW-4:idle", async open => {
   const c0 = await framesNow(page);
   await sleep(2000);
   const c1 = await framesNow(page);
+  // The caret blinks about twice a second: frames keep coming, without a busy loop.
+  assert(c1 - c0 >= 3 && c1 - c0 <= 30, `focused caret: ${c1 - c0} frames over 2 s`);
   return `idle: ${f1 - f0} frames, ${r1 - r0} rAF, main-thread TaskDuration ${(task("TaskDuration") * 1000).toFixed(1)} ms over 2 s; focused caret: ${c1 - c0} frames over 2 s`;
 });
 
 // BW-5: mounts, sizing, overlay transparency in both renderers.
 await run("BW-5:mounts", async open => {
   const notes = [];
-  const nested = await open({ image: image("hello-cui"), modules: [BASE, PAGE], mount: "page", container: "sized" }, { width: 640, height: 480 });
+  const nested = await open({ image: image("hello-cui"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "sized" }, { width: 640, height: 480 });
   await nested.waitFor("window.__cui && window.__cui.status === 'running'");
   await sleep(1000);
   const r = await nested.eval("(() => { const b = document.querySelector('#container canvas').getBoundingClientRect(); return [b.width, b.height]; })()");
   assert(r[0] === 400 && r[1] === 300, `sized container canvas ${r}`);
   await nested.screenshot(join(shots, "mount-sized.png"));
   notes.push(`sized ${r.join("x")}`);
-  const unsized = await open({ image: image("hello-cui"), modules: [BASE, PAGE], mount: "page", container: "unsized" }, { width: 640, height: 480 });
+  const unsized = await open({ image: image("hello-cui"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "unsized" }, { width: 640, height: 480 });
   await unsized.waitFor("window.__cui && window.__cui.status === 'running'");
   await sleep(1000);
   const u = await unsized.eval("(() => { const b = document.querySelector('#container canvas').getBoundingClientRect(); return [b.width, b.height]; })()");
   assert(u[0] === 640 && u[1] === 360, `unsized container canvas ${u} (expected 640x360: full width, fallback height)`);
   notes.push(`unsized ${u.join("x")}`);
-  const panel = await open({ image: image("hello-cui"), modules: [BASE, PANEL], mount: "panel", container: "sized" }, { width: 640, height: 480 });
+  const panel = await open({ image: image("hello-cui"), modules: [BASE, WEBGL, PANEL], mount: "panel", container: "sized" }, { width: 640, height: 480 });
   await panel.waitFor("window.__cui && window.__cui.status === 'running'");
   await sleep(1000);
   const p = await panel.screenshot(join(shots, "mount-panel.png"));
@@ -184,7 +194,7 @@ await run("BW-5:mounts", async open => {
   notes.push("panel");
   for (const renderer of ["webgl2", "software"]) {
     const env = renderer === "software" ? { CUI_RENDERER: "software" } : {};
-    const ov = await open({ image: image("bw-probe"), modules: [BASE, PAGE], mount: "page", container: "viewport", env, args: ["overlay"] }, { width: 480, height: 360 });
+    const ov = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", env, args: ["overlay"] }, { width: 480, height: 360 });
     await ov.waitOutput(/frames=\d+/);
     await sleep(800);
     const img = await ov.screenshot(join(shots, `overlay-${renderer}.png`));
@@ -198,7 +208,7 @@ await run("BW-5:mounts", async open => {
 
 // BW-5b: the host-driven HUD over a page-owned WebGL2 context.
 await run("BW-5b:hud", async open => {
-  const page = await open({ image: image("bw-hud"), modules: [BASE], mount: "hud", container: "sized" }, { width: 640, height: 480 });
+  const page = await open({ image: image("bw-hud"), modules: [BASE, WEBGL], mount: "hud", container: "sized" }, { width: 640, height: 480 });
   const m = await page.waitOutput(/hud=rendered objects=(\d+)/);
   await sleep(200);
   const state = await page.eval(`(() => { const gl = window.__hudgl; return {
@@ -234,34 +244,48 @@ function diffPixels(a, b, x0, y0, x1, y1) {
 }
 await run("BW-6:todo-opfs", async open => {
   const dir = `todo-cui-test-${Date.now()}`;
-  const cfg = { image: image("todo-cui"), modules: [BASE, PAGE], mount: "page", container: "viewport", args: ["--db", "/data/todo.sqlite3"], vfs: { mounts: { "/data": { backend: "opfs", directory: dir } } } };
+  const vfs = { mounts: { "/data": { backend: "opfs", directory: dir } } };
+  const cfg = { image: image("todo-cui"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["--db", "/data/todo.sqlite3"], vfs };
   const first = await open(cfg, { width: 520, height: 640 });
   await first.waitFor("window.__cui && window.__cui.status === 'running'", 30000);
   await sleep(1500);
   const empty = await first.screenshot(join(shots, "todo-cui-empty.png"));
-  await first.click(200, 90);   // the "Add a task" field (layout of examples/todo-cui at 520x640)
-  await sleep(200);
-  await first.insertText("Buy milk");
-  await first.key("Enter", "Enter", { text: "\r", windowsVirtualKeyCode: 13 });
+  // Layout of examples/todo-cui at 520x640: the "Add a task" field, then rows of
+  // 36 px from y = 186 with their checkbox at x = 33.
+  for (const title of ["Buy milk", "Walk dog"]) {
+    await first.click(200, 90);
+    await sleep(200);
+    await first.insertText(title);
+    await first.key("Enter", "Enter", { text: "\r", windowsVirtualKeyCode: 13 });
+    await sleep(700);
+  }
+  await first.click(33, 186);
   await sleep(1500);
   const added = await first.screenshot(join(shots, "todo-cui-added.png"));
-  const rows = diffPixels(added, empty, 0, 160, 520, 560);
-  assert(rows > 200, `no row appeared after adding (${rows} pixels changed in the list)`);
+  assert(diffPixels(added, empty, 0, 160, 520, 560) > 200, "no rows appeared after adding");
+  // Disposing flushes the durable mount; it must finish before the next instance opens it.
+  await first.dispose();
+  assert((await first.outcome()).status === "disposed", `todo-cui outcome ${JSON.stringify(await first.outcome())}`);
   await first.close();
-  await sleep(1000);
+  const query = await open({ image: image("bw-todo-query"), modules: [], args: ["/data/todo.sqlite3"], vfs }, { width: 320, height: 200 });
+  await query.waitFor("window.__cui && window.__cui.disposed", 30000);
+  const outcome = await query.outcome();
+  assert(outcome.status === "returned" && outcome.result.status === 0, `query outcome ${JSON.stringify(outcome)}`);
+  const rows = (await out(query)).split("\n").filter(l => l.startsWith("row") || l.startsWith("rows"));
+  assert(JSON.stringify(rows) === JSON.stringify(["row=Buy milk|done", "row=Walk dog|open", "rows=2"]), `database rows ${JSON.stringify(rows)}`);
+  await query.close();
   const second = await open(cfg, { width: 520, height: 640 });
   await second.waitFor("window.__cui && window.__cui.status === 'running'", 30000);
   await sleep(1500);
   const reloaded = await second.screenshot(join(shots, "todo-cui-reloaded.png"));
   const kept = diffPixels(reloaded, added, 0, 160, 520, 560);
-  const fromEmpty = diffPixels(reloaded, empty, 0, 160, 520, 560);
-  assert(kept < rows / 10 && fromEmpty > 200, `reloaded list does not show the row (differs from added in ${kept} pixels, from empty in ${fromEmpty})`);
-  return `row added in one page load is listed by the next (list area: ${rows} pixels changed by the add, ${kept} differ after reload)`;
+  assert(kept < 50, `the reloaded list differs from the saved one in ${kept} pixels`);
+  return `the database holds exactly "Buy milk" (done) and "Walk dog" (open) after disposal; the next load lists them (${kept} pixels differ)`;
 });
 
 // BW-7: WebGL context loss and restore (triggered by the harness, not a manifest grant).
 await run("BW-7:context-loss", async open => {
-  const page = await open({ image: image("bw-probe"), modules: [BASE, PAGE], mount: "page", container: "viewport", args: ["lost"] }, { width: 480, height: 360 });
+  const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["lost"] }, { width: 480, height: 360 });
   await page.waitOutput(/image=made/);
   const button = rectOf(await page.waitOutput(/button=([\d,]+)/));
   await page.eval("window.__lose = document.querySelector('#container canvas').getContext('webgl2').getExtension('WEBGL_lose_context'); window.__lose.loseContext(); true");
@@ -283,7 +307,7 @@ await run("BW-7:context-loss", async open => {
 // BW-8: keyboard, IME, paste, focus loss, pointercancel; values from the app's own TextBuffer.
 await run("BW-8:input", async open => {
   await h.cdp.send("Browser.grantPermissions", { origin: h.origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
-  const page = await open({ image: image("bw-probe"), modules: [BASE, PAGE], mount: "page", container: "viewport" }, { width: 480, height: 360 });
+  const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport" }, { width: 480, height: 360 });
   const field = rectOf(await page.waitOutput(/field=([\d,]+)/));
   await page.click(field.cx, field.cy);
   await sleep(200);
@@ -314,6 +338,45 @@ await run("BW-8:input", async open => {
   await waitText(page, "helloworldPAX12ZST");
   const o = await out(page);
   for (const v of ["hello", "helloworld", "helloworldPASTE"]) assert(countText(o, v) === 1, `"${v}" reported ${countText(o, v)} times`);
+  // CUI applies a frame's input by kind, not arrival order; batches dispatched
+  // in one task reach the app together and must still apply in order.
+  const ta = "document.querySelector('#container textarea')";
+  const batch = body => page.eval(`(() => { const t = ${ta};
+    const input = (inputType, extra = {}) => t.dispatchEvent(new InputEvent("input", { inputType, ...extra }));
+    const key = (code, key, mods = {}) => { t.dispatchEvent(new KeyboardEvent("keydown", { code, key, ...mods }));
+      t.dispatchEvent(new KeyboardEvent("keyup", { code, key, ...mods })); };
+    const comp = (type, data) => t.dispatchEvent(new CompositionEvent(type, { data }));
+    ${body}; return true; })()`);
+  // A shortcut (select all), then Backspace.
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "a", code: "KeyA", modifiers: 2, windowsVirtualKeyCode: 65 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", modifiers: 2, windowsVirtualKeyCode: 65 });
+  await page.key("Backspace", "Backspace", { windowsVirtualKeyCode: 8 });
+  await waitText(page, "");
+  // Text, then a paste.
+  await batch(`t.value += "a"; input("insertText", { data: "a" }); t.value += "b"; input("insertFromPaste")`);
+  await waitText(page, "ab");
+  // A paste, then an arrow key and text: the paste's primary modifier must not
+  // turn the arrow into a word move.
+  await batch(`t.value += "cd"; input("insertFromPaste"); key("ArrowLeft", "ArrowLeft"); t.value += "X"; input("insertText", { data: "X" })`);
+  await waitText(page, "abcXd");
+  // Text, Backspace, text: the Backspace deletes the first text, not what was before it.
+  // (The keydown's default is prevented, so the textarea keeps "Y".)
+  await batch(`t.value += "Y"; input("insertText", { data: "Y" }); key("Backspace", "Backspace"); t.value += "Q"; input("insertText", { data: "Q" })`);
+  await waitText(page, "abcXQd");
+  // A virtual keyboard's deletion on the empty textarea: beforeinput only, no keydown, no input event.
+  await batch(`t.dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteContentBackward", cancelable: true }))`);
+  await waitText(page, "abcXd");
+  // A composition whose final non-composing input arrives after compositionend.
+  await batch(`comp("compositionstart", ""); t.value += "é"; input("insertCompositionText", { data: "é", isComposing: true });
+    comp("compositionend", "é"); input("insertCompositionText", { data: "é", isComposing: false })`);
+  await waitText(page, "abcXéd");
+  // A replacement between two characters that share their first UTF-8 byte (é → è).
+  await batch(`t.value += "é"; input("insertText", { data: "é" }); t.value = t.value.slice(0, -1) + "è"; input("insertReplacementText", { data: "è" })`);
+  await waitText(page, "abcXéèd");
+  // A long multibyte composition commit (300 bytes, past CUI's 255-byte frame budget).
+  const long = "日".repeat(100);
+  await batch(`comp("compositionstart", ""); t.value += "${long}"; comp("compositionend", "${long}")`);
+  await waitText(page, `abcXéè${long}d`);
   // Focus loss while a key and the button are held releases both.
   await page.mouse("mouseMoved", field.cx, field.cy + 60, "none", 0, 0);
   await page.mouse("mousePressed", field.cx, field.cy + 60, "left", 1, 1);
@@ -332,15 +395,16 @@ await run("BW-8:input", async open => {
   const after = await out(page);
   assert(after.split("held=button,-").length === before && /held=-,-\s*$/.test(after.trimEnd().split("\n").filter(l => l.startsWith("held=")).pop() + "\n"), "pointercancel did not release the button");
   await page.mouse("mouseReleased", field.cx, field.cy + 60, "left", 1, 0);
-  return "insertText, IME commit, primary+V paste once each; Backspace/arrows; ordered double paste; data-less composition; blur and pointercancel release";
+  return "insertText, IME commit, primary+V paste once each; Backspace/arrows; ordered double paste; data-less composition; "
+    + "text→paste, paste→arrow, text→Backspace batches; virtual Backspace; trailing IME input; é→è; 300-byte commit; blur and pointercancel release";
 });
 
 // BW-11: installed-asset authority: refusals.
 await run("BW-11:authority", async open => {
-  const shot = await open({ image: image("bw-probe"), modules: [BASE, PAGE], mount: "page", container: "viewport", args: ["screenshot"] }, { width: 480, height: 360 });
+  const shot = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["screenshot"] }, { width: 480, height: 360 });
   const e = (await shot.waitOutput(/shot-error=([^\n]+)/))[1];
   assert(/^app\.screenshot: WebGL readback is not granted/.test(e), `WebGL screenshot without the capture module: ${e}`);
-  const denied = await open({ image: image("bw-probe"), modules: [BASE, PANEL], mount: "panel", container: "sized", args: ["denied"] }, { width: 640, height: 480 });
+  const denied = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PANEL], mount: "panel", container: "sized", args: ["denied"] }, { width: 640, height: 480 });
   const d = (await denied.waitOutput(/denied=([^\n]+)/))[1];
   assert(d !== "no", "panel profile read ownerDocument");
   await sleep(500);
@@ -365,7 +429,7 @@ await run("BW-web:example-page", async () => {
 
 // P2D-8: an App dropped after two still frames detaches every listener; create works again.
 await run("BW-P2D8:abandon", async open => {
-  const page = await open({ image: image("bw-probe"), modules: [BASE, PAGE], mount: "page", container: "viewport", args: ["abandon"] }, { width: 480, height: 360 });
+  const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["abandon"] }, { width: 480, height: 360 });
   await page.waitOutput(/still=2/);
   await sleep(100);
   const live = await page.listeners("#container canvas");
@@ -378,6 +442,65 @@ await run("BW-P2D8:abandon", async open => {
   await page.waitOutput(/reopened/);
   return `listeners ${live?.length ?? "?"} → 0 after the drop, no input; reopen succeeded`;
 });
+
+// P2C-2: requests through the App's Context from another Task wake the parked
+// App without input; CUI's clock advances by the whole interval of a long sleep.
+await run("BW-P2C2:clock", async open => {
+  const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["clock"] }, { width: 480, height: 360 });
+  const redraw = Number((await page.waitOutput(/redraw-frame after_ms=(\d+)/))[1]);
+  assert(redraw < 1000, `redraw requested through the Context took ${redraw} ms`);
+  const wake = await page.waitOutput(/wake-frame after_ms=(\d+) cui_ms=(-?\d+)/, 10000);
+  const after = Number(wake[1]), cuiMs = Number(wake[2]);
+  assert(after >= 1400 && after <= 2600, `wakeup in 1.5 s came after ${after} ms`);
+  assert(cuiMs >= 1400, `CUI's clock advanced ${cuiMs} ms over a ${after}+ ms sleep`);
+  return `redraw after ${redraw} ms; wakeup after ${after} ms, CUI clock +${cuiMs} ms`;
+});
+
+// P2C-3: an oversize canvas is rejected before CUI sees it; frames keep the
+// last valid size and pick up the next valid one.
+await run("BW-P2C3:resize", async open => {
+  const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport" }, { width: 480, height: 360 });
+  await page.waitOutput(/size=480x360/);
+  const button = rectOf(await page.waitOutput(/button=([\d,]+)/));
+  await page.eval("document.getElementById('container').style.cssText = 'position:absolute;left:0;top:0;width:20000px;height:360px;'; true");
+  await sleep(800);
+  await page.click(button.cx, button.cy);
+  await page.waitOutput(/clicks=1/);
+  const sizes = (await out(page)).match(/size=\d+x\d+/g);
+  assert(sizes.length === 1, `an oversize canvas changed the drawing size: ${sizes}`);
+  await page.eval("document.getElementById('container').style.cssText = 'position:absolute;left:0;top:0;width:600px;height:360px;'; true");
+  await page.waitOutput(/size=600x360/);
+  await page.click(button.cx, button.cy);
+  await page.waitOutput(/clicks=2/);
+  assert((await page.outcome()).status === "running", "the app stopped");
+  return "480x360 kept while the canvas was 20000 px wide (still interactive); 600x360 afterwards";
+});
+
+// P2C-6: retirement survives a failing release (close) and a failing handoff
+// (abandonment): the gate opens, CUI is destroyed, the registrations close.
+await run("BW-P2C6:retire", async open => {
+  const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["failclose"], env: { CUI_TEST_FAIL_RETIRE: "close" } }, { width: 480, height: 360 });
+  await page.waitOutput(/still=2/);
+  await page.eval("window.__old = document.querySelector('#container canvas'); true");
+  assert((await page.listenersOf("window.__old")).length > 0, "no listeners on the App's canvas");
+  assert((await page.waitOutput(/close-error=([\w.]+)/))[1] === "app.close", "the injected failure was not raised by close()");
+  assert((await page.waitOutput(/closed=(\w+)/))[1] === "yes", "close() left the App open");
+  await page.waitOutput(/reopened/);
+  const left = await page.listenersOf("window.__old");
+  assert(left.length === 0, `listeners left on the closed App's canvas: ${left}`);
+  assert(!(await page.eval("window.__old.isConnected")), "the closed App's canvas is still in the page");
+  const reap = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["failreap"], env: { CUI_TEST_FAIL_RETIRE: "reaper" } }, { width: 480, height: 360 });
+  await reap.waitOutput(/still=2/);
+  await reap.eval("window.__old = document.querySelector('#container canvas'); true");
+  await reap.waitOutput(/dropped/);
+  const stranded = (await reap.listenersOf("window.__old")).length;
+  await reap.waitOutput(/reopened/);
+  const after = await reap.listenersOf("window.__old");
+  assert(after.length === 0, `the next create left the stranded registrations open: ${after}`);
+  return `close(): app.close raised, App closed, gate open, ${left.length} listeners left; stranded abandonment: ${stranded} → 0 at the next create`;
+});
+
+await glCases({ run, image, mod, shots, sleep, assert, out, rectOf, colorCount, pixel, url });
 
 await h.close();
 const failed = results.filter(r => !r.ok);

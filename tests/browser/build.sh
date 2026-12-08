@@ -41,6 +41,12 @@ image hello-cui "$root/examples/hello-cui" main
 image todo-cui "$root/examples/todo-cui" main
 image bw-probe "$root/tests/browser/apps" probe
 image bw-hud "$root/tests/browser/apps" hud
+image bw-todo-query "$root/tests/browser/apps;$root/examples/todo-cui" todo_query
+for f in "$root"/tests/browser/apps/gl_*.titan; do
+  [ -e "$f" ] || continue
+  n=$(basename "$f" .titan)
+  image "bw-$n" "$root/tests/browser/apps" "$n"
+done
 
 # examples/web as a host would deploy it.
 bindings=${BINDINGS:-$root/gen/browser}
@@ -48,5 +54,5 @@ rm -rf "$out/web"
 mkdir -p "$out/web/cui"
 cp "$root/examples/web/index.html" "$out/web/"
 for f in mjs wasm wasm.trace wasm.map worker.mjs sqlite3.wasm; do cp "$out/www/todo-cui.$f" "$out/web/"; done
-cp "$bindings/cui.bindings.mjs" "$bindings/cui-panel.bindings.mjs" "$out/web/cui/"
+cp "$bindings/cui.bindings.mjs" "$bindings/cui-panel.bindings.mjs" "$bindings/cui-webgl.bindings.mjs" "$out/web/cui/"
 echo "web: $out/web/index.html"

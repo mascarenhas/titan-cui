@@ -6,13 +6,14 @@
   Files next to this page:
     todo-cui.mjs, todo-cui.wasm, todo-cui.wasm.trace, todo-cui.worker.mjs,
     todo-cui.sqlite3.wasm (the image; todo-cui.wasm.map is optional)
-    cui/cui.bindings.mjs, cui/cui-panel.bindings.mjs                           (from titan-cui-browser:
-                                                                               <tree>/lib/titan-browser/0.6/cui/)
+    cui/cui.bindings.mjs, cui/cui-panel.bindings.mjs, cui/cui-webgl.bindings.mjs
+      (from titan-cui-browser: <tree>/lib/titan-browser/0.6/cui/)
 
   The page owns the canvas and the hidden IME textarea and lends exactly those
   two elements to the app (the confined panel profile): the app gets no
-  document access. Serve over HTTP(S) with cross-origin isolation, which the
-  SQLite storage worker needs:
+  document access. It adds the WebGL2 grants only where the browser has
+  WebGL2; elsewhere the app draws with Canvas 2D. Serve over HTTP(S) with
+  cross-origin isolation, which the SQLite storage worker needs:
     Cross-Origin-Opener-Policy: same-origin
     Cross-Origin-Embedder-Policy: require-corp
 -->
@@ -40,19 +41,29 @@ import * as panel from "./cui/cui-panel.bindings.mjs";
 const app = document.getElementById("app");
 const roots = { canvas: app.querySelector("canvas"), textarea: app.querySelector("textarea") };
 // Approve exactly the global prototypes each module says it needs.
-const { bindings, reflection } = cui.composeBindings([
+const generated = [
   cui.createGenerated(roots, { allowAmbient: cui.requestedGlobalAnchors }),
   panel.createGenerated(roots, { allowAmbient: panel.requestedGlobalAnchors }),
-]);
+];
+if (globalThis.WebGL2RenderingContext) {
+  const webgl = await import("./cui/cui-webgl.bindings.mjs");
+  generated.push(webgl.createGenerated(roots, { allowAmbient: webgl.requestedGlobalAnchors }));
+}
+const { bindings, reflection } = cui.composeBindings(generated);
 const instance = create({
   bindings, reflection,
   // The database survives reloads in the Origin Private File System.
   vfs: { mounts: { "/data": { backend: "opfs", directory: "todo-cui" } } },
 });
-await instance.initialize();
-const status = await instance.run(["--db", "/data/todo.sqlite3"]);
-await instance.dispose();
-if (status !== 0) console.warn(`todo-cui exited with status ${status}`);
+const text = bytes => new TextDecoder().decode(bytes ?? new Uint8Array());
+try {
+  // Resolves when the user's session ends (main returns), not when the UI is up.
+  const result = await instance.run(["--db", "/data/todo.sqlite3"]);
+  if (result.kind === "failed") console.error(`todo-cui failed: ${text(result.bytes)}\n${text(result.trace)}`);
+  else if (result.status !== 0) console.warn(`todo-cui ${result.kind} with status ${result.status}`);
+} finally {
+  await instance.dispose();
+}
 </script>
 </body>
 </html>

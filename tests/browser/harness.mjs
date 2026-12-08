@@ -101,6 +101,7 @@ export class Page {
     this.console = [];
     this.errors = [];
     this.notes = [];
+    this.closed = false;
   }
   send(method, params = {}) { return this.h.cdp.send(method, params, this.sessionId); }
 
@@ -190,7 +191,12 @@ export class Page {
 
   /** Event listeners registered on the element `selector` (DOMDebugger). */
   async listeners(selector) {
-    const r = await this.send("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(selector)})` });
+    return this.listenersOf(`document.querySelector(${JSON.stringify(selector)})`);
+  }
+
+  /** Event listeners registered on the object `expression` evaluates to (DOMDebugger). */
+  async listenersOf(expression) {
+    const r = await this.send("Runtime.evaluate", { expression });
     if (!r.result.objectId) return null;
     const l = await this.send("DOMDebugger.getEventListeners", { objectId: r.result.objectId });
     await this.send("Runtime.releaseObject", { objectId: r.result.objectId });
@@ -205,7 +211,21 @@ export class Page {
     }
   }
 
+  /** The program's outcome: `{ status, result, failure }` from window.__cui. */
+  async outcome() {
+    return this.eval("window.__cui ? { status: window.__cui.status, result: window.__cui.result, failure: window.__cui.failure } : null");
+  }
+
+  /** Disposes the instance and waits for that to finish (durable mounts flushed). */
+  async dispose(timeout = 20000) {
+    await this.eval(`Promise.race([window.__cui.dispose(), new Promise((_, no) => setTimeout(() => no(new Error("dispose timed out")), ${timeout}))])`);
+  }
+
+  /** Disposes the instance when the page has one (best effort), then closes the target. */
   async close() {
+    if (this.closed) return;
+    this.closed = true;
+    try { if (await this.eval("Boolean(window.__cui && window.__cui.instance)")) await this.dispose(10000); } catch {}
     try { await this.h.cdp.send("Target.closeTarget", { targetId: this.targetId }); } catch {}
   }
 }

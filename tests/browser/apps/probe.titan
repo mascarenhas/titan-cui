@@ -6,6 +6,13 @@
 --   image       an image create/update/close cycle across frames (texture iface)
 --   overlay     create { overlay = true } with one button
 --   denied      a manifest-absent member through the mount binding must raise
+--   clock       a second Task asks for a redraw, then a wakeup in 1.5 s, through
+--               the App's Context (no input): redraw-frame=, wake-frame after_ms= cui_ms=
+--   failclose   CUI_TEST_FAIL_RETIRE=close: close() raises, yet the App retires and
+--               create works again: close-error=, closed=, reopened
+--   failreap    CUI_TEST_FAIL_RETIRE=reaper: an abandoned App whose reaper cannot be
+--               woken; the next create closes its registrations: dropped, reopened
+-- Every mode also prints size=WxH whenever the App's drawing size changes.
 -- @module probe
 
 local cui = import "cui"
@@ -33,11 +40,22 @@ record State
   frames: integer
   last_text: string
   last_held: string
+  last_size: string
   const rects: {string: string}
 end
 
 local function new_state(): State
-  return { text = cui.TextBuffer(nil, 256), clicks = 0, notify = false, frames = 0, last_text = "", last_held = "", rects = {} }
+  return { text = cui.TextBuffer(nil, 4096), clicks = 0, notify = false, frames = 0, last_text = "", last_held = "",
+           last_size = "", rects = {} }
+end
+
+local function print_size(a: app.App, s: State)
+  const v = a:size()
+  const text = strings.format("%dx%d", math.tointeger(math.floor(v.x)) or 0, math.tointeger(math.floor(v.y)) or 0)
+  if text ~= s.last_size then
+    s.last_size = text
+    io.print("size=" .. text)
+  end
 end
 
 -- Prints a widget's rect (CSS pixels) whenever it changes, once layout has placed it.
@@ -106,6 +124,7 @@ local function basic(a: app.App, shot: boolean): integer
   local shots = 0
   while a:frame() do
     scene(a:ui(), s)
+    print_size(a, s)
     for i = 1, #trace_log do io.print(trace_log[i]) end
     for i = #trace_log, 1, -1 do trace_log[i] = nil end
     if shot and shots == 0 and s.frames < 3 then a:request_redraw() end
@@ -235,6 +254,93 @@ local function lost_cycle(a: app.App): integer
   return 0
 end
 
+--- What the clock mode's helper Task asked for, and when.
+record Clock
+  redraw_at: integer
+  wake_at: integer
+end
+
+-- P2C-2: requests through the App's Context from another Task wake a parked
+-- App; the frame after a long sleep sees CUI's clock advance by the whole interval.
+local function clock(a: app.App): integer
+  const ui = a:ui()
+  const c = Clock { redraw_at = 0, wake_at = 0 }
+  const helper = async.run<|integer, value|>(function (): integer
+    timer.sleep(1500)
+    c.redraw_at = timer.monotonic_ns()
+    ui:request_redraw()
+    timer.sleep(1500)
+    c.wake_at = timer.monotonic_ns()
+    ui:request_wakeup(1.5)
+    return 0
+  end)
+  defer helper:cancel()
+  local last_time = 0.0
+  local frames = 0
+  while a:frame() do
+    frames = frames + 1
+    const now = timer.monotonic_ns()
+    const t = ui:time()
+    if c.redraw_at > 0 then
+      io.print(strings.format("redraw-frame after_ms=%d", (now - c.redraw_at) // 1000000))
+      c.redraw_at = 0
+    end
+    if c.wake_at > 0 then
+      io.print(strings.format("wake-frame after_ms=%d cui_ms=%d", (now - c.wake_at) // 1000000,
+        math.tointeger(math.floor((t - last_time) * 1000.0)) or -1))
+      c.wake_at = 0
+    end
+    last_time = t
+    controls.text(ui, "clock " .. frames)
+  end
+  return 0
+end
+
+local function operation_of(e: value): string
+  if e is cui.Error then
+    const ce: cui.Error = e
+    return ce.operation
+  end
+  return "other"
+end
+
+-- P2C-6: a release failing during close does not keep the App open.
+local function failclose(): integer
+  const a = app.create { title = "failclose", width = 320, height = 200 }
+  frames(a, 2)
+  io.print("still=2")
+  timer.sleep(500)
+  do
+    a:close()
+    io.print("close-error=none")
+  catch
+    io.print("close-error=" .. operation_of(error))
+  end
+  io.print("closed=" .. (a:is_closed() and "yes" or "no"))
+  timer.sleep(500)
+  const b = app.create { title = "reopen", width = 320, height = 200 }
+  defer b:close()
+  frames(b, 2)
+  io.print("reopened")
+  while b:frame() do controls.text(b:ui(), "reopened") end
+  return 0
+end
+
+-- P2C-6: an abandoned App whose reaper cannot be woken still releases the gate.
+local function failreap(): integer
+  open_and_drop()
+  gc.collect()
+  gc.collect()
+  io.print("dropped")
+  timer.sleep(1000)
+  const b = app.create { title = "reopen", width = 320, height = 200 }
+  defer b:close()
+  frames(b, 2)
+  io.print("reopened")
+  while b:frame() do controls.text(b:ui(), "reopened") end
+  return 0
+end
+
 local function denied(): integer
   const a = app.create { title = "denied", width = 320, height = 200 }
   defer a:close()
@@ -263,6 +369,8 @@ function main(args: {string}): integer
   if #args >= 1 then mode = args[1] end
   if mode == "abandon" then return abandon() end
   if mode == "denied" then return denied() end
+  if mode == "failclose" then return failclose() end
+  if mode == "failreap" then return failreap() end
   const a = app.create { title = "probe", width = 480, height = 360, overlay = mode == "overlay" }
   defer a:close()
   if mode == "trace" then
@@ -278,5 +386,6 @@ function main(args: {string}): integer
   end
   if mode == "image" then return image_cycle(a) end
   if mode == "lost" then return lost_cycle(a) end
+  if mode == "clock" then return clock(a) end
   return basic(a, mode == "screenshot")
 end

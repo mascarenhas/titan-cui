@@ -1,0 +1,76 @@
+-- Browser platform services (browser only, private to module `cui`): CUI's
+-- `cui_platform_iface` hooks. They run inside CUI calls with no Lua state, so
+-- they are plain C-ABI foreign functions that only record what CUI asked for
+-- in the App's `cui_web_platform` (declared in cui_web_platform.h); the App
+-- applies it to the page after the frame.
+
+-- set_clipboard: keeps a C copy of the text until the App forwards it.
+local foreign function web_set_clipboard(user: *void, utf8: const *char)
+  local p = user as *cui_web_platform
+  if p == nil then return end
+  if utf8 == nil then return end
+  local n: size_t = ffi.strlen(utf8)
+  if n + 1 > p.clip_out_cap then
+    local grown = ffi.realloc(p.clip_out, n + 1) as *char
+    if grown == nil then
+      p.clip_out_failed = 1
+      return
+    end
+    p.clip_out = grown
+    p.clip_out_cap = n + 1
+  end
+  ffi.memcpy(p.clip_out, utf8, n + 1)
+  p.clip_out_pending = 1
+end
+
+-- get_clipboard: the paste the input queue is serving ("" otherwise).
+local foreign function web_get_clipboard(user: *void): const *char
+  local p = user as *cui_web_platform
+  if p == nil then return "" end
+  if p.clip_in == nil then return "" end
+  return p.clip_in
+end
+
+local foreign function web_set_cursor(user: *void, cursor: cui_cursor)
+  local p = user as *cui_web_platform
+  if p == nil then return end
+  local c: int = cursor as int
+  if p.cursor == c then return end
+  p.cursor = c
+  p.cursor_pending = 1
+end
+
+local foreign function web_set_text_input_rect(user: *void, caret: cui_rect)
+  local p = user as *cui_web_platform
+  if p == nil then return end
+  if p.caret.x == caret.x then
+    if p.caret.y == caret.y then
+      if p.caret.w == caret.w then
+        if p.caret.h == caret.h then return end
+      end
+    end
+  end
+  p.caret = caret
+  p.caret_pending = 1
+end
+
+--- Installs the hooks on `raw`, recording into `p` (CUI copies the iface; `p`
+-- must outlive the context).
+local function web_platform_install(raw: foreign *cui_ctx, p: foreign *cui_web_platform)
+  local iface = foreign cui_platform_iface.new()
+  iface.user = p
+  iface.set_clipboard = web_set_clipboard
+  iface.get_clipboard = web_get_clipboard
+  iface.set_cursor = web_set_cursor
+  iface.set_text_input_rect = web_set_text_input_rect
+  ffi.cui_set_platform(raw, iface)
+end
+
+--- Frees what the hooks allocated (idempotent, allocation-free, never raises).
+local function web_platform_release(p: foreign *cui_web_platform)
+  ffi.free(p.clip_out)
+  p.clip_out = nil
+  p.clip_out_cap = 0
+  p.clip_out_pending = 0
+  p.clip_in = nil
+end

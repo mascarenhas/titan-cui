@@ -9,23 +9,66 @@ local record SwPresenter
   local sw: foreign *cui_sw_renderer
   local const ctx2d: browser.BrowserHandle
   local const overlay: boolean
+  -- Rendered premultiplied frame and (overlay) its straight-alpha staging copy,
+  -- `width` x `height` pixels; NO_PIXELS (and width 0) before the first frame
+  -- and after `destroy`. (Not `owned unsigned char[]?`: titanc 97edc583 rejects
+  -- a narrowed owned-array option as a `foreign *T` argument and stops with an
+  -- internal error on one passed as `void *`.)
   local src: owned unsigned char[]
   local stage: owned unsigned char[]
+  local staged: boolean
   local width: integer
   local height: integer
   local full: boolean
 end
 
-local function sw_destroy_renderer(sw: foreign *cui_sw_renderer)
-  if sw ~= nil then ffi.cui_sw_destroy(sw) end
+-- The empty buffer a presenter without a frame holds: shared, never written,
+-- so `destroy` releases the frame buffers without allocating.
+local NO_PIXELS: owned unsigned char[] = foreign unsigned char.new_array(4)
+
+-- Straight-alpha copy of the rectangle (x, y, w, h) of the premultiplied RGBA
+-- image `src` into `dst` (both `width` pixels wide); `src` is not modified.
+-- The caller keeps the rectangle inside an image of at most MAX_PIXEL_BYTES.
+local foreign function unpremultiply_rect(dst: *unsigned char, src: const *unsigned char, width: int,
+                                          x: int, y: int, w: int, h: int)
+  local row: int = y
+  while row < y + h do
+    local i: int = (row * width + x) * 4
+    local last: int = i + w * 4
+    while i < last do
+      local a: int = src[i + 3] as int
+      if a == 255 then
+        dst[i] = src[i]
+        dst[i + 1] = src[i + 1]
+        dst[i + 2] = src[i + 2]
+        dst[i + 3] = 255
+      elseif a == 0 then
+        dst[i] = 0
+        dst[i + 1] = 0
+        dst[i + 2] = 0
+        dst[i + 3] = 0
+      else
+        local half: int = a / 2
+        local c: int = 0
+        while c < 3 do
+          local v: int = ((src[i + c] as int) * 255 + half) / a
+          if v > 255 then v = 255 end
+          dst[i + c] = v as unsigned char
+          c = c + 1
+        end
+        dst[i + 3] = a as unsigned char
+      end
+      i = i + 4
+    end
+    row = row + 1
+  end
 end
 
 --- A software presenter putting frames on `ctx2d`. `overlay`: keep alpha
 -- (transparent clear; straight-alpha staging for `putImageData`).
 local function sw_presenter_new(ctx2d: browser.BrowserHandle, overlay: boolean): SwPresenter
-  -- Placeholder buffers until the first frame sizes them (width 0 means none yet).
-  const p = SwPresenter { sw = nil, ctx2d = ctx2d, overlay = overlay, src = foreign unsigned char.new_array(4),
-                          stage = foreign unsigned char.new_array(4), width = 0, height = 0, full = true }
+  const p = SwPresenter { sw = nil, ctx2d = ctx2d, overlay = overlay, src = NO_PIXELS, stage = NO_PIXELS,
+                          staged = false, width = 0, height = 0, full = true }
   const sw = ffi.cui_sw_create()
   if sw == nil then raise Error { operation = "app.create", message = "cui_sw_create failed" } end
   p.sw = sw
@@ -44,6 +87,29 @@ local function SwPresenter:create_context(theme: ThemeMode?, accent: Accent?): f
   return ffi.cui_create(desc)
 end
 
+--- The frame buffer for a W x H frame: the current one, or a new one that the
+-- incremental renderer redraws in full (dropping the old staging buffer).
+local function SwPresenter:frame_buffer(W: integer, H: integer): owned unsigned char[]
+  if W == self.width and H == self.height then return self.src end
+  const fresh: owned unsigned char[] = foreign unsigned char.new_array(4 * W * H)
+  self.src = fresh
+  self.stage = NO_PIXELS
+  self.staged = false
+  self.width = W
+  self.height = H
+  self.full = true
+  return fresh
+end
+
+--- The overlay staging buffer for the current W x H frame.
+local function SwPresenter:stage_buffer(W: integer, H: integer): owned unsigned char[]
+  if self.staged then return self.stage end
+  const fresh: owned unsigned char[] = foreign unsigned char.new_array(4 * W * H)
+  self.stage = fresh
+  self.staged = true
+  return fresh
+end
+
 --- Renders `dd` at its own pixel size and puts the damaged part on the canvas.
 local function SwPresenter:present(dd: foreign const *cui_draw_data)
   const sw = self.sw
@@ -53,17 +119,14 @@ local function SwPresenter:present(dd: foreign const *cui_draw_data)
   if W < 1 or H < 1 or W > MAX_SIDE or H > MAX_SIDE or 4 * W * H > MAX_PIXEL_BYTES then
     raise Error { operation = "app.present", message = "invalid frame size " .. W .. "x" .. H }
   end
-  if W ~= self.width or H ~= self.height then
-    -- A new buffer: the incremental renderer redraws everything into it.
-    self.src = foreign unsigned char.new_array(4 * W * H)
-    if self.overlay then self.stage = foreign unsigned char.new_array(4 * W * H) end
-    self.width = W
-    self.height = H
-    self.full = true
-  end
-  const src = self.src
-  local frame = foreign cui_draw_data.new()
-  ffi.cui_web_draw_data_copy(frame, dd, self.overlay)
+  const src = self:frame_buffer(W, H)
+  -- The surface's clear colour: transparent for overlays, else the theme's opaque.
+  const cr, cg, cb, ca = surface_clear(dd, self.overlay)
+  local frame = foreign cui_draw_data {
+    vertices = dd.vertices, vertex_count = dd.vertex_count, indices = dd.indices, index_count = dd.index_count,
+    commands = dd.commands, command_count = dd.command_count, width_px = W, height_px = H,
+    clear_color = foreign cui_color { r = cr, g = cg, b = cb, a = ca }, font_atlas = dd.font_atlas,
+  }
   ffi.cui_sw_render(sw, frame, src, W, H, 4 * W, ffi.CUI_SW_RGBA)
   local dx: foreign int = 0
   local dy: foreign int = 0
@@ -71,26 +134,26 @@ local function SwPresenter:present(dd: foreign const *cui_draw_data)
   local dh: foreign int = H
   if not ffi.cui_sw_last_damage(sw, dx, dy, dw, dh) then
     if not self.full then return end
-    dx = 0
-    dy = 0
-    dw = W
-    dh = H
   end
-  if self.full then
-    dx = 0
-    dy = 0
-    dw = W
-    dh = H
+  local x: integer = dx
+  local y: integer = dy
+  local w: integer = dw
+  local h: integer = dh
+  if self.full or x < 0 or y < 0 or w < 0 or h < 0 or x + w > W or y + h > H then
+    x = 0
+    y = 0
+    w = W
+    h = H
   end
   self.full = false
-  if dw <= 0 or dh <= 0 then return end
+  if w == 0 or h == 0 then return end
   if self.overlay then
-    const stage = self.stage
-    ffi.cui_web_unpremultiply_rect(stage, src, W, dx, dy, dw, dh)
-    browser.canvas_put_image_data_u8(self.ctx2d, stage, W, H, 0, 0, dx, dy, dw, dh)
+    const stage = self:stage_buffer(W, H)
+    unpremultiply_rect(stage, src, W, x, y, w, h)
+    browser.canvas_put_image_data_u8(self.ctx2d, stage, W, H, 0, 0, x, y, w, h)
   else
     -- Opaque frames: alpha is 255 everywhere, so premultiplied equals straight.
-    browser.canvas_put_image_data_u8(self.ctx2d, src, W, H, 0, 0, dx, dy, dw, dh)
+    browser.canvas_put_image_data_u8(self.ctx2d, src, W, H, 0, 0, x, y, w, h)
   end
 end
 
@@ -114,13 +177,14 @@ local function SwPresenter:invalidate()
   self.full = true
 end
 
---- Releases the renderer and buffers (idempotent, allocation-free).
+--- Releases the renderer and buffers (idempotent, allocation-free, never raises).
 local function SwPresenter:destroy()
   const sw = self.sw
   self.sw = nil
-  sw_destroy_renderer(sw)
-  self.src = foreign unsigned char.new_array(4)
-  self.stage = foreign unsigned char.new_array(4)
+  if sw ~= nil then ffi.cui_sw_destroy(sw) end
+  self.src = NO_PIXELS
+  self.stage = NO_PIXELS
+  self.staged = false
   self.width = 0
   self.height = 0
 end

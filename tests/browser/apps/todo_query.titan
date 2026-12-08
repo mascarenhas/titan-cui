@@ -1,0 +1,20 @@
+--- Browser test app for BW-6: lists the todo-cui database through the example's
+-- own model (`examples/todo-cui/store.titan`), one `row=<title>|<open|done>`
+-- line per item, then `rows=<n>`.
+-- @module todo_query
+
+local store = import "store"
+local io = import "io"
+
+function main(args: {string}): integer
+  local path = "/data/todo.sqlite3"
+  if #args >= 1 then path = args[1] end
+  const s = store.open(path)
+  defer s:close()
+  const items = s:load()
+  for i = 1, #items do
+    io.print("row=" .. items[i].title .. "|" .. (items[i].done and "done" or "open"))
+  end
+  io.print("rows=" .. #items)
+  return 0
+end

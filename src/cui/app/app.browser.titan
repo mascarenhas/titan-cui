@@ -41,9 +41,6 @@ local const CLIPBOARD_ROOT: string = "__dts_cui_2eclipboard_root_clipboard"
 local const DEFAULT_WIDTH: integer = 1080
 local const DEFAULT_HEIGHT: integer = 720
 
--- Largest frame interval reported to CUI (seconds).
-local const MAX_DT: float = 0.25
-
 -- CUI_ACCENT names, in cui_accent order (as cui_app_create reads them).
 local const ACCENT_NAMES: {string} = { "neutral", "violet", "blue", "green", "amber", "orange", "coral", "rose" }
 
@@ -57,13 +54,26 @@ local record Link
 end
 
 --- The host registrations of one App (DOM listeners, resize observer,
--- animation frames, the clipboard write). Owned outside the App's reference
--- cycle: a finalizer cannot call into the host, so an abandoned App hands its
--- Hold to the reaper (below), which closes it from an ordinary Task.
+-- animation frames, the clipboard write) and the Task that reaps them. Owned
+-- outside the App's reference cycle and allocated with the App, so handing
+-- them over never needs an allocation:
+-- - `close` closes them directly;
+-- - an abandoned App's finalizer, which may not call the host, wakes the
+--   reaper: a Task armed at `create`, parked until then, that closes them at
+--   the scheduler's next turn, whether or not the page sends another event;
+-- - when the App's owner Task ends first, its terminal listener closes them
+--   (nothing can draw the App any more), so an App that is never closed or
+--   collected does not keep the Runtime running.
 local record Hold
   local const requests: {browser.BrowserRequest}
   local raf: browser.BrowserRequest?
   local clip: browser.BrowserRequest?
+  local const token: async.ResumeToken
+  local reaper: async.Task<|integer, value|>?
+  local unlisten: (function())?
+  local parked: boolean
+  local abandoned: boolean
+  local closed: boolean
 end
 
 --- A canvas and its UI context.
@@ -91,6 +101,7 @@ record App
   local pinned_w: boolean
   local pinned_h: boolean
   local gl: cui.GlPresenter?
+  local glctx: browser.BrowserHandle?
   local soft: cui.SwPresenter?
   local const hold: Hold
   local raf_gen: integer
@@ -99,9 +110,14 @@ record App
   local helper_gen: integer
   local helper_deadline: integer
   local deadline_ns: integer
+  local wake_secs: float
+  local replan: boolean
   local css_w: float
   local css_h: float
   local dpr: float
+  local view_w: float
+  local view_h: float
+  local view_dpr: float
   local has_size: boolean
   local size_dirty: boolean
   local size_error: string?
@@ -116,6 +132,7 @@ record App
   local last_ns: integer
   local frames: integer
   local raf_ticks: integer
+  local const fail_retire: string?
 end
 
 -- Open Apps by id, weakly (see the module initializer): an App nobody
@@ -125,6 +142,16 @@ local apps: {value: value} = {}
 local next_app_id: integer = 0
 -- Decision 23: one open App per instance.
 local app_active: boolean = false
+-- Test-only: CUI_TEST_FAIL_RETIRE=close|reaper makes the first retirement of
+-- that kind fail at its first release (the browser gates check what survives).
+local retire_failure_injected: boolean = false
+
+local function inject_retire_failure(app_kind: string?, kind: string)
+  if app_kind == kind and not retire_failure_injected then
+    retire_failure_injected = true
+    raise cui.Error { operation = "app.close", message = "injected retirement failure (CUI_TEST_FAIL_RETIRE=" .. kind .. ")" }
+  end
+end
 
 -- The calling Task, or nil outside a Task.
 local function current_task(): async.Task<|value, value|>?
@@ -177,7 +204,10 @@ local function App:close_raf()
   close_request(r)
 end
 
+-- Closes every registration in `hold` (idempotent, never raises, allocates
+-- nothing).
 local function close_hold(hold: Hold)
+  hold.closed = true
   const raf? = hold.raf
   hold.raf = nil
   close_request(raf)
@@ -191,33 +221,36 @@ local function close_hold(hold: Hold)
   end
 end
 
--- Holds of abandoned Apps, waiting for the reaper.
-local graveyard: {Hold} = {}
-local reaping: boolean = false
-
-local function drain_graveyard()
-  while #graveyard > 0 do
-    const hold = graveyard[#graveyard]
-    graveyard[#graveyard] = nil
-    close_hold(hold)
-  end
+-- Lets the reaper finish: after `close_hold`, or (from a finalizer) to close
+-- an abandoned App's registrations. A reaper not yet parked sees the flags.
+local function wake_reaper(hold: Hold)
+  const reaper? = hold.reaper
+  if hold.parked and reaper ~= nil then reaper:resume(hold.token) end
 end
 
--- Called from a finalizer: queues the reaper, a one-shot Task that closes the
--- abandoned registrations at the scheduler's next turn, whether or not the
--- page ever delivers another event. Scheduling never calls the host. If it
--- cannot be scheduled, the next `create` drains the graveyard first.
-local function schedule_reaper()
-  if reaping then return end
-  reaping = true
-  do
-    async.run<|integer, value|>(function(): integer
-      reaping = false
-      drain_graveyard()
-      return 0
-    end)
+local function reap(hold: Hold): integer
+  hold.parked = true
+  if not hold.closed and not hold.abandoned then
+    async.suspend(hold.token, nil)
   catch
-    reaping = false
+  end
+  hold.parked = false
+  hold.reaper = nil
+  close_hold(hold)
+  return 0
+end
+
+-- An abandoned App's registrations whose reaper could not be woken; the next
+-- `create` closes them (its owner's terminal listener may come first).
+local stranded: Hold? = nil
+
+local function close_stranded()
+  const hold? = stranded
+  stranded = nil
+  if hold ~= nil then
+    close_hold(hold)
+    wake_reaper(hold)
+  catch
   end
 end
 
@@ -226,36 +259,82 @@ end
 local function App:detach_host()
   self:cancel_helper()
   self.raf_gen = self.raf_gen + 1
-  close_hold(self.hold)
+  inject_retire_failure(self.fail_retire, "close")
+  const hold = self.hold
+  const unlisten? = hold.unlisten
+  hold.unlisten = nil
+  close_hold(hold)
+  if unlisten ~= nil then unlisten() end
 end
 
 -- The only teardown path for an explicit close. Order: detach host listeners,
 -- destroy queued textures through the live renderer, detach the Context (which
 -- unhooks input), destroy CUI unpublished, then delete GL objects while the GL
 -- context is valid, remove the elements the App created, release handles, and
--- admit the next `create` (Decision 23).
+-- admit the next `create` (Decision 23). Every step runs even when an earlier
+-- one raises, the native context and the gate are released last whatever
+-- happened, and the first failure is raised after that, with its trace.
 local function retire_app(app: App)
   if app.phase == PHASE_CLOSING or app.phase == PHASE_CLOSED then return end
   app.phase = PHASE_CLOSING
-  app:wake()
-  app:detach_host()
+  local failed = false
+  local first: value = nil
+  local first_trace = ""
+  do
+    app:wake()
+    app:detach_host()
+  catch
+    failed = true
+    first = error
+    first_trace = traceback
+  end
   apps[app.link.id] = nil
   const raw = app.raw
   app.raw = nil
   if raw ~= nil then
     cui.host_begin(app.ctx)
-    do cui.destroy_textures_published(app.ctx) catch end
+    cui.destroy_textures_published(app.ctx)
+  catch
+    if not failed then
+      failed = true
+      first = error
+      first_trace = traceback
+    end
   end
-  cui.detach(app.ctx)
+  do
+    cui.detach(app.ctx)
+  catch
+    if not failed then
+      failed = true
+      first = error
+      first_trace = traceback
+    end
+  end
   if raw ~= nil then ffi.cui_destroy(raw) end
-  cui.release_detached(app.ctx)
+  do
+    cui.release_detached(app.ctx)
+  catch
+    if not failed then
+      failed = true
+      first = error
+      first_trace = traceback
+    end
+  end
   const gl? = app.gl
   app.gl = nil
-  if gl ~= nil then gl:destroy() end
+  if gl ~= nil then
+    gl:destroy()
+  catch
+    if not failed then
+      failed = true
+      first = error
+      first_trace = traceback
+    end
+  end
   const soft? = app.soft
   app.soft = nil
   if soft ~= nil then soft:destroy() end
-  ffi.cui_web_platform_release(app.platform)
+  cui.web_platform_release(app.platform)
   app.input:clear()
   if app.created then
     const canvas? = app.canvas
@@ -269,12 +348,14 @@ local function retire_app(app: App)
     catch
     end
   end
+  close_handle(app.glctx)
   close_handle(app.canvas_style)
   close_handle(app.textarea_style)
   close_handle(app.canvas)
   close_handle(app.textarea)
   close_handle(app.container)
   close_handle(app.clipboard)
+  app.glctx = nil
   app.canvas_style = nil
   app.textarea_style = nil
   app.canvas = nil
@@ -284,36 +365,44 @@ local function retire_app(app: App)
   app.link.abandoned = true
   app.phase = PHASE_CLOSED
   app_active = false
+  -- The reaper ends; it closes whatever an earlier failure left registered.
+  do wake_reaper(app.hold) catch end
+  if failed then raise first, first_trace end
 end
 
 -- An App dropped without `close`: collected deterministically at the next
 -- collection after its last reference goes, whether or not the host ever
--- delivers another event. Detaches every listener, destroys the native
+-- delivers another event. Wakes its reaper (no host call here: a finalizer can
+-- run inside any host call; nothing here allocates), destroys the native
 -- context unpublished (texture callbacks are refused and touch nothing), and
--- admits the next `create`. GL objects and created elements are released
--- with their handles (each handle has its own finalizer); `close` is the
--- supported path and also deletes GL objects and removes the elements.
+-- admits the next `create`. GL objects and created elements are released with
+-- their handles (each handle has its own finalizer); `close` is the supported
+-- path and also deletes GL objects and removes the elements.
 local function finalize_app(candidate: value)
   const app: App = candidate
   if app.phase == PHASE_CLOSING or app.phase == PHASE_CLOSED then return end
   app.phase = PHASE_CLOSING
   app.link.abandoned = true
-  -- No host call here (a finalizer can run inside any host call): the Hold
-  -- goes to the reaper. The helper Task, if any, wakes, finds no App and ends.
-  graveyard[#graveyard + 1] = app.hold
-  schedule_reaper()
+  const hold = app.hold
+  hold.abandoned = true
+  do
+    inject_retire_failure(app.fail_retire, "reaper")
+    wake_reaper(hold)
+  catch
+    stranded = hold
+  end
   const raw = app.raw
   app.raw = nil
-  cui.detach(app.ctx)
+  do cui.detach(app.ctx) catch end
   if raw ~= nil then ffi.cui_destroy(raw) end
-  cui.release_detached(app.ctx)
+  do cui.release_detached(app.ctx) catch end
   const gl? = app.gl
   app.gl = nil
   if gl ~= nil then gl:forget() end
   const soft? = app.soft
   app.soft = nil
   if soft ~= nil then soft:destroy() end
-  ffi.cui_web_platform_release(app.platform)
+  cui.web_platform_release(app.platform)
   app.phase = PHASE_CLOSED
   app_active = false
 end
@@ -383,10 +472,10 @@ end
 
 -- Sizing ------------------------------------------------------------------------
 
--- A resize report (CSS pixels, device pixel ratio). The canvas carries
--- `contain: size`, so its backing store never feeds back into its layout; a
--- dimension the host left unsized collapses to 0 and is pinned to the App's
--- fallback CSS size instead.
+-- A resize report (CSS pixels, device pixel ratio): the pending size, applied
+-- before the next frame. The canvas carries `contain: size`, so its backing
+-- store never feeds back into its layout; a dimension the host left unsized
+-- collapses to 0 and is pinned to the App's fallback CSS size instead.
 local function App:on_resize(cw: float, ch: float, dpr: float)
   if cw <= 0.0 and not self.pinned_w then
     self.pinned_w = true
@@ -404,19 +493,28 @@ local function App:on_resize(cw: float, ch: float, dpr: float)
   self:wake()
 end
 
--- Applies the last resize before a frame begins: validates the physical size
--- before any allocation or C call, then sizes the backing store.
+-- Applies the pending size before a frame begins: validates its physical
+-- size before any allocation or C call, then commits it (the metrics frames
+-- use) and sizes the backing store. A size outside 1..16384 pixels per side is
+-- rejected and the committed metrics stay: frames keep drawing at the last
+-- valid size (the page scales the canvas) until a valid size arrives. With no
+-- valid size yet, `size_error` makes the frame loop raise.
 local function App:apply_size()
   if not self.size_dirty then return end
   self.size_dirty = false
   const W = cui.physical_px(self.css_w, self.dpr)
   const H = cui.physical_px(self.css_h, self.dpr)
   if W == 0 or H == 0 or 4 * W * H > 2147483647 then
-    self.size_error = "canvas size " .. self.css_w .. "x" .. self.css_h .. " at device pixel ratio " .. self.dpr
-      .. " is outside 1..16384 pixels per side"
+    if not self.has_size then
+      self.size_error = "canvas size " .. self.css_w .. "x" .. self.css_h .. " at device pixel ratio " .. self.dpr
+        .. " is outside 1..16384 pixels per side"
+    end
     return
   end
   self.size_error = nil
+  self.view_w = self.css_w
+  self.view_h = self.css_h
+  self.view_dpr = self.dpr
   self.has_size = true
   if W ~= self.width_px or H ~= self.height_px then
     const canvas? = self.canvas
@@ -479,9 +577,7 @@ local function App:present()
   const dd = ffi.cui_get_draw_data(raw)
   const gl? = self.gl
   if gl ~= nil then
-    local frame = foreign cui_draw_data.new()
-    ffi.cui_web_draw_data_copy(frame, dd, self.overlay)
-    gl:render(frame, 0, 0, true)
+    gl:render(dd, 0, 0, true, self.overlay)
   else
     const soft? = self.soft
     if soft ~= nil then soft:present(dd) end
@@ -496,6 +592,14 @@ local function link_app(link: Link): App?
   const v = apps[link.id]
   if v == nil then return nil end
   return v as App
+end
+
+-- The Context's waker (I1): `ui:request_redraw()` or `ui:request_wakeup(s)`
+-- from any Task, after CUI took the request. Re-plans to the earliest deadline
+-- at the next wait. Never waits or raises.
+local function App:context_wake()
+  self.replan = true
+  self:wake()
 end
 
 local function App:abort(message: string)
@@ -691,10 +795,13 @@ local function context_options(alpha: boolean, webgl: boolean): browser.BrowserO
   return o
 end
 
--- Picks the presenter: WebGL2 unless software is asked for or WebGL2 is
--- unavailable (`RENDERER_OPENGL` then fails instead of falling back). As
--- natively, the instance environment's CUI_RENDERER=software|opengl overrides
--- an automatic choice.
+-- Picks the presenter: WebGL2 when the canvas gives a WebGL2 context, else
+-- Canvas 2D (`RENDERER_OPENGL` fails instead of falling back). As natively,
+-- the instance environment's CUI_RENDERER=software|opengl overrides an
+-- automatic choice. The page composes cui-webgl.bindings.mjs wherever the
+-- browser has WebGL2: once a canvas gave out a WebGL2 context it never gives
+-- out a 2D one, so missing WebGL2 grants fail `create` (the presenter rolls
+-- back and raises `app.create`) rather than falling back.
 local function App:make_presenter(canvas: browser.BrowserHandle, renderer: RendererKind?)
   local want = renderer or RENDERER_AUTO
   if want == RENDERER_AUTO or want == RENDERER_GPU then
@@ -709,6 +816,7 @@ local function App:make_presenter(canvas: browser.BrowserHandle, renderer: Rende
     const gl? = handle_result(canvas:invoke("getContext", BV.is_string("webgl2"),
                                             BV.is_options(context_options(self.overlay, true))))
     if gl ~= nil then
+      self.glctx = gl
       self.gl = cui.gl_presenter_new(self.ctx, gl)
       return
     end
@@ -761,27 +869,42 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
   if backdrop_opacity ~= nil and (backdrop_opacity < 0 or backdrop_opacity > 255) then
     app_fail("app.create", "backdrop_opacity must be between 0 and 255")
   end
-  drain_graveyard()
+  close_stranded()
   if app_active then app_fail("app.active", "another cui.app.App is open; close it first") end
   -- Everything Titan-side is allocated before any host or native acquisition.
   next_app_id = next_app_id + 1
   const ctx = cui.new_context(false)
   const platform: owned *cui_web_platform = foreign cui_web_platform.new()
+  const owner? = current_task()
+  const hold = Hold { requests = {}, raf = nil, clip = nil, token = async.ResumeToken { source = "cui.app reaper" },
+                      reaper = nil, unlisten = nil, parked = false, abandoned = false, closed = false }
   const app = App {
-    raw = nil, ctx = ctx, phase = PHASE_CLOSED, owner = current_task(),
+    raw = nil, ctx = ctx, phase = PHASE_CLOSED, owner = owner,
     link = Link { id = next_app_id, abandoned = false },
     token = async.ResumeToken { source = "cui.app frame" }, waiting = false, platform = platform,
     input = cui.input_queue_new(), overlay = overlay, continuous = continuous,
     fallback_w = width or DEFAULT_WIDTH, fallback_h = height or DEFAULT_HEIGHT,
     canvas = nil, textarea = nil, canvas_style = nil, textarea_style = nil, container = nil, clipboard = nil,
-    created = false, pinned_w = false, pinned_h = false, gl = nil, soft = nil,
-    hold = Hold { requests = {}, raf = nil, clip = nil }, raf_gen = 0, tick = false, helper = nil, helper_gen = 0, helper_deadline = -1, deadline_ns = -1,
-    css_w = 0.0, css_h = 0.0, dpr = 1.0, has_size = false, size_dirty = false, size_error = nil, width_px = 0,
-    height_px = 0, dirty = false, quit_requested = false, abort_message = nil, lost = false, restored = false,
-    presented_once = false, last_ns = 0, frames = 0, raf_ticks = 0,
+    created = false, pinned_w = false, pinned_h = false, gl = nil, glctx = nil, soft = nil,
+    hold = hold, raf_gen = 0, tick = false, helper = nil, helper_gen = 0, helper_deadline = -1, deadline_ns = -1,
+    wake_secs = -1.0, replan = false, css_w = 0.0, css_h = 0.0, dpr = 1.0, view_w = 0.0, view_h = 0.0,
+    view_dpr = 1.0, has_size = false, size_dirty = false, size_error = nil, width_px = 0, height_px = 0,
+    dirty = false, quit_requested = false, abort_message = nil, lost = false, restored = false,
+    presented_once = false, last_ns = 0, frames = 0, raf_ticks = 0, fail_retire = os.getenv("CUI_TEST_FAIL_RETIRE"),
   }
   cui.set_owner(ctx, app)
+  cui.set_owner_waker(ctx, function() app:context_wake() end)
   gc.finalizable<|value|>(app, finalize_app)
+  -- The reaper and the owner's terminal listener hold only `hold`, never the App.
+  hold.reaper = async.run<|integer, value|>(function(): integer return reap(hold) end)
+  if owner ~= nil then
+    hold.unlisten = owner:add_terminal_listener(function(_: async.TaskStatus<|value, value|>)
+      hold.unlisten = nil
+      close_hold(hold)
+      wake_reaper(hold)
+    catch
+    end)
+  end
   -- From here on every acquisition is owned by `app`: a failure retires it.
   app_active = true
   app.phase = PHASE_IDLE
@@ -837,7 +960,7 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
   end
   if raw == nil then app_fail("app.create", "cui_create failed") end
   app.raw = raw
-  ffi.cui_web_platform_install(raw, app.platform)
+  cui.web_platform_install(raw, app.platform)
   cui.attach(ctx, raw)
   apps[app.link.id] = app
   app:listen(canvas, cui.canvas_event_specs(app.gl ~= nil), on_canvas_event(app.link))
@@ -868,6 +991,8 @@ local function App:finish_frame()
   end
   -- CUI wants the next frame `wakeup` seconds after this one ended: anchor that once.
   const wake: float = ffi.cui_next_wakeup(self.raw)
+  self.wake_secs = wake
+  self.replan = false
   if wake < 0.0 then
     self.deadline_ns = -1
   else
@@ -896,6 +1021,17 @@ end
 local function App:due(): boolean
   const dirty = self.dirty
   self.dirty = false
+  if self.replan then
+    -- A request through the Context since the frame ended: CUI's deadline can
+    -- only have moved earlier, and it counts from the request.
+    self.replan = false
+    const wake: float = ffi.cui_next_wakeup(self.raw)
+    if wake >= 0.0 and (self.wake_secs < 0.0 or wake < self.wake_secs) then
+      const at = timer.monotonic_ns() + (math.tointeger(math.floor(wake * 1e9)) or 0)
+      if self.deadline_ns < 0 or at < self.deadline_ns then self.deadline_ns = at end
+      self.wake_secs = wake
+    end
+  end
   if self.restored then return true end
   if not self.has_size then return self.size_dirty end
   if self.size_dirty or dirty or self.input:pending() > 0 then return true end
@@ -931,7 +1067,17 @@ local function App:restore_context()
   const gl? = self.gl
   if gl == nil then return end
   const raw = self.raw
-  gl:restore()
+  do
+    gl:restore()
+  catch
+    -- The presenter retired itself (no GL objects, texture callbacks refused):
+    -- the App cannot draw any more. This frame() raises; later calls report
+    -- `app.closed`.
+    const failure = error
+    const trace = traceback
+    do retire_app(self) catch end
+    raise failure, trace
+  end
   self.lost = false
   cui.publish(self.ctx, function() gl:set_renderer(raw) end)
   self.width_px = 0
@@ -952,14 +1098,14 @@ function App:frame(): boolean
   if self.phase == PHASE_OPEN then self:finish_frame() end
   while true do
     if self:terminal() then return false end
-    const err? = self.size_error
-    if err ~= nil then
-      self.size_error = nil
-      app_fail("app.present", err)
-    end
     if self.restored then self:restore_context() end
     if self:due() then
       self:apply_size()
+      const err? = self.size_error
+      if err ~= nil then
+        self.size_error = nil
+        app_fail("app.present", err)
+      end
       if self.has_size then break end
     else
       self:sleep()
@@ -967,12 +1113,20 @@ function App:frame(): boolean
   end
   self:cancel_helper()
   const raw = self.raw
+  -- Every event dispatched so far was delivered before this Task ran: the
+  -- textarea can be emptied without stranding a snapshot taken before.
+  const textarea? = self.textarea
+  if textarea ~= nil then
+    self.input:settle(textarea)
+  catch
+  end
   if self.input:feed(self.ctx, self.platform) then self.dirty = true end
-  ffi.cui_set_viewport(raw, self.css_w, self.css_h, self.dpr)
+  ffi.cui_set_viewport(raw, self.view_w, self.view_h, self.view_dpr)
+  -- The whole interval since the last frame: CUI caps only its animation step
+  -- (and the clock at an hour), as natively.
   const now = timer.monotonic_ns()
   local dt = (now - self.last_ns) / 1e9
-  if not (dt > 0.0) then dt = 1.0 / 60.0 end
-  if dt > MAX_DT then dt = MAX_DT end
+  if not (dt >= 0.0) then dt = 0.0 end
   self.last_ns = now
   cui.begin_frame_published(self.ctx, dt)
   self.phase = PHASE_OPEN
@@ -1041,9 +1195,7 @@ function App:screenshot(): Screenshot?
   const gl? = self.gl
   if gl ~= nil then
     -- Same task as the draw: the drawing buffer is not presented (or cleared) yet.
-    local frame = foreign cui_draw_data.new()
-    ffi.cui_web_draw_data_copy(frame, dd, self.overlay)
-    gl:render(frame, 0, 0, true)
+    gl:render(dd, 0, 0, true, self.overlay)
     const buf: owned unsigned char[] = foreign unsigned char.new_array(w * h * 4)
     do
       gl:read_pixels(w, h, buf)
@@ -1068,10 +1220,11 @@ function App:screenshot(): Screenshot?
   return Screenshot(w, h, rgba)
 end
 
---- Canvas size in CSS pixels (logical points).
+--- Canvas size in CSS pixels (logical points) that frames draw at: the last
+-- valid size the page gave the canvas.
 function App:size(): cui.Vec2
   self:live("App:size")
-  return cui.Vec2 { x = self.css_w, y = self.css_h }
+  return cui.Vec2 { x = self.view_w, y = self.view_h }
 end
 
 --- Resize the canvas (CSS pixels, 1..16384 each) when it uses the fallback size;

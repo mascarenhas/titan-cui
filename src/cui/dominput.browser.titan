@@ -7,13 +7,19 @@
 --
 -- Text has one authoritative path: the hidden textarea's value. Each `input`
 -- event carries a snapshot of it; what an event inserted is that snapshot past
--- the part already accounted for (insertions always append: the textarea never
--- receives clicks, and the navigation keys are prevented). The textarea is
--- cleared only when every queued change is accounted for. This needs neither
--- `beforeinput.data` (absent for pastes and replacements) nor timing between
--- composition and input events, and it can neither drop nor repeat text.
+-- `base`, the part already accounted for (insertions append: the textarea never
+-- receives clicks, and the navigation keys are prevented), and a snapshot that
+-- lost text replays the loss as Backspace presses, cut at a character boundary.
+-- A composition commits once, at `compositionend`: its data (or, without data,
+-- what the textarea gained), after which a trailing non-composing `input`
+-- snapshot of the same text finds nothing new. The owner clears the textarea
+-- between frames (`settle`), never from a listener: listener batches can hold
+-- snapshots taken before a clear, while the owner runs only after every
+-- dispatched event was delivered. A deletion the textarea cannot show (an
+-- empty textarea, a virtual keyboard's `beforeinput`) becomes a key press.
 -- Pastes go through CUI's own paste (synthetic primary+V reading the platform
--- clipboard), one per frame, in order.
+-- clipboard), one per frame, in order. `feed` keeps CUI's per-frame input
+-- order (see there).
 local browser = import "browser"
 local iteration = import "iteration"
 
@@ -27,6 +33,10 @@ local const Q_PASTE: integer = 200
 -- overflow release (focus out, then back in).
 local const INPUT_CAPACITY: integer = 1024
 local const INPUT_RESERVE: integer = 2
+
+-- Text CUI takes per frame: `cui_input_text` drops a whole text that would fill
+-- its 256-byte buffer (`text_in`, NUL included).
+local const TEXT_BUDGET: integer = 255
 
 -- Wheel deltas per CUI line: Chromium reports 100 pixels or 3 lines per notch.
 local const WHEEL_PIXELS_PER_LINE: float = 100.0
@@ -88,16 +98,18 @@ local record InputQueue
   local modifiers: integer
   local base: string
   local composing: boolean
+  local resync: boolean
   local paste: string
   local restore_mods: boolean
+  local fed_mods: integer
   local overflows: integer
 end
 
 local function input_queue_new(): InputQueue
   const q = InputQueue {
     kinds = {}, xs = {}, ys = {}, codes = {}, mods = {}, downs = {}, texts = {}, head = 1, count = 0,
-    held = { false, false, false }, focused = false, modifiers = 0, base = "", composing = false, paste = "",
-    restore_mods = false, overflows = 0,
+    held = { false, false, false }, focused = false, modifiers = 0, base = "", composing = false, resync = false,
+    paste = "", restore_mods = false, fed_mods = 0, overflows = 0,
   }
   for i = 1, INPUT_CAPACITY do
     q.kinds[i] = 0
@@ -134,12 +146,15 @@ local function InputQueue:put(kind: integer, x: float, y: float, code: integer, 
 end
 
 -- Overflow: drop what is queued, release every held key and button (focus
--- out), and come back focused if the textarea still has focus.
+-- out), come back focused if the textarea still has focus, and start the text
+-- over (the owner empties the textarea before the next frame).
 local function InputQueue:overflow()
   self.overflows = self.overflows + 1
   self.count = 0
   for i = 1, INPUT_CAPACITY do self.texts[i] = nil end
   for b = 1, #self.held do self.held[b] = false end
+  self.composing = false
+  self.resync = true
   self:put(INPUT_FOCUS, 0.0, 0.0, 0, 0, false, nil)
   if self.focused then self:put(INPUT_FOCUS, 0.0, 0.0, 0, 0, true, nil) end
 end
@@ -218,12 +233,18 @@ local function dom_button(b: integer): integer
   return -1
 end
 
+-- Whether byte `i` of `s` continues a UTF-8 character (false past the end).
+local function utf8_continues(s: string, i: integer): boolean
+  if i > #s then return false end
+  const b: integer = strings.byte(s, i)
+  return b & 0xC0 == 0x80
+end
+
 -- Number of UTF-8 characters in `s` (lead bytes).
 local function utf8_chars(s: string): integer
   local n = 0
   for i = 1, #s do
-    const b: integer = strings.byte(s, i)
-    if b < 0x80 or b >= 0xC0 then n = n + 1 end
+    if not utf8_continues(s, i) then n = n + 1 end
   end
   return n
 end
@@ -342,11 +363,14 @@ local function InputQueue:commit_value(value: string, input_type: string)
       self:push(INPUT_TEXT, 0.0, 0.0, 0, 0, false, inserted)
     end
   else
-    -- The textarea lost text (a virtual keyboard's deletion): replay it as Backspace.
+    -- The textarea lost text (a virtual keyboard's deletion or replacement):
+    -- replay the loss as Backspace. The kept prefix ends on a character
+    -- boundary of both texts: two characters sharing a lead byte differ.
     local keep = 0
     local n = #value
     if #base < n then n = #base end
     while keep < n and strings.byte(value, keep + 1) == strings.byte(base, keep + 1) do keep = keep + 1 end
+    while keep > 0 and (utf8_continues(base, keep + 1) or utf8_continues(value, keep + 1)) do keep = keep - 1 end
     const removed = utf8_chars(strings.sub(base, keep + 1))
     local left = removed
     while left > 0 do
@@ -360,21 +384,45 @@ local function InputQueue:commit_value(value: string, input_type: string)
   end
 end
 
--- Clears the textarea once every queued change is accounted for.
-local function InputQueue:settle_textarea(textarea: browser.BrowserHandle)
+--- Empties the textarea when every change in it is accounted for (or after an
+-- overflow). The owner calls this between frames, when no snapshot taken before
+-- the clear can still be waiting for delivery; never during a composition.
+local function InputQueue:settle(textarea: browser.BrowserHandle)
   if self.composing then return end
-  if dom_str(textarea:get("value")) == self.base and self.base ~= "" then
+  if self.resync then
+    self.resync = false
+    textarea:set("value", DomValue.is_string(""))
+    self.base = ""
+    return
+  end
+  if self.base ~= "" and dom_str(textarea:get("value")) == self.base then
     textarea:set("value", DomValue.is_string(""))
     self.base = ""
   end
 end
 
 -- Input family: (type, ts, prevented, value, checked, inputType, matchedAttr, data, isComposing).
-local function InputQueue:input_event(textarea: browser.BrowserHandle, ...: DomValue)
+local function InputQueue:input_event(...: DomValue)
   if #... < 9 then return end
   if self.composing or dom_bool(...[9]) then return end
   self:commit_value(dom_str(...[4]), dom_str(...[6]))
-  self:settle_textarea(textarea)
+end
+
+-- Beforeinput: (type, ts, prevented, matchedAttr, data, inputType, isComposing).
+-- Physical Backspace and Delete never get here (their keydown default is
+-- prevented). A virtual keyboard deletes through beforeinput instead, and on
+-- an empty textarea (`base` is empty: every earlier change was accounted for,
+-- in order) nothing changes and no input event follows, so press the key now.
+-- A non-empty textarea's deletion shows in the next input snapshot.
+local function InputQueue:beforeinput_event(...: DomValue)
+  if #... < 7 then return end
+  if self.composing or dom_bool(...[7]) or self.base ~= "" then return end
+  const input_type = dom_str(...[6])
+  if input_type == "deleteContentBackward" then
+    self:press(KEY_BACKSPACE)
+  elseif input_type == "deleteContentForward" then
+    self:press(KEY_DELETE)
+  end
 end
 
 -- Composition family: (type, ts, prevented, matchedAttr, data).
@@ -388,14 +436,14 @@ local function InputQueue:composition_event(kind: string, textarea: browser.Brow
   local data: string? = nil
   if #... >= 5 then data = dom_opt_str(...[5]) end
   if data ~= nil and data ~= "" then
-    -- The textarea now holds base .. data; commit exactly the composed text.
+    -- The textarea now holds base .. data; commit exactly the composed text. A
+    -- trailing non-composing input snapshot (base .. data) then adds nothing.
     self:push(INPUT_TEXT, 0.0, 0.0, 0, 0, false, data)
     self.base = self.base .. data
   else
     -- No data on the event: the textarea itself says what was composed.
     self:commit_value(dom_str(textarea:get("value")), "insertCompositionText")
   end
-  self:settle_textarea(textarea)
 end
 
 --- Focus of the keyboard target.
@@ -403,6 +451,8 @@ local function InputQueue:focus_event(focused: boolean)
   self.focused = focused
   if not focused then
     for b = 1, #self.held do self.held[b] = false end
+    -- A composition cannot outlive the focus (the browser commits it first).
+    self.composing = false
   end
   self:push(INPUT_FOCUS, 0.0, 0.0, 0, 0, focused, nil)
 end
@@ -416,7 +466,9 @@ local function InputQueue:textarea_event(textarea: browser.BrowserHandle, ...: D
   elseif kind == "keyup" then
     self:key_event(false, ...)
   elseif kind == "input" then
-    self:input_event(textarea, ...)
+    self:input_event(...)
+  elseif kind == "beforeinput" then
+    self:beforeinput_event(...)
   elseif kind == "compositionstart" or kind == "compositionend" then
     self:composition_event(kind, textarea, ...)
   elseif kind == "focus" then
@@ -443,6 +495,7 @@ local function textarea_event_specs(): {browser.DomEventSpec}
   return {
     browser.DomEventSpec { type = "keydown", prevent_codes = PREVENTED_KEY_CODES },
     browser.DomEventSpec { type = "keyup" },
+    browser.DomEventSpec { type = "beforeinput" },
     browser.DomEventSpec { type = "input" },
     browser.DomEventSpec { type = "compositionstart" },
     browser.DomEventSpec { type = "compositionend" },
@@ -476,37 +529,119 @@ end
 
 -- Feeding -----------------------------------------------------------------------
 
---- Feeds queued input to `ui` in order (the owner calls this before beginning a
--- frame). A paste is CUI's own paste: primary+V while the platform clipboard
--- serves the pasted text, read by the focused field during this frame's widget
--- pass. So a paste ends the frame's input, and the modifiers it forces stay
--- until the next frame restores the keyboard's real ones. Returns true when the next frame has
--- work left (queued entries or the modifier restore).
+-- Whether CUI reads modifiers `m` as a shortcut: primary without Alt (AltGr
+-- text arrives with Ctrl+Alt). A field ignores the frame's text then.
+local function shortcut_mods(m: integer): boolean
+  return m & MOD_CTRL ~= 0 and m & MOD_ALT == 0
+end
+
+-- Presses a text field acts on in their own order (caret moves, deletions,
+-- Enter, Tab, Escape), and every shortcut press. Character keys without a
+-- shortcut modifier only accompany their text.
+local function edit_press(code: integer, mods: integer): boolean
+  if shortcut_mods(mods) then return true end
+  return code == KEY_BACKSPACE or code == KEY_DELETE or code == KEY_ENTER or code == KEY_TAB or code == KEY_ESCAPE
+    or code == KEY_LEFT or code == KEY_RIGHT or code == KEY_UP or code == KEY_DOWN or code == KEY_HOME
+    or code == KEY_END or code == KEY_PAGE_UP or code == KEY_PAGE_DOWN
+end
+
+local function InputQueue:drop_head()
+  self.texts[self.head] = nil
+  self.head = self.head % INPUT_CAPACITY + 1
+  self.count = self.count - 1
+end
+
+--- Feeds queued input to `ui` (the owner calls this before beginning a frame).
+-- Returns true when entries wait for the next frame.
+--
+-- CUI applies a frame's input by kind, not in arrival order: a text field
+-- takes caret moves, then copy/cut/paste, then Backspace and Delete, then the
+-- frame's text, and reads every shortcut with the modifiers the frame ends
+-- with. So feeding stops at the first entry CUI would apply out of order (a
+-- barrier), and that entry starts the next frame:
+-- - an edit press (caret move, deletion, Enter, Tab, Escape, any shortcut)
+--   after text, or after an edit press of another key or with other modifiers
+--   (presses of one key accumulate, as CUI counts repeats);
+-- - a modifier change after a press (a shortcut keeps its modifiers), or one
+--   that would make earlier text a shortcut;
+-- - text after a shortcut press (CUI would drop it);
+-- - a mouse button after text or a press (a click can move the focus);
+-- - a paste after a button, press or text: a paste is CUI's own primary+V
+--   reading the platform clipboard, so it ends its frame as well, and the next
+--   frame first restores the modifiers CUI had before it;
+-- - text past CUI's 255-byte budget for a frame (one longer text is split at a
+--   character boundary across frames).
+-- Pointer moves, scrolls, touches, focus changes, key releases and character
+-- key presses never wait.
 local function InputQueue:feed(ui: Context, platform: foreign *cui_web_platform): boolean
   if self.restore_mods then
     self.restore_mods = false
-    input_published(ui, INPUT_KEY, 0.0, 0.0, KEY_NONE, self.modifiers, false, nil)
+    input_published(ui, INPUT_KEY, 0.0, 0.0, KEY_NONE, self.fed_mods, false, nil)
   end
+  local ordered = false
+  local text_bytes = 0
+  local pressed = KEY_NONE
+  local pressed_mods = 0
   while self.count > 0 do
     const slot = self.head
     const kind = self.kinds[slot]
-    const text? = self.texts[slot]
-    self.texts[slot] = nil
-    self.head = slot % INPUT_CAPACITY + 1
-    self.count = self.count - 1
     if kind == Q_PASTE then
-      const paste = text or ""
-      self.paste = paste
-      platform.clip_in = paste
-      input_published(ui, INPUT_KEY, 0.0, 0.0, KEY_V, MOD_CTRL, true, nil)
-      input_published(ui, INPUT_KEY, 0.0, 0.0, KEY_V, MOD_CTRL, false, nil)
-      -- Nothing else this frame: a later key would replace the forced modifiers
-      -- before the field reads the shortcut, and later text belongs after the paste.
-      self.restore_mods = true
-      return true
+      if ordered then return true end
+      const paste = self.texts[slot] or ""
+      self:drop_head()
+      if paste ~= "" then
+        self.paste = paste
+        platform.clip_in = paste
+        input_published(ui, INPUT_KEY, 0.0, 0.0, KEY_V, MOD_CTRL, true, nil)
+        input_published(ui, INPUT_KEY, 0.0, 0.0, KEY_V, MOD_CTRL, false, nil)
+        self.restore_mods = true
+        return true
+      end
+    elseif kind == INPUT_TEXT then
+      if pressed ~= KEY_NONE and shortcut_mods(pressed_mods) then return true end
+      const text = self.texts[slot] or ""
+      if text_bytes + #text > TEXT_BUDGET then
+        if text_bytes > 0 then return true end
+        -- Too long for any frame: this frame takes a head of whole characters.
+        local cut = TEXT_BUDGET
+        while cut > 0 and utf8_continues(text, cut + 1) do cut = cut - 1 end
+        self.texts[slot] = strings.sub(text, cut + 1)
+        input_published(ui, INPUT_TEXT, 0.0, 0.0, 0, 0, false, strings.sub(text, 1, cut))
+        return true
+      end
+      self:drop_head()
+      if text ~= "" then
+        text_bytes = text_bytes + #text
+        ordered = true
+        input_published(ui, INPUT_TEXT, 0.0, 0.0, 0, 0, false, text)
+      end
     else
-      input_published(ui, kind, self.xs[slot], self.ys[slot], self.codes[slot], self.mods[slot], self.downs[slot],
-                      text)
+      const x = self.xs[slot]
+      const y = self.ys[slot]
+      const code = self.codes[slot]
+      const mods = self.mods[slot]
+      const down: boolean = self.downs[slot]
+      if kind == INPUT_KEY then
+        if code == KEY_NONE then
+          if pressed ~= KEY_NONE and mods ~= pressed_mods then return true end
+          if text_bytes > 0 and shortcut_mods(mods) then return true end
+          self.fed_mods = mods
+        elseif down then
+          if edit_press(code, mods) then
+            if text_bytes > 0 then return true end
+            if pressed ~= KEY_NONE and (code ~= pressed or mods ~= pressed_mods) then return true end
+            pressed = code
+            pressed_mods = mods
+            ordered = true
+          end
+          self.fed_mods = mods
+        end
+      elseif kind == INPUT_MOUSE_BUTTON then
+        if text_bytes > 0 or pressed ~= KEY_NONE then return true end
+        ordered = true
+      end
+      self:drop_head()
+      input_published(ui, kind, x, y, code, mods, down, nil)
     end
   end
   return self.restore_mods

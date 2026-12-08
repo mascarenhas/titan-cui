@@ -1,0 +1,75 @@
+--- Browser test app for the HUD's GL state contract against a hostile host
+-- (tests/browser/gl_cases.mjs; tests/browser/gl_host.mjs gives the host's
+-- context a mipmapping sampler object on unit 0 and zero sample coverage). The
+-- program plays the host: it clears a red scene, lays the HUD over it and
+-- reports, then updates a HUD image while the host makes texSubImage2D throw:
+--   hud=rendered objects=N, img=ok, update=<operation>, hud=closed objects=N
+-- @module gl_hud
+
+local cui = import "cui"
+local web = import "cui.web"
+local controls = import "cui.controls"
+local layout = import "cui.layout"
+local draw = import "cui.draw"
+local io = import "io"
+local timer = import "timer"
+local browser = import "browser"
+local strings = import "string"
+
+local type BV = browser.BrowserValue
+
+local const W: integer = 320
+local const H: integer = 200
+
+local function scene(gl: browser.BrowserHandle)
+  gl:invoke("bindFramebuffer", BV.is_float(0x8CA9), BV.is_nil())
+  gl:invoke("viewport", BV.is_float(0), BV.is_float(0), BV.is_float(W), BV.is_float(H))
+  gl:invoke("disable", BV.is_float(0x0C11))
+  gl:invoke("clearColor", BV.is_float(1.0), BV.is_float(0.0), BV.is_float(0.0), BV.is_float(1.0))
+  gl:invoke("clear", BV.is_float(0x4000))
+end
+
+local function frame(gl: browser.BrowserHandle, hud: web.Hud)
+  scene(gl)
+  hud:begin_frame(W, H, 1.0, 1.0 / 60.0)
+  const ui = hud:ui()
+  layout.column { ui = ui, pad = 16.0, gap = 8.0, body = function ()
+    controls.button { ui = ui, label = "HUD button", variant = cui.BUTTON_PRIMARY }
+  end }
+  hud:end_frame()
+  hud:render(0, 0, W, H)
+end
+
+function main(_args: {string}): integer
+  const gl = browser.binding("hudgl")
+  defer gl:close()
+  const hud = web.attach_hud(gl)
+  defer hud:close()
+  for _ = 1, 3 do
+    frame(gl, hud)
+    timer.sleep(50)
+  end
+  io.print("hud=rendered objects=" .. hud:object_count())
+  timer.sleep(1000)
+  const img = draw.create_image(hud:ui(), 4, 4, strings.rep("\x00\xff\x00\xff", 16))
+  io.print("img=ok objects=" .. hud:object_count())
+  timer.sleep(800)
+  local result = "ok"
+  do
+    img:update(0, 0, 2, 2, strings.rep("\xff\x00\x00\xff", 4))
+  catch
+    if error is cui.Error then
+      const e: cui.Error = error
+      result = e.operation
+    else
+      result = "other"
+    end
+  end
+  io.print("update=" .. result)
+  timer.sleep(1000)
+  img:close()
+  hud:close()
+  io.print("hud=closed objects=" .. hud:object_count())
+  timer.sleep(300)
+  return 0
+end
