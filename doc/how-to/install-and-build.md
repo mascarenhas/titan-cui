@@ -17,11 +17,11 @@ System packages needed to build:
 | Wayland (`CUI_PLATFORM=wayland`) | `libwayland-dev libxkbcommon-dev wayland-protocols` (+ `wayland-scanner`) |
 | macOS, Windows (MSYS2 CLANG64) | none beyond the Titan toolchain |
 
-When libX11 lives outside the default paths, point `pkg-config` at it (`PKG_CONFIG_PATH=...`) or set `CUI_X11_CFLAGS` / `CUI_X11_LIBS`. With Homebrew on Linux, list both `lib/pkgconfig` and `share/pkgconfig` (X11's `xproto.pc` lives in the latter).
+When libX11 lives outside the default paths, point `pkg-config` at it (`PKG_CONFIG_PATH=...`) or set `CUI_X11_CFLAGS` / `CUI_X11_LIBS`. These are split into words as a POSIX shell splits them: quote or backslash-escape a path with blanks, and write an option joined to its value or separately (`-L/opt/x11/lib -lX11` or `-L /opt/x11/lib -l X11`). With Homebrew on Linux, list both `lib/pkgconfig` and `share/pkgconfig` (X11's `xproto.pc` lives in the latter).
 
 ## Choose a window backend
 
-`CUI_PLATFORM` selects the backend at build time: `x11` (Linux/BSD default), `wayland`, `headless` (Linux/BSD, no window system: CI machines and build hosts), `cocoa` (macOS), `win32` (Windows).
+`CUI_PLATFORM` selects the backend at build time: `x11` (Linux/BSD default), `wayland`, `headless` (Linux, FreeBSD, NetBSD, OpenBSD and DragonFly BSD only; no window system: CI machines and build hosts), `cocoa` (macOS), `win32` (Windows). The build refuses hosts other than these.
 
 ```sh
 CUI_PLATFORM=headless luarocks install titan-cui
@@ -50,7 +50,7 @@ Static executables (`--static`) on Titan 0.6.4 must also name the system librari
 titanc --static -l X11 -l m -l dl -l pthread -o build --exe build/app main
 ```
 
-From a titan-cui checkout, `lua scripts/build_cui.lua print-static-libs` prints the list for your platform.
+From a titan-cui checkout, `lua scripts/build_cui.lua print-static-libs` prints the list for your platform, as POSIX shell words (quoted where a path needs it).
 
 ## Work on titan-cui itself
 
@@ -62,6 +62,7 @@ make examples                 # examples built dynamically and statically
 make screenshot               # CUI_SCREENSHOT PNG for every example
 CUI_PLATFORM=headless make build test screenshot
 make lint-browser             # shared modules for --target browser (needs the browser SDK and WASI_SDK_PATH)
+make self-test                # flag splitting, archiver response files, package-smoke's preflight refusals
 ```
 
-Outputs go to `build/<platform>-<profile>/`; `make BUILD=<dir>` changes the root. Window tests need a backend: under X11 they run inside their own Xvfb (started with `-noreset`, because Xvfb otherwise resets when its last client disconnects and refuses the next connection). Set `CUI_REQUIRE_APP=1` to make a missing window backend a test failure instead of a skip.
+Outputs go to `build/<platform>-<profile>/`; `make BUILD=<dir>` changes the root. `lint`, `test`, `examples` and `screenshot` first bring the vendored CUI archive and the provider up to date with the current sources (`titanc --incremental`, so an unchanged tree compiles nothing), and builds sharing an output directory take turns through a lock, so `make -j4 build test examples` is safe. Window tests need a backend: under X11 they run inside their own Xvfb (started with `-noreset`, because Xvfb otherwise resets when its last client disconnects and refuses the next connection). Set `CUI_REQUIRE_APP=1` to make a missing window backend a test failure instead of a skip.

@@ -59,13 +59,17 @@ System packages for the window backend:
 | --- | --- | --- | --- |
 | X11 (Linux default) | — | `libx11-dev` | `libX11-devel` |
 | Wayland | `CUI_PLATFORM=wayland` | `libwayland-dev libwayland-bin libxkbcommon-dev wayland-protocols` | `wayland-devel libxkbcommon-devel wayland-protocols-devel` |
-| Headless (no display; Linux, BSD) | `CUI_PLATFORM=headless` | — | — |
+| Headless (no display; Linux, FreeBSD, NetBSD, OpenBSD, DragonFly BSD) | `CUI_PLATFORM=headless` | — | — |
 | Cocoa (macOS) | — | — | — |
 | Win32 (Windows, MSYS2 CLANG64) | — | — | — |
 
 X11 and Wayland flags come from `pkg-config`; when the headers live elsewhere
 set `PKG_CONFIG_PATH`, or pass the flags directly with `CUI_X11_CFLAGS` /
-`CUI_X11_LIBS` (`CUI_WAYLAND_CFLAGS` / `CUI_WAYLAND_LIBS`). With Homebrew on
+`CUI_X11_LIBS` (`CUI_WAYLAND_CFLAGS` / `CUI_WAYLAND_LIBS`). Both are split into
+words the way a POSIX shell splits them, so a prefix with blanks can be quoted
+or backslash-escaped (as `pkg-config` does), and an option may be joined to
+its value or separate: `CUI_X11_LIBS='-L "/opt/my x11/lib" -l X11'` and
+`CUI_X11_LIBS='-L/opt/my\ x11/lib -lX11'` are the same. With Homebrew on
 Linux, list both `lib/pkgconfig` and `share/pkgconfig` (X11's `xproto.pc` lives
 in the latter):
 `PKG_CONFIG_PATH=/home/linuxbrew/.linuxbrew/lib/pkgconfig:/home/linuxbrew/.linuxbrew/share/pkgconfig`.
@@ -112,14 +116,23 @@ make examples        # hello-cui and todo-cui, dynamic and --static
 make screenshot      # CUI_SCREENSHOT proof for each example into build/<...>/shots/
 make check-sources   # scripts/cui_sources.lua against vendor/cui/CMakeLists.txt
 make gen-check       # generated enums and icons up to date with gen/cui-api.json
+make self-test       # flag splitting, archiver response files, package-smoke's preflight refusals
 make lint-browser    # shared modules linted for --target browser; needs the browser SDK and
                      #   WASI_SDK_PATH (wasi-sdk 34, to parse the C headers), else reports "skipped"
 ```
 
+`lint`, `test`, `examples` and `screenshot` first bring `libcui` and the
+provider up to date with the current sources, so an edited C file or header is
+always what they use. That step goes through `titanc --incremental`: when
+nothing changed it compiles nothing and leaves the archive untouched. Builds
+that share an output directory take turns (a lock in
+`<out>/.build_cui.lock`), so `make -j4 build test examples` is safe.
+
 `TITAN_BUILD_PROFILE` (`production` or `validation`) and `TITAN_JOBS` are
 honored. CUI is compiled with Titan's own C flags for the profile (through
 `titanc -c --c-source`), so its objects always match the Titan objects they
-are linked with.
+are linked with. The build runs on Linux, the BSDs (FreeBSD, NetBSD, OpenBSD,
+DragonFly), macOS and Windows, and refuses any other host.
 
 ## Vendored CUI
 
@@ -128,7 +141,7 @@ are linked with.
 records the details. The patches are written for upstream submission:
 
 - `0001-platform-headless-backend.patch`: `CUI_PLATFORM=headless`, the app
-  layer with no window system.
+  layer with no window system (Linux and the BSDs).
 - `0002-code-titan-lua-highlighting.patch`: Lua and Titan syntax colors in
   the code block, code editor and diff viewer.
 
