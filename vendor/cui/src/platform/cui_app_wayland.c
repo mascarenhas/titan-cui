@@ -11,9 +11,19 @@
  *
  * Not here yet: text input methods (text-input-v3), compose and dead keys, files dropped on
  * the window, a window title drawn in the built-in title bar, and placing the window (Wayland
- * has no window positions). Built with -DCUI_PLATFORM=wayland, instead of the X11 backend. */
+ * has no window positions). Built with -DCUI_PLATFORM=wayland, instead of the X11 backend, or
+ * with it and the headless one (-DCUI_PLATFORM=linux), when libwayland-client, libwayland-cursor,
+ * libxkbcommon and libwayland-egl are loaded with dlopen (cui_dynsym.c) and the core protocol
+ * objects (wl_surface_interface, ...) are private copies under other names (cui_wl_rename.h). */
+#define CUI__PLAT_BACKEND wayland   /* (its names in a build with several backends: cui_platform.h) */
 #include "cui_platform.h"
 
+#ifdef CUI_PLATFORM_MULTI
+#ifndef CUI_WL_RENAME_H
+#error "a build with several backends compiles the Wayland files with -include cui_wl_rename.h"
+#endif
+#include "cui_dynsym_wayland.h"   /* after the core headers, before the protocols' inline requests */
+#endif
 #include <wayland-client.h>
 #include <wayland-cursor.h>
 #include <wayland-egl.h>
@@ -193,6 +203,8 @@ typedef struct cui__wl {
     bool gpu_started, gpu_skipped;  /* Vulkan: a frame was drawn; one was held back while the window was hidden (cui__plat_gpu_frame) */
     bool gpu_seen;                  /* Vulkan: a frame callback came, so a picture is on the surface */
     bool sw_retry;                  /* software: no buffer could be made and none is out to come back */
+    double sw_retry_at;             /* when the retry is due, in the host's event loop (0: not worked out yet) */
+    bool read_armed;                /* a wl_display_prepare_read waits for its read_events or cancel_read */
     cui_key held_key[256];          /* the key each key code went down as, so a layout switch releases it */
 } cui__wl;
 
@@ -1178,6 +1190,24 @@ static const struct wp_fractional_scale_v1_listener cui__wl_fractional_listener 
 
 /* ---- events ---- */
 
+/* A held key repeats without the compositor saying so: true when it did now. */
+static bool cui__wl_repeat(cui__wl *w) {
+    if (!w->repeat_key || w->repeat_rate <= 0 || cui__plat_now() < w->repeat_at) return false;
+    cui__wl_key_event(w, w->repeat_key, true);
+    w->repeat_at += 1.0 / w->repeat_rate;
+    if (w->repeat_at < cui__plat_now()) w->repeat_at = cui__plat_now() + 1.0 / w->repeat_rate;   /* (after a stall: no burst) */
+    w->events++;
+    return true;
+}
+
+/* Ends a read the host's event loop prepared (cui__wl_poll_prepare) without reading. */
+static void cui__wl_poll_cancel(cui_app *app) {
+    cui__wl *w = cui__wl_of(app);
+    if (!w->read_armed) return;
+    w->read_armed = false;
+    wl_display_cancel_read(w->dpy);
+}
+
 /* Reads and handles what the compositor sent. Waits up to timeout seconds (< 0: without end)
  * for news: an event for the app, or with for_frame the frame callback of the last swap. 0
  * only takes what is there. What does not end the wait: the renderer's own events (Mesa keeps
@@ -1187,6 +1217,8 @@ static const struct wp_fractional_scale_v1_listener cui__wl_fractional_listener 
 static bool cui__wl_pump(cui__wl *w, double timeout, bool for_frame) {
     double start = cui__plat_now();
     unsigned events = w->events;
+    int wake = for_frame ? -1 : cui__app_wake_fd(w->app);   /* a waker ends a wait for input */
+    cui__wl_poll_cancel(w->app);   /* (never two reads prepared at once) */
     for (;;) {
         bool news = for_frame ? !w->frame : w->events != events;
         while (wl_display_prepare_read(w->dpy) != 0)
@@ -1205,21 +1237,18 @@ static bool cui__wl_pump(cui__wl *w, double timeout, bool for_frame) {
             if (until < 0) until = 0;
             if (ms < 0 || until < ms) ms = until;
         }
-        struct pollfd pfd = { wl_display_get_fd(w->dpy), (short)(POLLIN | (unsent ? POLLOUT : 0)), 0 };
-        int ready = poll(&pfd, 1, ms);
-        if (ready > 0 && (pfd.revents & POLLIN)) {
+        struct pollfd pfd[2] = { { wl_display_get_fd(w->dpy), (short)(POLLIN | (unsent ? POLLOUT : 0)), 0 }, { wake, POLLIN, 0 } };
+        int ready = poll(pfd, wake >= 0 ? 2 : 1, ms);
+        bool woke = ready > 0 && wake >= 0 && (pfd[1].revents & POLLIN);
+        if (ready > 0 && (pfd[0].revents & POLLIN)) {
             if (wl_display_read_events(w->dpy) < 0) return false;
         } else {
             wl_display_cancel_read(w->dpy);
-            if (ready > 0 && (pfd.revents & (POLLERR | POLLHUP))) return false;
+            if (ready > 0 && (pfd[0].revents & (POLLERR | POLLHUP))) return false;
         }
         if (wl_display_dispatch_pending(w->dpy) < 0) return false;
-        if (w->repeat_key && w->repeat_rate > 0 && cui__plat_now() >= w->repeat_at) {
-            cui__wl_key_event(w, w->repeat_key, true);
-            w->repeat_at += 1.0 / w->repeat_rate;
-            if (w->repeat_at < cui__plat_now()) w->repeat_at = cui__plat_now() + 1.0 / w->repeat_rate;   /* (after a stall: no burst) */
-            w->events++;
-        }
+        cui__wl_repeat(w);
+        if (woke) { cui__app_wake_drain(w->app); return true; }
         news = for_frame ? !w->frame : w->events != events;
         if (news || timeout == 0 || (timeout > 0 && cui__plat_now() - start >= timeout)) return true;
     }
@@ -1232,13 +1261,76 @@ void cui__plat_wait(cui_app *app, double timeout) {
         if (app->running) fprintf(stderr, "cui: the Wayland compositor closed the connection\n");
         app->running = false;
     }
-    if (w->sw_retry) { w->sw_retry = false; app->force_present = true; }
+    if (w->sw_retry) { w->sw_retry = false; w->sw_retry_at = 0; app->force_present = true; }
+}
+
+/* ---- waiting in the host's event loop ---- */
+
+static int cui__wl_lost(cui_app *app) {
+    if (app->running) fprintf(stderr, "cui: the Wayland compositor closed the connection\n");
+    return -1;
+}
+
+/* Arms one read of the connection for the host's wait. It ends in exactly one
+ * wl_display_read_events (dispatch, after the descriptor was readable) or one
+ * wl_display_cancel_read (dispatch otherwise, cui_app_poll_cancel, any other call on the app
+ * first): a read prepared here is never left behind, and never read after it was cancelled. */
+static int cui__wl_poll_prepare(cui_app *app, int *fd, unsigned *events, double *deadline) {
+    cui__wl *w = cui__wl_of(app);
+    cui__wl_poll_cancel(app);
+    if (wl_display_prepare_read(w->dpy) != 0) return 1;   /* events are queued: dispatch them first */
+    unsigned ev = CUI_APP_POLL_READABLE;
+    if (wl_display_flush(w->dpy) < 0) {
+        if (errno != EAGAIN) { wl_display_cancel_read(w->dpy); return cui__wl_lost(app); }
+        ev |= CUI_APP_POLL_WRITABLE;   /* the socket is full: the rest goes when it takes more */
+    }
+    w->read_armed = true;
+    double due = -1;
+    if (w->repeat_key && w->repeat_rate > 0) due = w->repeat_at;
+    if (w->sw_retry) {   /* a buffer could not be made: try again in a while, counted once */
+        if (w->sw_retry_at <= 0) w->sw_retry_at = cui__plat_now() + 0.1;
+        if (due < 0 || w->sw_retry_at < due) due = w->sw_retry_at;
+    }
+    *fd = wl_display_get_fd(w->dpy);
+    *events = ev;
+    *deadline = due;
+    return 0;
+}
+
+/* Readable (or an error, which the read reports): the prepared read. Writable alone: only the
+ * rest of the requests go out, the read is cancelled. Not armed: what is there, without
+ * waiting. The frame callbacks of the swaps are not news for the app. */
+static int cui__wl_poll_dispatch(cui_app *app, bool armed, unsigned fired) {
+    cui__wl *w = cui__wl_of(app);
+    unsigned before = w->events;
+    (void)armed;
+    if (w->read_armed) {
+        w->read_armed = false;
+        if (fired & (CUI_APP_POLL_READABLE | CUI_APP_POLL_ERROR)) {
+            if (wl_display_read_events(w->dpy) < 0) return cui__wl_lost(app);
+        } else {
+            wl_display_cancel_read(w->dpy);
+        }
+        if ((fired & CUI_APP_POLL_WRITABLE) && wl_display_flush(w->dpy) < 0 && errno != EAGAIN) return cui__wl_lost(app);
+        if (wl_display_dispatch_pending(w->dpy) < 0) return cui__wl_lost(app);
+        cui__wl_repeat(w);
+    } else if (!cui__wl_pump(w, 0, false)) {
+        return cui__wl_lost(app);
+    }
+    if (w->sw_retry && w->sw_retry_at > 0 && cui__plat_now() >= w->sw_retry_at) {
+        w->sw_retry = false;
+        w->sw_retry_at = 0;
+        app->force_present = true;
+        w->events++;
+    }
+    return (int)(w->events - before);
 }
 
 /* ---- window ---- */
 
 static void cui__wl_destroy(cui__wl *w) {
     if (!w) return;
+    if (w->read_armed) { w->read_armed = false; wl_display_cancel_read(w->dpy); }
     for (int i = 0; i < 4; i++) cui__wl_child_free(&w->border_surface[i], &w->border_sub[i], &w->border_viewport[i]);
     cui__wl_child_free(&w->bar_surface, &w->bar_sub, &w->bar_viewport);
     cui__wl_shm_free(&w->bar_buffer);
@@ -1280,13 +1372,22 @@ static void cui__wl_destroy(cui__wl *w) {
     free(w);
 }
 
+/* Why there is no window: on stderr, and for cui_app_last_error. (With several backends the
+ * choice of the next one says it.) */
+static void cui__wl_report(void) {
+#ifndef CUI_PLATFORM_MULTI
+    fprintf(stderr, "cui: wayland: %s\n", cui__wl_error);
+#endif
+    cui__app_set_error("wayland: %s", cui__wl_error);
+}
+
 bool cui__plat_init(cui_app *app) {
     cui__wl *w = calloc(1, sizeof *w);
     if (!w) return false;
     w->app = app;
     cui__wl_error[0] = 0;
     w->dpy = wl_display_connect(NULL);
-    if (!w->dpy) { snprintf(cui__wl_error, sizeof cui__wl_error, "no compositor to connect to"); fprintf(stderr, "cui: wayland: %s\n", cui__wl_error); free(w); return false; }
+    if (!w->dpy) { snprintf(cui__wl_error, sizeof cui__wl_error, "no compositor to connect to"); cui__wl_report(); free(w); return false; }
     w->xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     w->repeat_rate = 25; w->repeat_delay_ms = 400;
     w->registry = wl_display_get_registry(w->dpy);
@@ -1294,7 +1395,7 @@ bool cui__plat_init(cui_app *app) {
     wl_display_roundtrip(w->dpy);   /* the globals */
     wl_display_roundtrip(w->dpy);   /* what they say of themselves: outputs, the seat */
     if (!w->compositor || w->compositor_version < 3 || !w->wm) {   /* (3: wl_surface.set_buffer_scale) */
-        snprintf(cui__wl_error, sizeof cui__wl_error, "the compositor has no %s", w->compositor_version >= 3 ? "xdg_wm_base" : "wl_compositor 3"); fprintf(stderr, "cui: wayland: %s\n", cui__wl_error);
+        snprintf(cui__wl_error, sizeof cui__wl_error, "the compositor has no %s", w->compositor_version >= 3 ? "xdg_wm_base" : "wl_compositor 3"); cui__wl_report();
         cui__wl_destroy(w);
         return false;
     }
@@ -1334,7 +1435,7 @@ bool cui__plat_init(cui_app *app) {
     for (int i = 0; i < 50 && !w->configured; i++)
         if (wl_display_roundtrip(w->dpy) < 0) break;
     if (!w->configured) {
-        snprintf(cui__wl_error, sizeof cui__wl_error, "the compositor did not configure the window"); fprintf(stderr, "cui: wayland: %s\n", cui__wl_error);
+        snprintf(cui__wl_error, sizeof cui__wl_error, "the compositor did not configure the window"); cui__wl_report();
         cui__wl_destroy(w);
         app->plat = NULL;
         return false;
@@ -1347,6 +1448,10 @@ bool cui__plat_init(cui_app *app) {
     pi.set_clipboard = cui__wl_set_clip;
     pi.set_cursor = cui__wl_set_cursor;
     cui_set_platform(app->ui, &pi);
+    app->poll.prepare = cui__wl_poll_prepare;
+    app->poll.dispatch = cui__wl_poll_dispatch;
+    app->poll.cancel = cui__wl_poll_cancel;
+    app->waker = cui__app_waker_new();
     return true;
 }
 
@@ -1427,6 +1532,9 @@ bool cui__plat_gl_create(cui_app *app, bool vsync) {
     cui__wl *w = cui__wl_of(app);
     cui__egl *e = &w->egl;
     w->unpaced = !vsync;
+#ifdef CUI_PLATFORM_MULTI
+    if (!cui__dyn_load_wayland_egl()) return false;   /* (no libwayland-egl: software) */
+#endif
     if (!cui__wl_egl_load(e)) return false;
     e->display = e->GetPlatformDisplay ? e->GetPlatformDisplay(EGL_PLATFORM_WAYLAND_, w->dpy, NULL) : NULL;
     if (!e->display) e->display = e->GetDisplay(w->dpy);
@@ -1636,3 +1744,8 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     out->state = w->maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
 }
 
+#ifdef CUI_PLATFORM_MULTI
+/* The libraries load; whether a compositor answers is up to cui__plat_init. */
+static bool cui__wl_probe(void) { return cui__dyn_load_wayland(); }
+CUI__PLAT_DEFINE_OPS(cui__wl_probe, cui__plat_x11_window, cui__plat_gpu_frame);
+#endif

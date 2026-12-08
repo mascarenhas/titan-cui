@@ -1,0 +1,1058 @@
+From 37c2ed8ba063404412e7f2b8dca1cc0013c9b136 Mon Sep 17 00:00:00 2001
+From: titan-cui <titan-cui@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 06:44:44 -0500
+Subject: [PATCH 4/5] Window backend chosen at run time: -DCUI_PLATFORM=linux
+
+Linux and the BSDs get one library with the Wayland, X11 and headless backends
+(each whose headers the build finds; headless always), chosen when the app is
+created: cui_app_desc.backend, else CUI_BACKEND, else the first that opens a
+window of Wayland (WAYLAND_DISPLAY, or $XDG_RUNTIME_DIR/wayland-0), X11
+(DISPLAY) and headless, saying once on stderr why one was passed over
+(CUI_QUIET=1: nothing). A backend asked for by name that cannot open a window
+fails the creation, with the reason in cui_app_last_error.
+
+Each backend file names itself (CUI__PLAT_BACKEND); in such a build only, its
+cui__plat_* definitions and its own calls of them get static per-backend names
+and it exports one table, cui__plat_ops_<backend>. cui_platform_multi.c
+defines the cui__plat_* the shared loop calls and forwards them to the backend
+that opened the app's window, until cui_app_destroy; the next app chooses
+again. A failed init leaves app->plat NULL and nothing open. Builds with one
+backend are unchanged.
+
+The window systems' libraries are never linked: libwayland-client.so.0,
+libwayland-cursor.so.0 and libxkbcommon.so.0, or libX11.so.6, are opened with
+dlopen (RTLD_NOW | RTLD_LOCAL, never closed) when that backend is tried, and
+libwayland-egl.so.1 only for OpenGL. Every call goes through a table
+(cui_dynsym_*.h redirect the names after the system headers and before
+wayland-client-protocol.h, so the inline requests do too). The core protocol
+objects the requests point at (wl_surface_interface, ...) are generated from
+the wayland.xml beside wayland-scanner and compiled under private names
+(cui_wl_rename.h, from the same XML), so nothing refers to libwayland's data.
+A program links only libdl, libm and the thread library and runs where any of
+the window systems is missing.
+
+follow_system_theme asks the system again after the backend is chosen (with
+several, the backend is not known before), and CUI_THEME still wins.
+
+CMake: -DCUI_PLATFORM=linux; the app screenshot test runs without a display
+there too.
+---
+ CHANGELOG.md                      |   1 +
+ CMakeLists.txt                    |  84 ++++++++++++--
+ docs/platform.md                  |   3 +
+ include/cui/cui_app.h             |   8 +-
+ src/platform/cui_app.c            |  17 ++-
+ src/platform/cui_app_headless.c   |   6 +
+ src/platform/cui_app_wayland.c    |  25 ++++-
+ src/platform/cui_app_x11.c        |  13 ++-
+ src/platform/cui_dynsym.c         | 103 +++++++++++++++++
+ src/platform/cui_dynsym_wayland.h |  87 +++++++++++++++
+ src/platform/cui_dynsym_x11.h     | 104 ++++++++++++++++++
+ src/platform/cui_platform.h       | 120 ++++++++++++++++++++
+ src/platform/cui_platform_multi.c | 176 ++++++++++++++++++++++++++++++
+ tests/CMakeLists.txt              |   4 +-
+ 14 files changed, 735 insertions(+), 16 deletions(-)
+ create mode 100644 src/platform/cui_dynsym.c
+ create mode 100644 src/platform/cui_dynsym_wayland.h
+ create mode 100644 src/platform/cui_dynsym_x11.h
+ create mode 100644 src/platform/cui_platform_multi.c
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index a1fc455..68f4300 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,7 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
+ 
+ ### Added
+ 
++- **The window backend chosen at run time**: `-DCUI_PLATFORM=linux` (Linux and the BSDs) builds the Wayland, X11 and headless backends into one library; `cui_app_desc.backend` or `CUI_BACKEND` names one, else the app takes the first that opens a window of Wayland, X11 and headless and says on stderr why it passed one over. The window systems' libraries are opened with `dlopen` when a backend is tried, never linked, so one program runs with or without them and links only `libdl`, `libm` and the thread library. A backend whose window cannot open leaves nothing behind for the next, and `follow_system_theme` asks the system again once the backend is known. See [Platforms](docs/platform.md).
+ - **Waking the app, and the frame in steps**: `cui_app_waker_acquire`, `cui_app_waker_wake` and `cui_app_waker_release` end the app's wait from another thread (X11, Wayland, headless, Windows; `cui_app_wake` also posts an event on macOS), with a reference that stays safe after `cui_app_destroy`. `cui_app_frame` is now `cui_app_frame_present`, `cui_app_frame_wait` (with a cap) and `cui_app_frame_begin`, and `cui_app_poll_prepare` / `cui_app_poll_dispatch` / `cui_app_poll_cancel` let a program wait in its own event loop on X11, Wayland and headless: the descriptor, its directions and the time until the next frame, each wait used once. `cui_app_desc.backend` names the backend, and `cui_app_last_error` says why `cui_app_create` returned NULL. See [Waking the app](docs/apps.md#waking-the-app-and-waiting-in-your-own-event-loop).
+ - **Lua and Titan syntax colors**: `.lang = "lua"` or `"titan"` in the code block, the code editor and the diff viewer. Keywords (Lua 5.5's, with `global`; Titan's 38 reserved words), Titan's type names, and `nil`, `true` and `false` are colored; `--` starts a comment, and `--[[ ]]` comments and `[[ ]]` strings run across lines, closing only at a bracket of the same level. Enter in the code editor indents after `then`, `do`, `else`, `repeat`, a function header and a record. See [Code block](docs/components-more.md#code-block).
+ - **Headless app layer**: `-DCUI_PLATFORM=headless` (Linux and the BSDs) builds `cui_app` with no window system: frames are drawn by the software renderer into memory, so `cui_app_screenshot`, `CUI_SCREENSHOT` and the app tests run on machines without a display. `cui_app_backend` returns `"headless"`. See [Platforms](docs/platform.md).
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f71159d..167524a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -24,8 +24,8 @@ option(CUI_IMAGE_ALL_FORMATS "Also decode BMP, GIF and TGA (PNG and JPEG are alw
+ option(CUI_D3D12 "Windows: add the Direct3D 12 renderer (cui_gpu_*)" OFF)
+ option(CUI_VULKAN "Linux: add the Vulkan renderer (cui_gpu_*)" OFF)
+ option(CUI_METAL "macOS: add the Metal renderer (cui_gpu_*)" OFF)
+-set(CUI_PLATFORM "auto" CACHE STRING "Window backend: auto, win32, cocoa, x11, wayland, sdl2, glfw, android, ios, headless")
+-set_property(CACHE CUI_PLATFORM PROPERTY STRINGS auto win32 cocoa x11 wayland sdl2 glfw android ios headless)
++set(CUI_PLATFORM "auto" CACHE STRING "Window backend: auto, win32, cocoa, x11, wayland, linux, sdl2, glfw, android, ios, headless")
++set_property(CACHE CUI_PLATFORM PROPERTY STRINGS auto win32 cocoa x11 wayland linux sdl2 glfw android ios headless)
+ 
+ if(NOT CMAKE_C_STANDARD)
+     set(CMAKE_C_STANDARD 99)
+@@ -112,21 +112,49 @@ if(CUI_WITH_APP)
+         enable_language(OBJC)
+     endif()
+     # Wayland: the client libraries, xkbcommon, and wayland-scanner for the protocol code
++    # (CUI_PLATFORM=linux: their headers only, for whichever of Wayland and X11 the system has
++    # them; the libraries are loaded at run time)
+     set(CUI_HAVE_WAYLAND OFF)
+-    if(CUI_BACKEND STREQUAL "wayland")
++    set(CUI_HAVE_X11 OFF)
++    if(CUI_BACKEND STREQUAL "linux")
++        if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD|NetBSD|OpenBSD|DragonFly)$")
++            message(FATAL_ERROR "CUI_PLATFORM=linux is for Linux and the BSDs, not ${CMAKE_SYSTEM_NAME}")
++        endif()
++        if(CUI_VULKAN)
++            message(FATAL_ERROR "CUI_VULKAN needs CUI_PLATFORM=x11 or wayland, not linux")
++        endif()
++        find_package(X11 QUIET)
++        if(X11_FOUND)
++            set(CUI_HAVE_X11 ON)
++        endif()
++    endif()
++    if(CUI_BACKEND STREQUAL "wayland" OR CUI_BACKEND STREQUAL "linux")
+         find_package(PkgConfig QUIET)
+         if(PkgConfig_FOUND)
+             pkg_check_modules(CUI_WL wayland-client wayland-egl wayland-cursor xkbcommon)
+             pkg_check_modules(CUI_WL_PROTOCOLS wayland-protocols>=1.31)   # (fractional-scale-v1)
+             pkg_get_variable(CUI_WL_PROTOCOLS_DIR wayland-protocols pkgdatadir)
++            pkg_get_variable(CUI_WL_CORE_DIR wayland-scanner pkgdatadir)   # wayland.xml, beside the scanner
+         endif()
+         find_program(CUI_WAYLAND_SCANNER wayland-scanner)
+-        if(CUI_WL_FOUND AND CUI_WL_PROTOCOLS_FOUND AND CUI_WL_PROTOCOLS_DIR AND CUI_WAYLAND_SCANNER)
++        if(CUI_WL_FOUND AND CUI_WL_PROTOCOLS_FOUND AND CUI_WL_PROTOCOLS_DIR AND CUI_WAYLAND_SCANNER AND
++           (CUI_BACKEND STREQUAL "wayland" OR EXISTS "${CUI_WL_CORE_DIR}/wayland.xml"))
+             set(CUI_HAVE_WAYLAND ON)
+-        else()
++        elseif(CUI_BACKEND STREQUAL "wayland")
+             message(FATAL_ERROR "Wayland windows need wayland-client, wayland-egl, wayland-cursor, xkbcommon, wayland-protocols 1.31 or newer and wayland-scanner")
+         endif()
+     endif()
++    if(CUI_BACKEND STREQUAL "linux")
++        set(CUI_LINUX_BACKENDS "")
++        if(CUI_HAVE_WAYLAND)
++            list(APPEND CUI_LINUX_BACKENDS wayland)
++        endif()
++        if(CUI_HAVE_X11)
++            list(APPEND CUI_LINUX_BACKENDS x11)
++        endif()
++        list(APPEND CUI_LINUX_BACKENDS headless)
++        message(STATUS "CUI window backends, chosen at run time: ${CUI_LINUX_BACKENDS}")
++    endif()
+     list(APPEND CUI_CORE_SOURCES src/platform/cui_app.c src/platform/cui_dialogs.c)
+     if(CUI_BACKEND STREQUAL "win32")
+         list(APPEND CUI_CORE_SOURCES src/platform/cui_app_win32.c src/platform/cui_win32_composition.c)
+@@ -149,6 +177,15 @@ if(CUI_WITH_APP)
+             message(FATAL_ERROR "CUI_PLATFORM=headless is for Linux and the BSDs, not ${CMAKE_SYSTEM_NAME}")
+         endif()
+         list(APPEND CUI_CORE_SOURCES src/platform/cui_app_headless.c)   # no window system: software frames in memory
++    elseif(CUI_BACKEND STREQUAL "linux")
++        # Wayland, X11 and headless in one library, chosen when the app is created (cui_platform_multi.c)
++        list(APPEND CUI_CORE_SOURCES src/platform/cui_platform_multi.c src/platform/cui_dynsym.c src/platform/cui_app_headless.c)
++        if(CUI_HAVE_WAYLAND)
++            list(APPEND CUI_CORE_SOURCES src/platform/cui_app_wayland.c)
++        endif()
++        if(CUI_HAVE_X11)
++            list(APPEND CUI_CORE_SOURCES src/platform/cui_app_x11.c)
++        endif()
+     else()
+         message(FATAL_ERROR "Unknown CUI_PLATFORM '${CUI_BACKEND}'")
+     endif()
+@@ -239,6 +276,17 @@ elseif(CUI_BACKEND STREQUAL "x11")
+     target_link_libraries(cui PUBLIC ${X11_LIBRARIES} ${CMAKE_DL_LIBS})
+ elseif(CUI_BACKEND STREQUAL "wayland")
+     target_link_libraries(cui PUBLIC ${CMAKE_DL_LIBS})
++elseif(CUI_BACKEND STREQUAL "linux")
++    # the window systems' headers only: their libraries are opened with dlopen (cui_dynsym.c)
++    target_compile_definitions(cui PRIVATE CUI_PLATFORM_MULTI)
++    if(CUI_HAVE_X11)
++        target_include_directories(cui PRIVATE ${X11_INCLUDE_DIR})
++        target_compile_definitions(cui PRIVATE CUI_BACKEND_X11)
++    endif()
++    if(CUI_HAVE_WAYLAND)
++        target_compile_definitions(cui PRIVATE CUI_BACKEND_WAYLAND)
++    endif()
++    target_link_libraries(cui PUBLIC ${CMAKE_DL_LIBS})
+ elseif(CUI_BACKEND STREQUAL "sdl2")
+     find_package(SDL2 REQUIRED)
+     target_link_libraries(cui PUBLIC SDL2::SDL2)
+@@ -283,8 +331,28 @@ if(CUI_HAVE_WAYLAND)
+         target_sources(cui PRIVATE ${CUI_WL_GEN}/${name}-client-protocol.h ${CUI_WL_GEN}/${name}-protocol.c)
+     endforeach()
+     target_include_directories(cui PRIVATE ${CUI_WL_GEN} ${CUI_WL_INCLUDE_DIRS})
+-    target_compile_definitions(cui PRIVATE CUI_WAYLAND)
+-    target_link_libraries(cui PUBLIC ${CUI_WL_LINK_LIBRARIES})
++    if(CUI_BACKEND STREQUAL "linux")
++        # The core protocol objects (wl_surface_interface, ...) that the requests and the
++        # protocols' type lists point at: copies of their own from the wayland.xml beside the
++        # scanner, under names no libwayland has (cui_wl_rename.h), so nothing refers to data
++        # in libwayland-client
++        set(xml ${CUI_WL_CORE_DIR}/wayland.xml)
++        file(STRINGS ${xml} CUI_WL_CORE_LINES REGEX "<interface name=\"wl_[a-z0-9_]+\"")
++        set(CUI_WL_RENAME "/* Generated from ${xml}: the core protocol objects under private names */\n#ifndef CUI_WL_RENAME_H\n#define CUI_WL_RENAME_H\n")
++        foreach(line ${CUI_WL_CORE_LINES})
++            string(REGEX REPLACE ".*<interface name=\"(wl_[a-z0-9_]+)\".*" "\\1" iface "${line}")
++            string(APPEND CUI_WL_RENAME "#define ${iface}_interface cui__wlcore_${iface}_interface\n")
++        endforeach()
++        string(APPEND CUI_WL_RENAME "#endif\n")
++        file(WRITE ${CUI_WL_GEN}/cui_wl_rename.h "${CUI_WL_RENAME}")
++        add_custom_command(OUTPUT ${CUI_WL_GEN}/wayland-protocol.c
++            COMMAND ${CUI_WAYLAND_SCANNER} private-code ${xml} ${CUI_WL_GEN}/wayland-protocol.c DEPENDS ${xml} VERBATIM)
++        target_sources(cui PRIVATE ${CUI_WL_GEN}/wayland-protocol.c)
++        target_compile_options(cui PRIVATE -include ${CUI_WL_GEN}/cui_wl_rename.h)
++    else()
++        target_compile_definitions(cui PRIVATE CUI_WAYLAND)
++        target_link_libraries(cui PUBLIC ${CUI_WL_LINK_LIBRARIES})
++    endif()
+ endif()
+ 
+ # One GPU renderer per platform (cui_gpu_*): Direct3D 12 on Windows, Vulkan on Linux (X11 or Wayland), Metal on macOS
+@@ -377,6 +445,8 @@ elseif(CUI_BACKEND STREQUAL "win32")
+     set(CUI_PC_LIBS "${CUI_PC_LIBS} -luser32 -lgdi32 -lopengl32 -lshell32 -limm32 -ldwmapi -lcomdlg32 -lole32")
+ elseif(CUI_BACKEND STREQUAL "headless")
+     set(CUI_PC_LIBS "${CUI_PC_LIBS} -lpthread -lm")
++elseif(CUI_BACKEND STREQUAL "linux")
++    set(CUI_PC_LIBS "${CUI_PC_LIBS} -ldl -lpthread -lm")
+ endif()
+ # the GPU renderer's libraries, for a static link
+ if(CUI_D3D12)
+diff --git a/docs/platform.md b/docs/platform.md
+index add74fb..80c50d8 100644
+--- a/docs/platform.md
++++ b/docs/platform.md
+@@ -10,11 +10,14 @@ A build has one window backend, set with `-DCUI_PLATFORM=` (`auto` is Win32 on W
+ | Linux, Wayland | `wayland` | OpenGL (EGL), software, Vulkan (`CUI_VULKAN`) | compositor controlled |
+ | Any | `sdl2`, `glfw` | OpenGL, software | as the library gives it |
+ | Linux, BSD, no display | `headless` | software, in memory | kept, not shown |
++| Linux, BSD, chosen at run time | `linux`: `wayland`, `x11` or `headless` | as the chosen backend (no Vulkan) | as the chosen backend |
+ 
+ The GPU renderers and the Wayland window are built with CMake only, not in the single-file distribution. `CUI_RENDERER=gpu` picks the GPU renderer at run time; [Performance](performance.md#direct3d-12-vulkan-and-metal-against-opengl) compares them.
+ 
+ `-DCUI_PLATFORM=headless` builds the app layer with no window system, for machines without a display (CI, build hosts) and for screenshots: frames are drawn by the software renderer into memory, `cui_app_screenshot` and `CUI_SCREENSHOT` read them back, and `cui_app_backend` returns `"headless"`. No input ever arrives, so a frame with nothing to wait for sleeps 50 ms instead of waiting for an event, unless a waker is held (`cui_app_waker_acquire`) to end the wait; in a program's own event loop there is no descriptor (`cui_app_poll.fd` is -1), only the time. The size comes from `cui_app_desc` and `cui_app_set_size` (clamped to at most 16384 physical pixels a side), and the scale from `CUI_SCALE` (between 0.25 and 8, else 1). File dialogs and opening URLs work as in the X11 build. It links only `libm` and the thread library.
+ 
++`-DCUI_PLATFORM=linux` builds the Wayland, X11 and headless backends into one library and chooses when the app is created, so one program runs on a Wayland desktop, an X11 one and a machine without a display. `cui_app_desc.backend` or the `CUI_BACKEND` environment variable (`wayland`, `x11`, `headless`) names the backend; a named backend that cannot open a window makes `cui_app_create` return NULL, with the reason in `cui_app_last_error`. Otherwise the app takes the first that opens a window of Wayland (when `WAYLAND_DISPLAY` is set or `$XDG_RUNTIME_DIR/wayland-0` exists), X11 (when `DISPLAY` is set) and headless, and says on stderr, once, why it passed one over (`CUI_QUIET=1`: nothing). `cui_app_backend` returns the chosen backend's name. The window systems' libraries are not linked: the library opens `libwayland-client.so.0`, `libwayland-cursor.so.0` and `libxkbcommon.so.0`, or `libX11.so.6`, with `dlopen` when it tries that backend, and `libwayland-egl.so.1` and `libEGL.so.1`, or `libGL.so.1`, for OpenGL, so a system without them runs the other backends and the program links only `libdl`, `libm` and the thread library. Building needs the headers of the backends it builds (Xlib; wayland-client, wayland-cursor, wayland-egl, xkbcommon, wayland-protocols and wayland-scanner), and builds those it finds; the headless backend is always there.
++
+ On Windows, `cui_app_file_dialog` with `CUI_FILE_FOLDER` works from either a single-threaded or a multithreaded COM apartment. The call waits for selection or cancellation in both cases.
+ 
+ ## Wayland windows
+diff --git a/include/cui/cui_app.h b/include/cui/cui_app.h
+index d51cb23..a40cd88 100644
+--- a/include/cui/cui_app.h
++++ b/include/cui/cui_app.h
+@@ -112,8 +112,9 @@ typedef struct cui_app_desc {
+      * Default: the system's title bar. */
+     bool custom_title_bar;
+     /* The window backend, by its cui_app_backend name ("x11", "wayland", "headless", ...).
+-     * NULL, "" or "auto": the build's own. A backend the build does not have makes
+-     * cui_app_create return NULL, and cui_app_last_error says why. */
++     * NULL, "" or "auto": the build's own (CUI_PLATFORM=linux: $CUI_BACKEND, else the first
++     * of Wayland, X11 and headless that opens a window). A backend the build does not have,
++     * or that cannot open a window, makes cui_app_create return NULL (cui_app_last_error). */
+     const char *backend;
+ } cui_app_desc;
+ 
+@@ -284,7 +285,8 @@ CUI_API void cui_app_follow_system_theme(cui_app *app, bool follow);
+ CUI_API bool cui_app_is_software(cui_app *app);
+ /* HWND, NSWindow*, X11 Window (cast to uintptr_t), SDL_Window* or GLFWwindow*. */
+ CUI_API void *cui_app_native_window(cui_app *app);
+-/* Name of the active backend: "win32", "cocoa", "x11", "wayland", "headless", "sdl2", "glfw". */
++/* Name of the active backend: "win32", "cocoa", "x11", "wayland", "headless", "sdl2", "glfw".
++ * With several (CUI_PLATFORM=linux), the one chosen for the app. */
+ CUI_API const char *cui_app_backend(cui_app *app);
+ 
+ /* Native file dialogs. Blocking; returns true and writes the chosen path
+diff --git a/src/platform/cui_app.c b/src/platform/cui_app.c
+index 41fc5ea..c9c4aed 100644
+--- a/src/platform/cui_app.c
++++ b/src/platform/cui_app.c
+@@ -170,11 +170,17 @@ static bool cui__app_known_backdrop(cui_window_backdrop role) {
+     return role >= CUI_BACKDROP_NONE && role <= CUI_BACKDROP_POPOVER;
+ }
+ 
+-/* desc.backend, in a build with one backend: that one, or the build's own */
++/* desc.backend, in a build with one backend: that one, or the build's own. (A build with
++ * several chooses in cui__plat_init: cui_platform_multi.c.) */
+ static bool cui__app_backend_ok(const char *want) {
++#ifdef CUI_PLATFORM_MULTI
++    (void)want;
++    return true;
++#else
+     if (!want || !want[0] || !strcmp(want, "auto") || !strcmp(want, cui__plat_name())) return true;
+     cui__app_set_error("this build has the %s backend, not %s", cui__plat_name(), want);
+     return false;
++#endif
+ }
+ 
+ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t opacity, bool opt_in) {
+@@ -212,6 +218,7 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
+         if (p->state != CUI_WINDOW_MAXIMIZED || d->fixed_size) p->state = CUI_WINDOW_NORMAL;
+     }
+     cui_theme_mode mode = d->theme;
++    /* (with several backends this is -1 until one is chosen: asked again after cui__plat_init) */
+     if (d->follow_system_theme) {
+         int dark = cui__plat_system_dark();
+         if (dark >= 0) mode = dark ? CUI_THEME_DARK : CUI_THEME_LIGHT;
+@@ -237,6 +244,14 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
+         free(app);
+         return NULL;
+     }
++    if (d->follow_system_theme && !cui__env_is("CUI_THEME", "dark") && !cui__env_is("CUI_THEME", "light")) {
++        int dark = cui__plat_system_dark();
++        cui_theme_mode system = dark > 0 ? CUI_THEME_DARK : dark == 0 ? CUI_THEME_LIGHT : mode;
++        if (system != mode) {
++            cui_set_theme(app->ui, system);
++            d->theme = system;
++        }
++    }
+ #if CUI__APP_GPU
+     /* the platform's GPU renderer (Direct3D 12, Vulkan or Metal), when asked for:
+      * CUI_RENDERER_GPU, or CUI_RENDERER=gpu or its name (d3d12, vulkan, metal) */
+diff --git a/src/platform/cui_app_headless.c b/src/platform/cui_app_headless.c
+index c0a154f..3dfac10 100644
+--- a/src/platform/cui_app_headless.c
++++ b/src/platform/cui_app_headless.c
+@@ -7,6 +7,7 @@
+  * event loop (cui_app_poll_*) there is no descriptor: the host waits for the time.
+  *
+  * File dialogs and opening URLs stay in cui_dialogs.c, as for the other backends. */
++#define CUI__PLAT_BACKEND headless   /* (its names in a build with several backends: cui_platform.h) */
+ #include "cui_platform.h"
+ #include <errno.h>
+ #include <poll.h>
+@@ -205,3 +206,8 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
+                      (hl->state == CUI_WINDOW_MINIMIZED && hl->before_min == CUI_WINDOW_MAXIMIZED);
+     out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
+ }
++
++#ifdef CUI_PLATFORM_MULTI
++static bool cui__hl_probe(void) { return true; }
++CUI__PLAT_DEFINE_OPS(cui__hl_probe, NULL, NULL);
++#endif
+diff --git a/src/platform/cui_app_wayland.c b/src/platform/cui_app_wayland.c
+index 5522ea7..7da4466 100644
+--- a/src/platform/cui_app_wayland.c
++++ b/src/platform/cui_app_wayland.c
+@@ -11,9 +11,19 @@
+  *
+  * Not here yet: text input methods (text-input-v3), compose and dead keys, files dropped on
+  * the window, a window title drawn in the built-in title bar, and placing the window (Wayland
+- * has no window positions). Built with -DCUI_PLATFORM=wayland, instead of the X11 backend. */
++ * has no window positions). Built with -DCUI_PLATFORM=wayland, instead of the X11 backend, or
++ * with it and the headless one (-DCUI_PLATFORM=linux), when libwayland-client, libwayland-cursor,
++ * libxkbcommon and libwayland-egl are loaded with dlopen (cui_dynsym.c) and the core protocol
++ * objects (wl_surface_interface, ...) are private copies under other names (cui_wl_rename.h). */
++#define CUI__PLAT_BACKEND wayland   /* (its names in a build with several backends: cui_platform.h) */
+ #include "cui_platform.h"
+ 
++#ifdef CUI_PLATFORM_MULTI
++#ifndef CUI_WL_RENAME_H
++#error "a build with several backends compiles the Wayland files with -include cui_wl_rename.h"
++#endif
++#include "cui_dynsym_wayland.h"   /* after the core headers, before the protocols' inline requests */
++#endif
+ #include <wayland-client.h>
+ #include <wayland-cursor.h>
+ #include <wayland-egl.h>
+@@ -1362,9 +1372,12 @@ static void cui__wl_destroy(cui__wl *w) {
+     free(w);
+ }
+ 
+-/* Why there is no window: on stderr, and for cui_app_last_error. */
++/* Why there is no window: on stderr, and for cui_app_last_error. (With several backends the
++ * choice of the next one says it.) */
+ static void cui__wl_report(void) {
++#ifndef CUI_PLATFORM_MULTI
+     fprintf(stderr, "cui: wayland: %s\n", cui__wl_error);
++#endif
+     cui__app_set_error("wayland: %s", cui__wl_error);
+ }
+ 
+@@ -1519,6 +1532,9 @@ bool cui__plat_gl_create(cui_app *app, bool vsync) {
+     cui__wl *w = cui__wl_of(app);
+     cui__egl *e = &w->egl;
+     w->unpaced = !vsync;
++#ifdef CUI_PLATFORM_MULTI
++    if (!cui__dyn_load_wayland_egl()) return false;   /* (no libwayland-egl: software) */
++#endif
+     if (!cui__wl_egl_load(e)) return false;
+     e->display = e->GetPlatformDisplay ? e->GetPlatformDisplay(EGL_PLATFORM_WAYLAND_, w->dpy, NULL) : NULL;
+     if (!e->display) e->display = e->GetDisplay(w->dpy);
+@@ -1728,3 +1744,8 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
+     out->state = w->maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
+ }
+ 
++#ifdef CUI_PLATFORM_MULTI
++/* The libraries load; whether a compositor answers is up to cui__plat_init. */
++static bool cui__wl_probe(void) { return cui__dyn_load_wayland(); }
++CUI__PLAT_DEFINE_OPS(cui__wl_probe, cui__plat_x11_window, cui__plat_gpu_frame);
++#endif
+diff --git a/src/platform/cui_app_x11.c b/src/platform/cui_app_x11.c
+index fd9d787..1f3fe35 100644
+--- a/src/platform/cui_app_x11.c
++++ b/src/platform/cui_app_x11.c
+@@ -1,6 +1,8 @@
+ /* X11 backend (Linux, BSD). Uses Xlib for windows and input, XIM for text
+  * input with the candidate window at the caret, GLX (loaded at runtime) for
+- * OpenGL and XPutImage for the software renderer. Links only against libX11. */
++ * OpenGL and XPutImage for the software renderer. Links only against libX11; in a build with
++ * several backends (CUI_PLATFORM=linux) it loads libX11 with dlopen instead (cui_dynsym.c). */
++#define CUI__PLAT_BACKEND x11   /* (its names in a build with several backends: cui_platform.h) */
+ #include "cui_platform.h"
+ 
+ #include <X11/Xlib.h>
+@@ -9,6 +11,9 @@
+ #include <X11/keysym.h>
+ #include <X11/cursorfont.h>
+ #include <X11/Xresource.h>
++#ifdef CUI_PLATFORM_MULTI
++#include "cui_dynsym_x11.h"   /* after the Xlib headers: every Xlib call through the table */
++#endif
+ #include <dlfcn.h>
+ #include <errno.h>
+ #include <locale.h>
+@@ -1056,3 +1061,9 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
+     out->has_position = x->normal_pos_known;
+     out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
+ }
++
++#ifdef CUI_PLATFORM_MULTI
++/* libX11 loads; whether a display answers is up to cui__plat_init. */
++static bool cui__x11_probe(void) { return cui__dyn_load_x11(); }
++CUI__PLAT_DEFINE_OPS(cui__x11_probe, cui__plat_x11_window, NULL);
++#endif
+diff --git a/src/platform/cui_dynsym.c b/src/platform/cui_dynsym.c
+new file mode 100644
+index 0000000..cd458c6
+--- /dev/null
++++ b/src/platform/cui_dynsym.c
+@@ -0,0 +1,103 @@
++/* The window system libraries of a build with several backends (CUI_PLATFORM=linux), loaded
++ * when a backend is tried instead of linked, so a program runs where they are missing (and
++ * the backend is passed over) and links none of them. A library is opened by its soname with
++ * RTLD_NOW | RTLD_LOCAL on first use and never closed (libX11 and libwayland keep handlers and
++ * thread state); every function the backend calls comes from a table filled in here, which
++ * cui_dynsym_x11.h and cui_dynsym_wayland.h redirect the calls to. */
++#include "cui_platform.h"
++
++#ifdef CUI_PLATFORM_MULTI
++
++#define CUI_DYNSYM_NO_REDIRECT
++#ifdef CUI_BACKEND_X11
++#include "cui_dynsym_x11.h"
++#endif
++#ifdef CUI_BACKEND_WAYLAND
++#include "cui_dynsym_wayland.h"
++#endif
++#include <dlfcn.h>
++
++/* Opens `soname` once (*handle, *tried) and fills the table from it; false with the reason in
++ * cui_app_last_error, prefixed with `who`. */
++static bool cui__dyn_open(const char *who, const char *soname, void **handle, bool *tried, const char **missing) {
++    if (!*tried) {
++        *tried = true;
++        *handle = dlopen(soname, RTLD_NOW | RTLD_LOCAL);
++    }
++    if (!*handle) {
++        cui__app_set_error("%s: cannot load %s", who, soname);
++        return false;
++    }
++    *missing = NULL;
++    return true;
++}
++
++#define CUI__DYN_LOAD(name) \
++    if (!(*(void **)&table->p_##name = dlsym(handle, #name)) && !missing) missing = #name;
++
++#ifdef CUI_BACKEND_X11
++cui__dyn_x11_table cui__dyn_x11;
++
++bool cui__dyn_load_x11(void) {
++    static void *handle;
++    static bool tried, ok;
++    const char *missing = NULL;
++    if (ok) return true;
++    if (!cui__dyn_open("x11", "libX11.so.6", &handle, &tried, &missing)) return false;
++    cui__dyn_x11_table *table = &cui__dyn_x11;
++    CUI__DYN_X11(CUI__DYN_LOAD)
++    if (missing) { cui__app_set_error("x11: libX11.so.6 has no %s", missing); return false; }
++    return ok = true;
++}
++#endif
++
++#ifdef CUI_BACKEND_WAYLAND
++cui__dyn_wl_client_table cui__dyn_wl_client;
++cui__dyn_wl_cursor_table cui__dyn_wl_cursor;
++cui__dyn_xkb_table cui__dyn_xkb;
++cui__dyn_wl_egl_table cui__dyn_wl_egl;
++
++bool cui__dyn_load_wayland(void) {
++    static void *client, *cursor, *xkb;
++    static bool tried_client, tried_cursor, tried_xkb, ok;
++    const char *missing = NULL;
++    if (ok) return true;
++    if (!cui__dyn_open("wayland", "libwayland-client.so.0", &client, &tried_client, &missing)) return false;
++    {
++        void *handle = client;
++        cui__dyn_wl_client_table *table = &cui__dyn_wl_client;
++        CUI__DYN_WL_CLIENT(CUI__DYN_LOAD)
++        if (missing) { cui__app_set_error("wayland: libwayland-client.so.0 has no %s (1.20 or newer is needed)", missing); return false; }
++    }
++    if (!cui__dyn_open("wayland", "libwayland-cursor.so.0", &cursor, &tried_cursor, &missing)) return false;
++    {
++        void *handle = cursor;
++        cui__dyn_wl_cursor_table *table = &cui__dyn_wl_cursor;
++        CUI__DYN_WL_CURSOR(CUI__DYN_LOAD)
++        if (missing) { cui__app_set_error("wayland: libwayland-cursor.so.0 has no %s", missing); return false; }
++    }
++    if (!cui__dyn_open("wayland", "libxkbcommon.so.0", &xkb, &tried_xkb, &missing)) return false;
++    {
++        void *handle = xkb;
++        cui__dyn_xkb_table *table = &cui__dyn_xkb;
++        CUI__DYN_XKB(CUI__DYN_LOAD)
++        if (missing) { cui__app_set_error("wayland: libxkbcommon.so.0 has no %s", missing); return false; }
++    }
++    return ok = true;
++}
++
++bool cui__dyn_load_wayland_egl(void) {
++    static void *handle;
++    static bool tried, ok, failed;
++    if (ok) return true;
++    if (failed) return false;
++    if (!tried) { tried = true; handle = dlopen("libwayland-egl.so.1", RTLD_NOW | RTLD_LOCAL); }
++    const char *missing = NULL;
++    cui__dyn_wl_egl_table *table = &cui__dyn_wl_egl;
++    if (handle) { CUI__DYN_WL_EGL(CUI__DYN_LOAD) }
++    if (!handle || missing) { failed = true; return false; }   /* (no OpenGL: the window draws in software) */
++    return ok = true;
++}
++#endif
++
++#endif
+diff --git a/src/platform/cui_dynsym_wayland.h b/src/platform/cui_dynsym_wayland.h
+new file mode 100644
+index 0000000..ea30bf6
+--- /dev/null
++++ b/src/platform/cui_dynsym_wayland.h
+@@ -0,0 +1,87 @@
++/* The Wayland backend's system libraries, loaded with dlopen in a build with several backends
++ * (CUI_PLATFORM=linux; see cui_dynsym.c). Included by cui_app_wayland.c after the libraries'
++ * core headers and before wayland-client-protocol.h and the protocols' client headers, so that
++ * every call, the inline request wrappers' included, goes through the tables. */
++#ifndef CUI_DYNSYM_WAYLAND_H
++#define CUI_DYNSYM_WAYLAND_H
++
++#include <stdbool.h>
++#include <wayland-client-core.h>
++#include <wayland-cursor.h>
++#include <wayland-egl-core.h>
++#include <xkbcommon/xkbcommon.h>
++
++/* libwayland-client.so.0: libwayland 1.20 or newer (wl_proxy_marshal_flags) */
++#define CUI__DYN_WL_CLIENT(X) \
++    X(wl_display_cancel_read) X(wl_display_connect) X(wl_display_disconnect) X(wl_display_dispatch_pending) \
++    X(wl_display_flush) X(wl_display_get_fd) X(wl_display_prepare_read) X(wl_display_read_events) \
++    X(wl_display_roundtrip) X(wl_proxy_add_listener) X(wl_proxy_destroy) X(wl_proxy_get_version) \
++    X(wl_proxy_marshal_flags)
++/* libwayland-cursor.so.0 */
++#define CUI__DYN_WL_CURSOR(X) \
++    X(wl_cursor_image_get_buffer) X(wl_cursor_theme_destroy) X(wl_cursor_theme_get_cursor) X(wl_cursor_theme_load)
++/* libxkbcommon.so.0 */
++#define CUI__DYN_XKB(X) \
++    X(xkb_context_new) X(xkb_context_unref) X(xkb_keymap_key_get_syms_by_level) X(xkb_keymap_key_repeats) \
++    X(xkb_keymap_new_from_buffer) X(xkb_keymap_num_layouts_for_key) X(xkb_keymap_unref) X(xkb_state_key_get_layout) \
++    X(xkb_state_key_get_utf8) X(xkb_state_mod_name_is_active) X(xkb_state_new) X(xkb_state_unref) \
++    X(xkb_state_update_mask)
++/* libwayland-egl.so.1: only for OpenGL (cui__plat_gl_create); without it the window draws in software */
++#define CUI__DYN_WL_EGL(X) \
++    X(wl_egl_window_create) X(wl_egl_window_destroy) X(wl_egl_window_resize)
++
++#define CUI__DYN_FIELD(name) __typeof__(&name) p_##name;
++typedef struct { CUI__DYN_WL_CLIENT(CUI__DYN_FIELD) } cui__dyn_wl_client_table;
++typedef struct { CUI__DYN_WL_CURSOR(CUI__DYN_FIELD) } cui__dyn_wl_cursor_table;
++typedef struct { CUI__DYN_XKB(CUI__DYN_FIELD) } cui__dyn_xkb_table;
++typedef struct { CUI__DYN_WL_EGL(CUI__DYN_FIELD) } cui__dyn_wl_egl_table;
++#undef CUI__DYN_FIELD
++
++extern cui__dyn_wl_client_table cui__dyn_wl_client;
++extern cui__dyn_wl_cursor_table cui__dyn_wl_cursor;
++extern cui__dyn_xkb_table cui__dyn_xkb;
++extern cui__dyn_wl_egl_table cui__dyn_wl_egl;
++
++/* Loads libwayland-client, libwayland-cursor and libxkbcommon (once; they stay loaded): false
++ * with the reason given to cui__app_set_error when one is missing or lacks a function. */
++bool cui__dyn_load_wayland(void);
++/* Loads libwayland-egl (once): false when it is missing. */
++bool cui__dyn_load_wayland_egl(void);
++
++#ifndef CUI_DYNSYM_NO_REDIRECT
++#define wl_display_cancel_read (*cui__dyn_wl_client.p_wl_display_cancel_read)
++#define wl_display_connect (*cui__dyn_wl_client.p_wl_display_connect)
++#define wl_display_disconnect (*cui__dyn_wl_client.p_wl_display_disconnect)
++#define wl_display_dispatch_pending (*cui__dyn_wl_client.p_wl_display_dispatch_pending)
++#define wl_display_flush (*cui__dyn_wl_client.p_wl_display_flush)
++#define wl_display_get_fd (*cui__dyn_wl_client.p_wl_display_get_fd)
++#define wl_display_prepare_read (*cui__dyn_wl_client.p_wl_display_prepare_read)
++#define wl_display_read_events (*cui__dyn_wl_client.p_wl_display_read_events)
++#define wl_display_roundtrip (*cui__dyn_wl_client.p_wl_display_roundtrip)
++#define wl_proxy_add_listener (*cui__dyn_wl_client.p_wl_proxy_add_listener)
++#define wl_proxy_destroy (*cui__dyn_wl_client.p_wl_proxy_destroy)
++#define wl_proxy_get_version (*cui__dyn_wl_client.p_wl_proxy_get_version)
++#define wl_proxy_marshal_flags (*cui__dyn_wl_client.p_wl_proxy_marshal_flags)
++#define wl_cursor_image_get_buffer (*cui__dyn_wl_cursor.p_wl_cursor_image_get_buffer)
++#define wl_cursor_theme_destroy (*cui__dyn_wl_cursor.p_wl_cursor_theme_destroy)
++#define wl_cursor_theme_get_cursor (*cui__dyn_wl_cursor.p_wl_cursor_theme_get_cursor)
++#define wl_cursor_theme_load (*cui__dyn_wl_cursor.p_wl_cursor_theme_load)
++#define xkb_context_new (*cui__dyn_xkb.p_xkb_context_new)
++#define xkb_context_unref (*cui__dyn_xkb.p_xkb_context_unref)
++#define xkb_keymap_key_get_syms_by_level (*cui__dyn_xkb.p_xkb_keymap_key_get_syms_by_level)
++#define xkb_keymap_key_repeats (*cui__dyn_xkb.p_xkb_keymap_key_repeats)
++#define xkb_keymap_new_from_buffer (*cui__dyn_xkb.p_xkb_keymap_new_from_buffer)
++#define xkb_keymap_num_layouts_for_key (*cui__dyn_xkb.p_xkb_keymap_num_layouts_for_key)
++#define xkb_keymap_unref (*cui__dyn_xkb.p_xkb_keymap_unref)
++#define xkb_state_key_get_layout (*cui__dyn_xkb.p_xkb_state_key_get_layout)
++#define xkb_state_key_get_utf8 (*cui__dyn_xkb.p_xkb_state_key_get_utf8)
++#define xkb_state_mod_name_is_active (*cui__dyn_xkb.p_xkb_state_mod_name_is_active)
++#define xkb_state_new (*cui__dyn_xkb.p_xkb_state_new)
++#define xkb_state_unref (*cui__dyn_xkb.p_xkb_state_unref)
++#define xkb_state_update_mask (*cui__dyn_xkb.p_xkb_state_update_mask)
++#define wl_egl_window_create (*cui__dyn_wl_egl.p_wl_egl_window_create)
++#define wl_egl_window_destroy (*cui__dyn_wl_egl.p_wl_egl_window_destroy)
++#define wl_egl_window_resize (*cui__dyn_wl_egl.p_wl_egl_window_resize)
++#endif
++
++#endif
+diff --git a/src/platform/cui_dynsym_x11.h b/src/platform/cui_dynsym_x11.h
+new file mode 100644
+index 0000000..f990568
+--- /dev/null
++++ b/src/platform/cui_dynsym_x11.h
+@@ -0,0 +1,104 @@
++/* The X11 backend's system library, loaded with dlopen in a build with several backends
++ * (CUI_PLATFORM=linux; see cui_dynsym.c). Included by cui_app_x11.c after the Xlib headers, so
++ * that every Xlib call, the ones inside Xlib's macros included, goes through the table. */
++#ifndef CUI_DYNSYM_X11_H
++#define CUI_DYNSYM_X11_H
++
++#include <stdbool.h>
++#include <X11/Xlib.h>
++#include <X11/Xutil.h>
++#include <X11/Xresource.h>
++
++/* libX11.so.6 */
++#define CUI__DYN_X11(X) \
++    X(XAllocClassHint) X(XAllocSizeHints) X(XChangeProperty) X(XCheckTypedWindowEvent) X(XCloseDisplay) \
++    X(XCloseIM) X(XConvertSelection) X(XCreateColormap) X(XCreateFontCursor) X(XCreateFontSet) X(XCreateGC) \
++    X(XCreateIC) X(XCreateImage) X(XCreateWindow) X(XDefineCursor) X(XDestroyIC) X(XDestroyWindow) \
++    X(XEventsQueued) X(XFilterEvent) X(XFlush) X(XFree) X(XFreeColormap) X(XFreeCursor) X(XFreeFontSet) \
++    X(XFreeGC) X(XFreeStringList) X(XGetICValues) X(XGetIMValues) X(XGetSelectionOwner) X(XGetWindowProperty) \
++    X(XIconifyWindow) X(XInitThreads) X(XInternAtom) X(XLookupKeysym) X(XLookupString) X(XMapWindow) \
++    X(XMoveWindow) X(XNextEvent) X(XOpenDisplay) X(XOpenIM) X(XPending) X(XPutImage) X(XResizeWindow) \
++    X(XResourceManagerString) X(XSelectInput) X(XSendEvent) X(XSetClassHint) X(XSetErrorHandler) \
++    X(XSetICFocus) X(XSetICValues) X(XSetLocaleModifiers) X(XSetSelectionOwner) X(XSetWMNormalHints) \
++    X(XSetWMProtocols) X(XStoreName) X(XSync) X(XTranslateCoordinates) X(XUnsetICFocus) \
++    X(XVaCreateNestedList) X(XrmDestroyDatabase) X(XrmGetResource) X(XrmGetStringDatabase) X(XrmInitialize) \
++    X(Xutf8LookupString)
++
++#define CUI__DYN_FIELD(name) __typeof__(&name) p_##name;
++typedef struct { CUI__DYN_X11(CUI__DYN_FIELD) } cui__dyn_x11_table;
++#undef CUI__DYN_FIELD
++
++extern cui__dyn_x11_table cui__dyn_x11;
++
++/* Loads libX11 (once; it stays loaded): false with the reason given to cui__app_set_error
++ * when it is missing or lacks a function. */
++bool cui__dyn_load_x11(void);
++
++#ifndef CUI_DYNSYM_NO_REDIRECT
++#define XAllocClassHint (*cui__dyn_x11.p_XAllocClassHint)
++#define XAllocSizeHints (*cui__dyn_x11.p_XAllocSizeHints)
++#define XChangeProperty (*cui__dyn_x11.p_XChangeProperty)
++#define XCheckTypedWindowEvent (*cui__dyn_x11.p_XCheckTypedWindowEvent)
++#define XCloseDisplay (*cui__dyn_x11.p_XCloseDisplay)
++#define XCloseIM (*cui__dyn_x11.p_XCloseIM)
++#define XConvertSelection (*cui__dyn_x11.p_XConvertSelection)
++#define XCreateColormap (*cui__dyn_x11.p_XCreateColormap)
++#define XCreateFontCursor (*cui__dyn_x11.p_XCreateFontCursor)
++#define XCreateFontSet (*cui__dyn_x11.p_XCreateFontSet)
++#define XCreateGC (*cui__dyn_x11.p_XCreateGC)
++#define XCreateIC (*cui__dyn_x11.p_XCreateIC)
++#define XCreateImage (*cui__dyn_x11.p_XCreateImage)
++#define XCreateWindow (*cui__dyn_x11.p_XCreateWindow)
++#define XDefineCursor (*cui__dyn_x11.p_XDefineCursor)
++#define XDestroyIC (*cui__dyn_x11.p_XDestroyIC)
++#define XDestroyWindow (*cui__dyn_x11.p_XDestroyWindow)
++#define XEventsQueued (*cui__dyn_x11.p_XEventsQueued)
++#define XFilterEvent (*cui__dyn_x11.p_XFilterEvent)
++#define XFlush (*cui__dyn_x11.p_XFlush)
++#define XFree (*cui__dyn_x11.p_XFree)
++#define XFreeColormap (*cui__dyn_x11.p_XFreeColormap)
++#define XFreeCursor (*cui__dyn_x11.p_XFreeCursor)
++#define XFreeFontSet (*cui__dyn_x11.p_XFreeFontSet)
++#define XFreeGC (*cui__dyn_x11.p_XFreeGC)
++#define XFreeStringList (*cui__dyn_x11.p_XFreeStringList)
++#define XGetICValues (*cui__dyn_x11.p_XGetICValues)
++#define XGetIMValues (*cui__dyn_x11.p_XGetIMValues)
++#define XGetSelectionOwner (*cui__dyn_x11.p_XGetSelectionOwner)
++#define XGetWindowProperty (*cui__dyn_x11.p_XGetWindowProperty)
++#define XIconifyWindow (*cui__dyn_x11.p_XIconifyWindow)
++#define XInitThreads (*cui__dyn_x11.p_XInitThreads)
++#define XInternAtom (*cui__dyn_x11.p_XInternAtom)
++#define XLookupKeysym (*cui__dyn_x11.p_XLookupKeysym)
++#define XLookupString (*cui__dyn_x11.p_XLookupString)
++#define XMapWindow (*cui__dyn_x11.p_XMapWindow)
++#define XMoveWindow (*cui__dyn_x11.p_XMoveWindow)
++#define XNextEvent (*cui__dyn_x11.p_XNextEvent)
++#define XOpenDisplay (*cui__dyn_x11.p_XOpenDisplay)
++#define XOpenIM (*cui__dyn_x11.p_XOpenIM)
++#define XPending (*cui__dyn_x11.p_XPending)
++#define XPutImage (*cui__dyn_x11.p_XPutImage)
++#define XResizeWindow (*cui__dyn_x11.p_XResizeWindow)
++#define XResourceManagerString (*cui__dyn_x11.p_XResourceManagerString)
++#define XSelectInput (*cui__dyn_x11.p_XSelectInput)
++#define XSendEvent (*cui__dyn_x11.p_XSendEvent)
++#define XSetClassHint (*cui__dyn_x11.p_XSetClassHint)
++#define XSetErrorHandler (*cui__dyn_x11.p_XSetErrorHandler)
++#define XSetICFocus (*cui__dyn_x11.p_XSetICFocus)
++#define XSetICValues (*cui__dyn_x11.p_XSetICValues)
++#define XSetLocaleModifiers (*cui__dyn_x11.p_XSetLocaleModifiers)
++#define XSetSelectionOwner (*cui__dyn_x11.p_XSetSelectionOwner)
++#define XSetWMNormalHints (*cui__dyn_x11.p_XSetWMNormalHints)
++#define XSetWMProtocols (*cui__dyn_x11.p_XSetWMProtocols)
++#define XStoreName (*cui__dyn_x11.p_XStoreName)
++#define XSync (*cui__dyn_x11.p_XSync)
++#define XTranslateCoordinates (*cui__dyn_x11.p_XTranslateCoordinates)
++#define XUnsetICFocus (*cui__dyn_x11.p_XUnsetICFocus)
++#define XVaCreateNestedList (*cui__dyn_x11.p_XVaCreateNestedList)
++#define XrmDestroyDatabase (*cui__dyn_x11.p_XrmDestroyDatabase)
++#define XrmGetResource (*cui__dyn_x11.p_XrmGetResource)
++#define XrmGetStringDatabase (*cui__dyn_x11.p_XrmGetStringDatabase)
++#define XrmInitialize (*cui__dyn_x11.p_XrmInitialize)
++#define Xutf8LookupString (*cui__dyn_x11.p_Xutf8LookupString)
++#endif
++
++#endif
+diff --git a/src/platform/cui_platform.h b/src/platform/cui_platform.h
+index 3d2465c..354ee85 100644
+--- a/src/platform/cui_platform.h
++++ b/src/platform/cui_platform.h
+@@ -138,4 +138,124 @@ void cui__plat_set_position(cui_app *app, int x, int y);
+  * cui__plat_init places the window and cui__plat_show opens it maximized. */
+ void cui__plat_placement(cui_app *app, cui_window_placement *out);
+ 
++/* ---- Several backends in one build (CUI_PLATFORM=linux: Wayland, X11 and headless) ----
++ *
++ * Each backend file defines the hooks above under its own static names and one table of them,
++ * cui__plat_ops_<backend>; cui_platform_multi.c defines the cui__plat_* the shared loop calls,
++ * forwarding to the backend that cui__plat_init chose for the app (see there). A backend file
++ * names itself before it includes this header:
++ *
++ *     #define CUI__PLAT_BACKEND x11
++ *
++ * which, in such a build only, gives its definitions of cui__plat_init, ... (and its own calls
++ * of them) the names cui__x11_plat_init, ..., declared static. A build with one backend is
++ * unchanged: the names stay cui__plat_*. */
++#ifdef CUI_PLATFORM_MULTI
++typedef struct cui__plat_ops {
++    const char *name;                 /* "wayland", "x11", "headless" */
++    /* Cheap and without side effects on the app: whether the backend can be tried here (its
++     * libraries load). False with the reason given to cui__app_set_error. */
++    bool (*probe)(void);
++    /* Opens the window. On failure leaves app->plat NULL, the app's hooks unset and nothing of
++     * the backend's open; its libraries stay loaded. */
++    bool (*init)(cui_app *app);
++    void (*shutdown)(cui_app *app);
++    bool (*gl_create)(cui_app *app, bool vsync);
++    void *(*gl_proc)(const char *name);
++    void (*gl_swap)(cui_app *app);
++    double (*refresh_hz)(cui_app *app);
++    void (*gl_release)(cui_app *app);
++    void (*present)(cui_app *app, const void *bgra, int w, int h, int stride);
++    bool (*present_part)(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph);
++    void (*wait)(cui_app *app, double timeout);
++    void (*metrics)(cui_app *app, float *w, float *h, float *scale, int *fb_w, int *fb_h);
++    void (*set_title)(cui_app *app, const char *title);
++    void (*set_size)(cui_app *app, int w, int h);
++    void (*show)(cui_app *app);
++    void *(*native)(cui_app *app);
++    int (*system_dark)(void);
++    void (*maximize)(cui_app *app);
++    void (*minimize)(cui_app *app);
++    void (*restore)(cui_app *app);
++    cui_window_state (*window_state)(cui_app *app);
++    void (*set_position)(cui_app *app, int x, int y);
++    void (*placement)(cui_app *app, cui_window_placement *out);
++    cui_x11_window *(*x11_window)(cui_app *app);           /* NULL: no window to lend the GPU renderer */
++    bool (*gpu_frame)(cui_app *app, int width, int height);   /* NULL: every GPU frame may be drawn */
++} cui__plat_ops;
++
++extern const cui__plat_ops cui__plat_ops_wayland, cui__plat_ops_x11, cui__plat_ops_headless;
++
++#ifdef CUI__PLAT_BACKEND
++#define CUI__PLAT_CAT_(a, b, c) a##b##c
++#define CUI__PLAT_CAT(a, b, c) CUI__PLAT_CAT_(a, b, c)
++#define CUI__PLAT_STR_(x) #x
++#define CUI__PLAT_STR(x) CUI__PLAT_STR_(x)
++#define CUI__PLAT_OWN(name) CUI__PLAT_CAT(cui__, CUI__PLAT_BACKEND, _plat_##name)
++#define cui__plat_init CUI__PLAT_OWN(init)
++#define cui__plat_shutdown CUI__PLAT_OWN(shutdown)
++#define cui__plat_gl_create CUI__PLAT_OWN(gl_create)
++#define cui__plat_gl_proc CUI__PLAT_OWN(gl_proc)
++#define cui__plat_gl_swap CUI__PLAT_OWN(gl_swap)
++#define cui__plat_refresh_hz CUI__PLAT_OWN(refresh_hz)
++#define cui__plat_gl_release CUI__PLAT_OWN(gl_release)
++#define cui__plat_present CUI__PLAT_OWN(present)
++#define cui__plat_present_part CUI__PLAT_OWN(present_part)
++#define cui__plat_wait CUI__PLAT_OWN(wait)
++#define cui__plat_metrics CUI__PLAT_OWN(metrics)
++#define cui__plat_set_title CUI__PLAT_OWN(set_title)
++#define cui__plat_set_size CUI__PLAT_OWN(set_size)
++#define cui__plat_show CUI__PLAT_OWN(show)
++#define cui__plat_native CUI__PLAT_OWN(native)
++#define cui__plat_name CUI__PLAT_OWN(name)
++#define cui__plat_now CUI__PLAT_OWN(now)
++#define cui__plat_system_dark CUI__PLAT_OWN(system_dark)
++#define cui__plat_maximize CUI__PLAT_OWN(maximize)
++#define cui__plat_minimize CUI__PLAT_OWN(minimize)
++#define cui__plat_restore CUI__PLAT_OWN(restore)
++#define cui__plat_window_state CUI__PLAT_OWN(window_state)
++#define cui__plat_set_position CUI__PLAT_OWN(set_position)
++#define cui__plat_placement CUI__PLAT_OWN(placement)
++#define cui__plat_x11_window CUI__PLAT_OWN(x11_window)
++#define cui__plat_gpu_frame CUI__PLAT_OWN(gpu_frame)
++#define CUI__PLAT_STATIC static __attribute__((unused))
++CUI__PLAT_STATIC bool cui__plat_init(cui_app *app);
++CUI__PLAT_STATIC void cui__plat_shutdown(cui_app *app);
++CUI__PLAT_STATIC bool cui__plat_gl_create(cui_app *app, bool vsync);
++CUI__PLAT_STATIC void *cui__plat_gl_proc(const char *name);
++CUI__PLAT_STATIC void cui__plat_gl_swap(cui_app *app);
++CUI__PLAT_STATIC double cui__plat_refresh_hz(cui_app *app);
++CUI__PLAT_STATIC void cui__plat_gl_release(cui_app *app);
++CUI__PLAT_STATIC void cui__plat_present(cui_app *app, const void *bgra, int w, int h, int stride);
++CUI__PLAT_STATIC bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph);
++CUI__PLAT_STATIC void cui__plat_wait(cui_app *app, double timeout);
++CUI__PLAT_STATIC void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w, int *fb_h);
++CUI__PLAT_STATIC void cui__plat_set_title(cui_app *app, const char *title);
++CUI__PLAT_STATIC void cui__plat_set_size(cui_app *app, int w, int h);
++CUI__PLAT_STATIC void cui__plat_show(cui_app *app);
++CUI__PLAT_STATIC void *cui__plat_native(cui_app *app);
++CUI__PLAT_STATIC const char *cui__plat_name(void);
++CUI__PLAT_STATIC double cui__plat_now(void);
++CUI__PLAT_STATIC int cui__plat_system_dark(void);
++CUI__PLAT_STATIC void cui__plat_maximize(cui_app *app);
++CUI__PLAT_STATIC void cui__plat_minimize(cui_app *app);
++CUI__PLAT_STATIC void cui__plat_restore(cui_app *app);
++CUI__PLAT_STATIC cui_window_state cui__plat_window_state(cui_app *app);
++CUI__PLAT_STATIC void cui__plat_set_position(cui_app *app, int x, int y);
++CUI__PLAT_STATIC void cui__plat_placement(cui_app *app, cui_window_placement *out);
++/* (x11_window and gpu_frame are optional: renamed, as only some backends define them) */
++
++/* The backend's table, at the end of its file: its probe, its window for the GPU renderer and
++ * its GPU frame gate (or NULL). */
++#define CUI__PLAT_DEFINE_OPS(probe_fn, x11_window_fn, gpu_frame_fn) \
++    const cui__plat_ops CUI__PLAT_CAT(cui__plat_ops_, CUI__PLAT_BACKEND, ) = { \
++        CUI__PLAT_STR(CUI__PLAT_BACKEND), probe_fn, cui__plat_init, cui__plat_shutdown, \
++        cui__plat_gl_create, cui__plat_gl_proc, cui__plat_gl_swap, cui__plat_refresh_hz, cui__plat_gl_release, \
++        cui__plat_present, cui__plat_present_part, cui__plat_wait, cui__plat_metrics, cui__plat_set_title, \
++        cui__plat_set_size, cui__plat_show, cui__plat_native, cui__plat_system_dark, cui__plat_maximize, \
++        cui__plat_minimize, cui__plat_restore, cui__plat_window_state, cui__plat_set_position, \
++        cui__plat_placement, x11_window_fn, gpu_frame_fn }
++#endif
++#endif
++
+ #endif
+diff --git a/src/platform/cui_platform_multi.c b/src/platform/cui_platform_multi.c
+new file mode 100644
+index 0000000..98c1313
+--- /dev/null
++++ b/src/platform/cui_platform_multi.c
+@@ -0,0 +1,176 @@
++/* Several window backends in one build (CUI_PLATFORM=linux): Wayland, X11 and headless,
++ * chosen when the app is created. The backends are compiled in whole (each under its own
++ * names, see cui_platform.h) and load their system libraries with dlopen when tried
++ * (cui_dynsym.c), so one program runs on a Wayland desktop, an X11 one and a machine with no
++ * display, and links none of their libraries.
++ *
++ * The backend for an app: cui_app_desc.backend, else $CUI_BACKEND ("wayland", "x11",
++ * "headless"; NULL, "" or "auto": choose), else the first that opens a window of
++ *   1. Wayland, when $WAYLAND_DISPLAY is set or $XDG_RUNTIME_DIR/wayland-0 exists,
++ *   2. X11, when $DISPLAY is set,
++ *   3. headless,
++ * saying on stderr why one was passed over (CUI_QUIET=1: nothing). A backend asked for by name
++ * that cannot open a window fails the creation, with the reason in cui_app_last_error.
++ *
++ * The chosen backend serves the app until cui_app_destroy; the next app chooses again. */
++#include "cui_platform.h"
++
++#ifdef CUI_PLATFORM_MULTI
++
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <time.h>
++
++static const cui__plat_ops *const cui__plat_backends[] = {
++#ifdef CUI_BACKEND_WAYLAND
++    &cui__plat_ops_wayland,
++#endif
++#ifdef CUI_BACKEND_X11
++    &cui__plat_ops_x11,
++#endif
++    &cui__plat_ops_headless,
++};
++#define CUI__PLAT_BACKEND_COUNT (sizeof cui__plat_backends / sizeof cui__plat_backends[0])
++
++static const cui__plat_ops *cui__ops;   /* the app's backend, from a successful init to shutdown */
++static const char *cui__attempted;      /* the backend tried last, for cui__plat_name before one serves */
++
++static const cui__plat_ops *cui__plat_find(const char *name) {
++    for (size_t i = 0; i < CUI__PLAT_BACKEND_COUNT; i++)
++        if (!strcmp(cui__plat_backends[i]->name, name)) return cui__plat_backends[i];
++    return NULL;
++}
++
++/* Whether to say why a backend was passed over: once per process for each reason (a program
++ * that opens window after window says it once), never with CUI_QUIET=1. */
++static bool cui__plat_notice(bool *said) {
++    const char *q = getenv("CUI_QUIET");
++    if (*said || (q && q[0] && strcmp(q, "0") != 0)) return false;
++    return *said = true;
++}
++
++/* Tries one backend; on success it serves the app. */
++static bool cui__plat_try(const cui__plat_ops *ops, cui_app *app) {
++    cui__attempted = ops->name;
++    if (!ops->probe() || !ops->init(app)) {
++        assert(app->plat == NULL);   /* a failed init leaves nothing behind (cui_platform.h) */
++        return false;
++    }
++    cui__ops = ops;
++    return true;
++}
++
++static bool cui__plat_wayland_display(void) {
++    const char *d = getenv("WAYLAND_DISPLAY");
++    if (d && d[0]) return true;
++    const char *run = getenv("XDG_RUNTIME_DIR");
++    if (!run || !run[0]) return false;
++    char path[4096];
++    struct stat st;
++    return snprintf(path, sizeof path, "%s/wayland-0", run) < (int)sizeof path && stat(path, &st) == 0;
++}
++
++bool cui__plat_init(cui_app *app) {
++    cui__ops = NULL;
++    cui__attempted = NULL;
++    const char *want = app->desc.backend;
++    if (!want || !want[0] || !strcmp(want, "auto")) want = getenv("CUI_BACKEND");
++    if (want && want[0] && strcmp(want, "auto") != 0) {
++        const cui__plat_ops *ops = cui__plat_find(want);
++        if (!ops) {
++            char have[64] = "";
++            for (size_t i = 0; i < CUI__PLAT_BACKEND_COUNT; i++) {
++                if (i) strncat(have, ", ", sizeof have - strlen(have) - 1);
++                strncat(have, cui__plat_backends[i]->name, sizeof have - strlen(have) - 1);
++            }
++            cui__attempted = NULL;
++            cui__app_set_error("this build has no %s backend (it has %s)", want, have);
++            return false;
++        }
++        return cui__plat_try(ops, app);   /* (its init or probe gave the reason) */
++    }
++    /* auto: the first that opens a window, of those the environment points at */
++    static bool said_wayland, said_x11, said_none;
++    const cui__plat_ops *wayland = cui__plat_find("wayland"), *x11 = cui__plat_find("x11");
++    const char *display = getenv("DISPLAY");
++    bool any = false;
++    if (wayland && cui__plat_wayland_display()) {
++        any = true;
++        if (cui__plat_try(wayland, app)) return true;
++        if (cui__plat_notice(&said_wayland))
++            fprintf(stderr, "cui: Wayland unavailable (%s); trying %s\n", cui_app_last_error(),
++                    x11 && display && display[0] ? "X11" : "the headless backend");
++    }
++    if (x11 && display && display[0]) {
++        any = true;
++        if (cui__plat_try(x11, app)) return true;
++        if (cui__plat_notice(&said_x11)) fprintf(stderr, "cui: X11 unavailable (%s); using the headless backend\n", cui_app_last_error());
++    }
++    if (!any && cui__plat_notice(&said_none)) fprintf(stderr, "cui: no display found; using the headless backend\n");
++    return cui__plat_try(&cui__plat_ops_headless, app);
++}
++
++void cui__plat_shutdown(cui_app *app) {
++    if (cui__ops) cui__ops->shutdown(app);
++    cui__ops = NULL;
++}
++
++/* The backend serving the app, else the one tried last, else the build's name. */
++const char *cui__plat_name(void) {
++    return cui__ops ? cui__ops->name : cui__attempted ? cui__attempted : "linux";
++}
++
++double cui__plat_now(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
++}
++
++int cui__plat_system_dark(void) { return cui__ops ? cui__ops->system_dark() : -1; }
++
++/* The rest forward to the backend serving the app; with none (an app that is gone, or never
++ * opened), they do nothing. */
++bool cui__plat_gl_create(cui_app *app, bool vsync) { return cui__ops && cui__ops->gl_create(app, vsync); }
++void *cui__plat_gl_proc(const char *name) { return cui__ops ? cui__ops->gl_proc(name) : NULL; }
++void cui__plat_gl_swap(cui_app *app) { if (cui__ops) cui__ops->gl_swap(app); }
++double cui__plat_refresh_hz(cui_app *app) { return cui__ops ? cui__ops->refresh_hz(app) : 0; }
++void cui__plat_gl_release(cui_app *app) { if (cui__ops) cui__ops->gl_release(app); }
++void cui__plat_present(cui_app *app, const void *bgra, int w, int h, int stride) {
++    if (cui__ops) cui__ops->present(app, bgra, w, h, stride);
++}
++bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph) {
++    return cui__ops && cui__ops->present_part(app, bgra, w, h, stride, x, y, pw, ph);
++}
++void cui__plat_wait(cui_app *app, double timeout) { if (cui__ops) cui__ops->wait(app, timeout); }
++void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w, int *fb_h) {
++    if (cui__ops) { cui__ops->metrics(app, w, h, scale, fb_w, fb_h); return; }
++    *w = *h = 0;
++    *scale = 1;
++    *fb_w = *fb_h = 0;
++}
++void cui__plat_set_title(cui_app *app, const char *title) { if (cui__ops) cui__ops->set_title(app, title); }
++void cui__plat_set_size(cui_app *app, int w, int h) { if (cui__ops) cui__ops->set_size(app, w, h); }
++void cui__plat_show(cui_app *app) { if (cui__ops) cui__ops->show(app); }
++void *cui__plat_native(cui_app *app) { return cui__ops ? cui__ops->native(app) : NULL; }
++void cui__plat_maximize(cui_app *app) { if (cui__ops) cui__ops->maximize(app); }
++void cui__plat_minimize(cui_app *app) { if (cui__ops) cui__ops->minimize(app); }
++void cui__plat_restore(cui_app *app) { if (cui__ops) cui__ops->restore(app); }
++cui_window_state cui__plat_window_state(cui_app *app) {
++    return cui__ops ? cui__ops->window_state(app) : CUI_WINDOW_NORMAL;
++}
++void cui__plat_set_position(cui_app *app, int x, int y) { if (cui__ops) cui__ops->set_position(app, x, y); }
++void cui__plat_placement(cui_app *app, cui_window_placement *out) {
++    if (cui__ops) cui__ops->placement(app, out);
++    else memset(out, 0, sizeof *out);
++}
++cui_x11_window *cui__plat_x11_window(cui_app *app) {
++    return cui__ops && cui__ops->x11_window ? cui__ops->x11_window(app) : NULL;
++}
++bool cui__plat_gpu_frame(cui_app *app, int width, int height) {
++    return !cui__ops || !cui__ops->gpu_frame || cui__ops->gpu_frame(app, width, height);
++}
++
++#endif
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index c94936a..bb33481 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -110,8 +110,8 @@ if(CUI_WITH_APP)
+ 
+     add_executable(cui_test_app_screenshot test_app_screenshot.c)
+     target_link_libraries(cui_test_app_screenshot PRIVATE cui::cui)
+-    if(CUI_BACKEND STREQUAL "headless")
+-        target_compile_definitions(cui_test_app_screenshot PRIVATE CUI_TEST_HEADLESS)   # needs no display
++    if(CUI_BACKEND STREQUAL "headless" OR CUI_BACKEND STREQUAL "linux")
++        target_compile_definitions(cui_test_app_screenshot PRIVATE CUI_TEST_HEADLESS)   # needs no display (linux: headless without one)
+     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT DEFINED ENV{DISPLAY} AND NOT DEFINED ENV{WAYLAND_DISPLAY})
+         find_program(CUI_XVFB_RUN xvfb-run)
+     endif()
+-- 
+2.56.1
+

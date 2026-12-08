@@ -2,4 +2,6 @@
 # Each patch is a self-contained `git format-patch` file meant for upstream.
 0001-platform-headless-backend.patch
 0002-code-titan-lua-highlighting.patch
-# Phase 2 (N2) will add: 0003-app-wake-split-pump.patch
+0003-app-split-pump-and-wake.patch
+0004-linux-runtime-backends.patch
+0005-render-gl-shader-sources.patch

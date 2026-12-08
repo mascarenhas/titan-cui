@@ -1,6 +1,8 @@
 /* X11 backend (Linux, BSD). Uses Xlib for windows and input, XIM for text
  * input with the candidate window at the caret, GLX (loaded at runtime) for
- * OpenGL and XPutImage for the software renderer. Links only against libX11. */
+ * OpenGL and XPutImage for the software renderer. Links only against libX11; in a build with
+ * several backends (CUI_PLATFORM=linux) it loads libX11 with dlopen instead (cui_dynsym.c). */
+#define CUI__PLAT_BACKEND x11   /* (its names in a build with several backends: cui_platform.h) */
 #include "cui_platform.h"
 
 #include <X11/Xlib.h>
@@ -9,10 +11,13 @@
 #include <X11/keysym.h>
 #include <X11/cursorfont.h>
 #include <X11/Xresource.h>
+#ifdef CUI_PLATFORM_MULTI
+#include "cui_dynsym_x11.h"   /* after the Xlib headers: every Xlib call through the table */
+#endif
 #include <dlfcn.h>
 #include <errno.h>
 #include <locale.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -211,6 +216,9 @@ static XIC cui__x11_create_ic(cui__x11 *x) {
     return XCreateIC(x->im, XNInputStyle, style, XNClientWindow, x->win, XNFocusWindow, x->win, NULL);
 }
 
+static int cui__x11_poll_prepare(cui_app *app, int *fd, unsigned *events, double *deadline);
+static int cui__x11_poll_dispatch(cui_app *app, bool armed, unsigned fired);
+
 bool cui__plat_init(cui_app *app) {
     cui__x11 *x = calloc(1, sizeof *x);
     if (!x) return false;
@@ -218,7 +226,12 @@ bool cui__plat_init(cui_app *app) {
     setlocale(LC_CTYPE, "");
     XInitThreads();
     x->dpy = XOpenDisplay(NULL);
-    if (!x->dpy) { free(x); app->plat = NULL; return false; }
+    if (!x->dpy) {
+        cui__app_set_error("x11: cannot open the display %s", getenv("DISPLAY") ? getenv("DISPLAY") : "(DISPLAY is not set)");
+        free(x);
+        app->plat = NULL;
+        return false;
+    }
     x->screen = DefaultScreen(x->dpy);
     x->scale = cui__x11_dpi_scale(x->dpy);
     Window root = RootWindow(x->dpy, x->screen);
@@ -270,7 +283,7 @@ bool cui__plat_init(cui_app *app) {
     }
     x->win = XCreateWindow(x->dpy, root, x->normal_x, x->normal_y, (unsigned)x->width, (unsigned)x->height, 0, x->depth, InputOutput,
                            x->visual, CWColormap | CWBorderPixel | CWBackPixel | CWEventMask, &swa);
-    if (!x->win) { XCloseDisplay(x->dpy); free(x); app->plat = NULL; return false; }
+    if (!x->win) { cui__app_set_error("x11: cannot create the window"); XCloseDisplay(x->dpy); free(x); app->plat = NULL; return false; }
     x->wm_protocols = XInternAtom(x->dpy, "WM_PROTOCOLS", False);
     x->wm_delete = XInternAtom(x->dpy, "WM_DELETE_WINDOW", False);
     x->net_wm_name = XInternAtom(x->dpy, "_NET_WM_NAME", False);
@@ -361,6 +374,9 @@ bool cui__plat_init(cui_app *app) {
     pi.set_cursor = cui__x11_set_cursor;
     pi.set_text_input_rect = cui__x11_text_input_rect;
     cui_set_platform(app->ui, &pi);
+    app->poll.prepare = cui__x11_poll_prepare;
+    app->poll.dispatch = cui__x11_poll_dispatch;
+    app->waker = cui__app_waker_new();
     return true;
 }
 
@@ -872,33 +888,15 @@ static void cui__x11_event(cui_app *app, XEvent *ev) {
     }
 }
 
-void cui__plat_wait(cui_app *app, double timeout) {
+/* Hands every queued event to the app; returns how many there were. */
+static int cui__x11_drain(cui_app *app) {
     cui__x11 *x = cui__x(app);
-    XFlush(x->dpy);
-    /* The connection also carries events that Xlib leaves to others: Mesa takes the Present
-     * events of each OpenGL swap. They wake select without an event for the app, and a frame
-     * for them would swap again and bring the next one, so the wait goes on until an event is
-     * the app's or the time is up. */
-    double until = timeout > 0 ? cui__plat_now() + timeout : 0;
-    int fd = ConnectionNumber(x->dpy);
-    while (timeout != 0 && !XPending(x->dpy)) {
-        struct timeval tv, *ptv = NULL;
-        if (timeout > 0) {
-            double left = until - cui__plat_now();
-            if (left <= 0) break;
-            tv.tv_sec = (long)left;
-            tv.tv_usec = (long)((left - (double)tv.tv_sec) * 1e6);
-            ptv = &tv;
-        }
-        fd_set set;
-        FD_ZERO(&set);
-        FD_SET(fd, &set);
-        if (select(fd + 1, &set, NULL, NULL, ptv) < 0 && errno != EINTR) break;
-    }
+    int n = 0;
     while (XPending(x->dpy)) {
         XEvent ev;
         XNextEvent(x->dpy, &ev);
         cui__x11_event(app, &ev);
+        n++;
     }
     /* after the whole batch, which also carries a state change that came with the move */
     if (x->geometry_changed) {
@@ -919,6 +917,49 @@ void cui__plat_wait(cui_app *app, double timeout) {
             }
         }
     }
+    return n;
+}
+
+void cui__plat_wait(cui_app *app, double timeout) {
+    cui__x11 *x = cui__x(app);
+    XFlush(x->dpy);
+    /* The connection also carries events that Xlib leaves to others: Mesa takes the Present
+     * events of each OpenGL swap. They wake poll without an event for the app, and a frame
+     * for them would swap again and bring the next one, so the wait goes on until an event is
+     * the app's, the time is up or a waker woke it. */
+    double until = timeout > 0 ? cui__plat_now() + timeout : 0;
+    int wake = cui__app_wake_fd(app);
+    while (timeout != 0 && !XPending(x->dpy)) {
+        int ms = -1;
+        if (timeout > 0) {
+            double left = until - cui__plat_now();
+            if (left <= 0) break;
+            ms = left > 3600 ? 3600000 : (int)(left * 1000.0 + 0.999);
+        }
+        struct pollfd p[2] = { { ConnectionNumber(x->dpy), POLLIN, 0 }, { wake, POLLIN, 0 } };
+        int r = poll(p, wake >= 0 ? 2 : 1, ms);
+        if (r < 0 && errno != EINTR) break;
+        if (r > 0 && wake >= 0 && (p[1].revents & POLLIN)) { cui__app_wake_drain(app); break; }
+    }
+    cui__x11_drain(app);
+}
+
+/* In the host's event loop. XEventsQueued flushes the requests and moves what the server
+ * already sent into Xlib's queue without handing it to the app; queued events end the wait. */
+static int cui__x11_poll_prepare(cui_app *app, int *fd, unsigned *events, double *deadline) {
+    cui__x11 *x = cui__x(app);
+    if (XEventsQueued(x->dpy, QueuedAfterFlush) > 0) return 1;
+    *fd = ConnectionNumber(x->dpy);
+    *events = CUI_APP_POLL_READABLE;
+    *deadline = -1;
+    return 0;
+}
+
+/* XPending reads what the descriptor has without waiting, also after a wait that ended
+ * another way, so there is nothing to undo. */
+static int cui__x11_poll_dispatch(cui_app *app, bool armed, unsigned fired) {
+    (void)armed; (void)fired;
+    return cui__x11_drain(app);
 }
 
 /* Asks the window manager to add (1) or remove (0) two _NET_WM_STATE properties. */
@@ -1020,3 +1061,9 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     out->has_position = x->normal_pos_known;
     out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
 }
+
+#ifdef CUI_PLATFORM_MULTI
+/* libX11 loads; whether a display answers is up to cui__plat_init. */
+static bool cui__x11_probe(void) { return cui__dyn_load_x11(); }
+CUI__PLAT_DEFINE_OPS(cui__x11_probe, cui__plat_x11_window, NULL);
+#endif

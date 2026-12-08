@@ -1,0 +1,252 @@
+From 0bd57874148ce71f4b8d279ace70492b7bd64bda Mon Sep 17 00:00:00 2001
+From: titan-cui <titan-cui@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 06:08:10 -0500
+Subject: [PATCH 5/5] OpenGL renderer: cui_gl_shader_source
+
+The shaders' sources become one static string per stage and dialect, the
+OpenGL ES 3 / WebGL 2 or OpenGL 3.3 lines once at the top, made by string
+literal concatenation: cui_gl_create compiles exactly that text, and
+cui_gl_shader_source(stage, es) hands it out (NULL for an unknown stage) to a
+renderer of the same draw data elsewhere, such as WebGL 2 through JavaScript.
+Nothing is allocated; the attribute locations and uniforms are documented next
+to it.
+---
+ CHANGELOG.md               |   1 +
+ include/cui/cui_render.h   |   8 ++
+ src/render/cui_render_gl.c | 177 ++++++++++++++++++++-----------------
+ 3 files changed, 105 insertions(+), 81 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 68f4300..8f8cdf5 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,7 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
+ 
+ ### Added
+ 
++- `cui_gl_shader_source(stage, es)` hands out the OpenGL renderer's shader sources, each the whole text `cui_gl_create` compiles in one static string, with the OpenGL ES 3 / WebGL 2 or OpenGL 3.3 lines once at the top, for a renderer of the same draw data in another place (WebGL 2 through JavaScript, an engine of its own). See [cui_render.h](include/cui/cui_render.h).
+ - **The window backend chosen at run time**: `-DCUI_PLATFORM=linux` (Linux and the BSDs) builds the Wayland, X11 and headless backends into one library; `cui_app_desc.backend` or `CUI_BACKEND` names one, else the app takes the first that opens a window of Wayland, X11 and headless and says on stderr why it passed one over. The window systems' libraries are opened with `dlopen` when a backend is tried, never linked, so one program runs with or without them and links only `libdl`, `libm` and the thread library. A backend whose window cannot open leaves nothing behind for the next, and `follow_system_theme` asks the system again once the backend is known. See [Platforms](docs/platform.md).
+ - **Waking the app, and the frame in steps**: `cui_app_waker_acquire`, `cui_app_waker_wake` and `cui_app_waker_release` end the app's wait from another thread (X11, Wayland, headless, Windows; `cui_app_wake` also posts an event on macOS), with a reference that stays safe after `cui_app_destroy`. `cui_app_frame` is now `cui_app_frame_present`, `cui_app_frame_wait` (with a cap) and `cui_app_frame_begin`, and `cui_app_poll_prepare` / `cui_app_poll_dispatch` / `cui_app_poll_cancel` let a program wait in its own event loop on X11, Wayland and headless: the descriptor, its directions and the time until the next frame, each wait used once. `cui_app_desc.backend` names the backend, and `cui_app_last_error` says why `cui_app_create` returned NULL. See [Waking the app](docs/apps.md#waking-the-app-and-waiting-in-your-own-event-loop).
+ - **Lua and Titan syntax colors**: `.lang = "lua"` or `"titan"` in the code block, the code editor and the diff viewer. Keywords (Lua 5.5's, with `global`; Titan's 38 reserved words), Titan's type names, and `nil`, `true` and `false` are colored; `--` starts a comment, and `--[[ ]]` comments and `[[ ]]` strings run across lines, closing only at a bracket of the same level. Enter in the code editor indents after `then`, `do`, `else`, `repeat`, a function header and a record. See [Code block](docs/components-more.md#code-block).
+diff --git a/include/cui/cui_render.h b/include/cui/cui_render.h
+index d8b972b..9f38ed5 100644
+--- a/include/cui/cui_render.h
++++ b/include/cui/cui_render.h
+@@ -72,6 +72,14 @@ CUI_API void cui_gl_read_pixels(cui_gl_renderer *r, int width, int height, void
+  * like, as in virtual machines and remote sessions). CUI's own software renderer,
+  * which redraws only what changed, is then much cheaper. */
+ CUI_API bool cui_gl_is_software(const cui_gl_renderer *r);
++/* The source of the renderer's shaders, for a renderer of the same draw data elsewhere
++ * (WebGL 2 through JavaScript, an engine of its own): stage is GL_VERTEX_SHADER (0x8B31) or
++ * GL_FRAGMENT_SHADER (0x8B30), es picks OpenGL ES 3 / WebGL 2 ("#version 300 es" with
++ * precision) over OpenGL 3.3 core. The whole text cui_gl_create compiles, in a static string;
++ * NULL for another stage. The attributes are bound to locations 0 to 7 in the order a_pos,
++ * a_uv, a_local, a_half, a_radii, a_params, a_color, a_bcolor (the fields of cui_vertex), and
++ * the uniforms are u_viewport (pixels) and u_tex (texture unit 0). */
++CUI_API const char *cui_gl_shader_source(int stage, bool es);
+ 
+ /* ---- Direct3D 12, Vulkan and Metal (built with CUI_D3D12, CUI_VULKAN, CUI_METAL) ---- */
+ 
+diff --git a/src/render/cui_render_gl.c b/src/render/cui_render_gl.c
+index c2fef56..d92aca6 100644
+--- a/src/render/cui_render_gl.c
++++ b/src/render/cui_render_gl.c
+@@ -116,90 +116,105 @@ struct cui_gl_renderer {
+     int tex_count, tex_cap;
+ };
+ 
+-static const char *cui__vs_src =
+-    "in vec2 a_pos;\n"
+-    "in vec2 a_uv;\n"
+-    "in vec2 a_local;\n"
+-    "in vec2 a_half;\n"
+-    "in vec4 a_radii;\n"
+-    "in vec2 a_params;\n"
+-    "in vec4 a_color;\n"
+-    "in vec4 a_bcolor;\n"
+-    "uniform vec2 u_viewport;\n"
+-    "out vec2 v_uv;\n"
+-    "out vec2 v_local;\n"
+-    "flat out vec2 v_half;\n"
+-    "flat out vec4 v_radii;\n"
+-    "flat out vec2 v_params;\n"
+-    "out vec4 v_color;\n"
+-    "flat out vec4 v_bcolor;\n"
+-    "void main() {\n"
+-    "  v_uv = a_uv; v_local = a_local; v_half = a_half; v_radii = a_radii;\n"
+-    "  v_params = a_params; v_color = a_color; v_bcolor = a_bcolor;\n"
+-    "  gl_Position = vec4(a_pos.x / u_viewport.x * 2.0 - 1.0, 1.0 - a_pos.y / u_viewport.y * 2.0, 0.0, 1.0);\n"
+-    "}\n";
++/* The shaders, after the lines that differ between OpenGL 3.3 and OpenGL ES 3 (WebGL 2): each
++ * whole source is one static string, the text cui_gl_shader_source hands out. */
++#define CUI__GL_PRELUDE_CORE "#version 330 core\n"
++#define CUI__GL_PRELUDE_ES "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+ 
+-static const char *cui__fs_src =
+-    "in vec2 v_uv;\n"
+-    "in vec2 v_local;\n"
+-    "flat in vec2 v_half;\n"
+-    "flat in vec4 v_radii;\n"
+-    "flat in vec2 v_params;\n"
+-    "in vec4 v_color;\n"
+-    "flat in vec4 v_bcolor;\n"
+-    "uniform sampler2D u_tex;\n"
+-    "out vec4 frag;\n"
+-    "float sd_rrect(vec2 p, vec2 b, vec4 r) {\n"
+-    "  float rr = p.x < 0.0 ? (p.y < 0.0 ? r.x : r.w) : (p.y < 0.0 ? r.y : r.z);\n"
+-    "  rr = min(rr, min(b.x, b.y));\n"
+-    "  vec2 q = abs(p) - b + rr;\n"
+-    "  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;\n"
++#define CUI__GL_VS \
++    "in vec2 a_pos;\n" \
++    "in vec2 a_uv;\n" \
++    "in vec2 a_local;\n" \
++    "in vec2 a_half;\n" \
++    "in vec4 a_radii;\n" \
++    "in vec2 a_params;\n" \
++    "in vec4 a_color;\n" \
++    "in vec4 a_bcolor;\n" \
++    "uniform vec2 u_viewport;\n" \
++    "out vec2 v_uv;\n" \
++    "out vec2 v_local;\n" \
++    "flat out vec2 v_half;\n" \
++    "flat out vec4 v_radii;\n" \
++    "flat out vec2 v_params;\n" \
++    "out vec4 v_color;\n" \
++    "flat out vec4 v_bcolor;\n" \
++    "void main() {\n" \
++    "  v_uv = a_uv; v_local = a_local; v_half = a_half; v_radii = a_radii;\n" \
++    "  v_params = a_params; v_color = a_color; v_bcolor = a_bcolor;\n" \
++    "  gl_Position = vec4(a_pos.x / u_viewport.x * 2.0 - 1.0, 1.0 - a_pos.y / u_viewport.y * 2.0, 0.0, 1.0);\n" \
+     "}\n"
+-    "float erf_(float x) {\n"
+-    "  float s = sign(x); x = abs(x);\n"
+-    "  float t = 1.0 / (1.0 + 0.3275911 * x);\n"
+-    "  float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-x * x);\n"
+-    "  return s * y;\n"
+-    "}\n"
+-    "float bayer8(vec2 p) {\n"
+-    "  ivec2 q = ivec2(mod(floor(p), 8.0));\n"
+-    "  int a = q.x ^ q.y, y = q.y;\n"
+-    "  int m = ((a & 1) << 5) | ((y & 1) << 4) | ((a & 2) << 2) | ((y & 2) << 1) | ((a & 4) >> 1) | ((y & 4) >> 2);\n"
+-    "  return (float(m) + 0.5) / 64.0;\n"
++
++#define CUI__GL_FS \
++    "in vec2 v_uv;\n" \
++    "in vec2 v_local;\n" \
++    "flat in vec2 v_half;\n" \
++    "flat in vec4 v_radii;\n" \
++    "flat in vec2 v_params;\n" \
++    "in vec4 v_color;\n" \
++    "flat in vec4 v_bcolor;\n" \
++    "uniform sampler2D u_tex;\n" \
++    "out vec4 frag;\n" \
++    "float sd_rrect(vec2 p, vec2 b, vec4 r) {\n" \
++    "  float rr = p.x < 0.0 ? (p.y < 0.0 ? r.x : r.w) : (p.y < 0.0 ? r.y : r.z);\n" \
++    "  rr = min(rr, min(b.x, b.y));\n" \
++    "  vec2 q = abs(p) - b + rr;\n" \
++    "  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;\n" \
++    "}\n" \
++    "float erf_(float x) {\n" \
++    "  float s = sign(x); x = abs(x);\n" \
++    "  float t = 1.0 / (1.0 + 0.3275911 * x);\n" \
++    "  float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-x * x);\n" \
++    "  return s * y;\n" \
++    "}\n" \
++    "float bayer8(vec2 p) {\n" \
++    "  ivec2 q = ivec2(mod(floor(p), 8.0));\n" \
++    "  int a = q.x ^ q.y, y = q.y;\n" \
++    "  int m = ((a & 1) << 5) | ((y & 1) << 4) | ((a & 2) << 2) | ((y & 2) << 1) | ((a & 4) >> 1) | ((y & 4) >> 2);\n" \
++    "  return (float(m) + 0.5) / 64.0;\n" \
++    "}\n" \
++    "void main() {\n" \
++    "  int mode = int(v_params.y + 0.5);\n" \
++    "  vec4 c = v_color;\n" \
++    "  if (mode == 4) { frag = vec4(c.rgb * c.a, c.a); return; }\n" \
++    "  if (mode == 0) { float a = c.a * texture(u_tex, v_uv).r; frag = vec4(c.rgb * a, a); return; }\n" \
++    "  float d = sd_rrect(v_local, v_half, v_radii);\n" \
++    "  if (mode == 1) {\n" \
++    "    float outer = clamp(0.5 - d, 0.0, 1.0);\n" \
++    "    float bw = v_params.x;\n" \
++    "    float inner = bw > 0.0 ? clamp(0.5 - (d + bw), 0.0, 1.0) : outer;\n" \
++    "    float fa = c.a * inner, ba = v_bcolor.a * (outer - inner);\n" \
++    "    frag = vec4(c.rgb * fa + v_bcolor.rgb * ba, fa + ba);\n" \
++    "  } else if (mode == 2) {\n" \
++    "    float s = max(v_params.x, 0.01);\n" \
++    "    float a = c.a * 0.5 * (1.0 - erf_(d / (s * 1.41421356)));\n" \
++    "    frag = vec4(c.rgb * a, a);\n" \
++    "  } else if (mode == 5) {\n" \
++    "    float t = bayer8(v_uv);\n" \
++    "    float k = t >= v_params.x && t < c.a ? v_bcolor.a * clamp(0.5 - d, 0.0, 1.0) : 0.0;\n" \
++    "    frag = vec4(v_bcolor.rgb * k, k);\n" \
++    "  } else {\n" \
++    "    float cov = clamp(0.5 - d, 0.0, 1.0);\n" \
++    "    vec4 t = texture(u_tex, v_uv);\n" \
++    "    float k = c.a * cov;\n" \
++    "    frag = vec4(t.rgb * t.a * c.rgb * k, t.a * k);\n" \
++    "  }\n" \
+     "}\n"
+-    "void main() {\n"
+-    "  int mode = int(v_params.y + 0.5);\n"
+-    "  vec4 c = v_color;\n"
+-    "  if (mode == 4) { frag = vec4(c.rgb * c.a, c.a); return; }\n"
+-    "  if (mode == 0) { float a = c.a * texture(u_tex, v_uv).r; frag = vec4(c.rgb * a, a); return; }\n"
+-    "  float d = sd_rrect(v_local, v_half, v_radii);\n"
+-    "  if (mode == 1) {\n"
+-    "    float outer = clamp(0.5 - d, 0.0, 1.0);\n"
+-    "    float bw = v_params.x;\n"
+-    "    float inner = bw > 0.0 ? clamp(0.5 - (d + bw), 0.0, 1.0) : outer;\n"
+-    "    float fa = c.a * inner, ba = v_bcolor.a * (outer - inner);\n"
+-    "    frag = vec4(c.rgb * fa + v_bcolor.rgb * ba, fa + ba);\n"
+-    "  } else if (mode == 2) {\n"
+-    "    float s = max(v_params.x, 0.01);\n"
+-    "    float a = c.a * 0.5 * (1.0 - erf_(d / (s * 1.41421356)));\n"
+-    "    frag = vec4(c.rgb * a, a);\n"
+-    "  } else if (mode == 5) {\n"
+-    "    float t = bayer8(v_uv);\n"
+-    "    float k = t >= v_params.x && t < c.a ? v_bcolor.a * clamp(0.5 - d, 0.0, 1.0) : 0.0;\n"
+-    "    frag = vec4(v_bcolor.rgb * k, k);\n"
+-    "  } else {\n"
+-    "    float cov = clamp(0.5 - d, 0.0, 1.0);\n"
+-    "    vec4 t = texture(u_tex, v_uv);\n"
+-    "    float k = c.a * cov;\n"
+-    "    frag = vec4(t.rgb * t.a * c.rgb * k, t.a * k);\n"
+-    "  }\n"
+-    "}\n";
+ 
+-static GLuint_ cui__gl_shader(cui_gl_renderer *r, GLenum_ type, const char *src) {
+-    const char *prefix = r->es ? "#version 300 es\nprecision highp float;\nprecision highp int;\n" : "#version 330 core\n";
+-    const char *srcs[2] = { prefix, src };
++static const char cui__vs_core[] = CUI__GL_PRELUDE_CORE CUI__GL_VS;
++static const char cui__vs_es[] = CUI__GL_PRELUDE_ES CUI__GL_VS;
++static const char cui__fs_core[] = CUI__GL_PRELUDE_CORE CUI__GL_FS;
++static const char cui__fs_es[] = CUI__GL_PRELUDE_ES CUI__GL_FS;
++
++const char *cui_gl_shader_source(int stage, bool es) {
++    if (stage == GL_VERTEX_SHADER_) return es ? cui__vs_es : cui__vs_core;
++    if (stage == GL_FRAGMENT_SHADER_) return es ? cui__fs_es : cui__fs_core;
++    return NULL;
++}
++
++static GLuint_ cui__gl_shader(cui_gl_renderer *r, GLenum_ type) {
++    const char *src = cui_gl_shader_source((int)type, r->es);
+     GLuint_ s = r->gl.CreateShader(type);
+-    r->gl.ShaderSource(s, 2, srcs, NULL);
++    r->gl.ShaderSource(s, 1, &src, NULL);
+     r->gl.CompileShader(s);
+     GLint_ ok = 0;
+     r->gl.GetShaderiv(s, GL_COMPILE_STATUS_, &ok);
+@@ -252,8 +267,8 @@ cui_gl_renderer *cui_gl_create(cui_gl_loader loader) {
+             return NULL;
+         }
+     }
+-    GLuint_ vs = cui__gl_shader(r, GL_VERTEX_SHADER_, cui__vs_src);
+-    GLuint_ fs = cui__gl_shader(r, GL_FRAGMENT_SHADER_, cui__fs_src);
++    GLuint_ vs = cui__gl_shader(r, GL_VERTEX_SHADER_);
++    GLuint_ fs = cui__gl_shader(r, GL_FRAGMENT_SHADER_);
+     if (!vs || !fs) { free(r); return NULL; }
+     r->program = r->gl.CreateProgram();
+     r->gl.AttachShader(r->program, vs);
+-- 
+2.56.1
+

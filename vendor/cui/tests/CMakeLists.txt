@@ -110,8 +110,8 @@ if(CUI_WITH_APP)
 
     add_executable(cui_test_app_screenshot test_app_screenshot.c)
     target_link_libraries(cui_test_app_screenshot PRIVATE cui::cui)
-    if(CUI_BACKEND STREQUAL "headless")
-        target_compile_definitions(cui_test_app_screenshot PRIVATE CUI_TEST_HEADLESS)   # needs no display
+    if(CUI_BACKEND STREQUAL "headless" OR CUI_BACKEND STREQUAL "linux")
+        target_compile_definitions(cui_test_app_screenshot PRIVATE CUI_TEST_HEADLESS)   # needs no display (linux: headless without one)
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT DEFINED ENV{DISPLAY} AND NOT DEFINED ENV{WAYLAND_DISPLAY})
         find_program(CUI_XVFB_RUN xvfb-run)
     endif()

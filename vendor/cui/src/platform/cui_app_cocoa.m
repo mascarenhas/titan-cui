@@ -218,6 +218,12 @@ static void cui__mac_wake(void) {
     [NSApp postEvent:wake atStart:NO];
 }
 
+/* cui_app_wake: postEvent:atStart: may be sent from any thread. */
+static void cui__mac_wake_app(cui_app *app) {
+    (void)app;
+    @autoreleasepool { cui__mac_wake(); }
+}
+
 @implementation CUIPlat
 - (BOOL)windowShouldClose:(NSWindow *)w { (void)w; self.app->running = false; return NO; }
 /* Quit from the menu, Cmd-Q, the Dock or AppleScript ends cui_app_run (or makes cui_app_frame
@@ -382,6 +388,7 @@ bool cui__plat_init(cui_app *app) {
         pi.set_text_input_rect = cui__mac_text_input_rect;
         cui_set_platform(app->ui, &pi);
     }
+    app->wake = cui__mac_wake_app;
     return true;
 }
 
