@@ -310,8 +310,15 @@ function test_window_material_and_placement(_: test.Context)
   off.expect_error("app.set_backdrop_opacity", function () window:set_backdrop_opacity(-1) end)
   test.assert(window:backdrop_opacity() == 128, "a refused opacity changes nothing")
   test.assert(not window:custom_title_bar(), "the system draws the title bar")
-  test.assert(not window:set_custom_title_bar(true) and not window:custom_title_bar(),
-    "a custom title bar is Windows-only")
+  if window:backend() == "win32" then
+    test.assert(window:set_custom_title_bar(true) and window:custom_title_bar(),
+      "a custom title bar is supported on Windows")
+    test.assert(window:set_custom_title_bar(false) and not window:custom_title_bar(),
+      "clearing the custom title bar restores the system title bar")
+  else
+    test.assert(not window:set_custom_title_bar(true) and not window:custom_title_bar(),
+      "a custom title bar is Windows-only")
+  end
   off.expect_error("app.set_position", function () window:set_position(1 << 40, 0) end)
   window:set_position(40, 30)
   settle(window, 2, label_body)

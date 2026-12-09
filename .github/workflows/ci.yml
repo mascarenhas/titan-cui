@@ -261,6 +261,24 @@ jobs:
             echo "TITAN_NODE=$(command -v node)"
           } >> "$GITHUB_ENV"
 
+      # Ubuntu 24.04 enables kernel.apparmor_restrict_unprivileged_userns by
+      # default, which blocks chrome-headless-shell's user-namespace sandbox.
+      # Chrome keeps its sandbox; this relaxes only the host restriction.
+      - name: Allow Chrome's user-namespace sandbox on the CI host
+        if: matrix.browser
+        run: |
+          set -euo pipefail
+          key=kernel.apparmor_restrict_unprivileged_userns
+          state=$(sysctl -n "$key" 2>/dev/null || true)
+          if [ -n "$state" ] && [ "$state" != "0" ]; then
+            sudo sysctl -w "$key=0"
+          fi
+          profile=$(mktemp -d "$RUNNER_TEMP/chrome-sandbox-check.XXXXXX")
+          trap 'rm -rf "$profile"' EXIT
+          "$TITAN_CHROME" --headless --disable-gpu --no-first-run \
+            --no-default-browser-check --user-data-dir="$profile" \
+            --dump-dom 'data:text/html,<p id=sandbox>ok</p>' | grep -q 'id="sandbox"'
+
       - name: Install the titan-browser rock
         if: matrix.browser
         env:

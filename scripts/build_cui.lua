@@ -167,7 +167,7 @@ end
 local function capture(argv, opts)
    opts = opts or {}
    local line = with_env(opts.env, cmdline(argv))
-   if opts.quiet_stderr and not WINDOWS then line = line .. " 2>/dev/null" end
+   if opts.quiet_stderr then line = line .. (WINDOWS and " 2>NUL" or " 2>/dev/null") end
    if VERBOSE then io.stderr:write("+ ", line, "\n") end
    local p = io.popen(line, "r")
    if not p then
@@ -296,7 +296,7 @@ end
 local function list_dir(path, pattern)
    local out
    if WINDOWS then
-      out = capture({ "cmd", "/c", "dir", "/b", path:gsub("/", "\\") }, { allow_fail = true, quiet_stderr = true })
+      out = capture({ "cmd", "/c", "dir", "/b", (path:gsub("/", "\\")) }, { allow_fail = true, quiet_stderr = true })
    else
       out = capture({ "ls", "-1", path }, { allow_fail = true, quiet_stderr = true })
    end
