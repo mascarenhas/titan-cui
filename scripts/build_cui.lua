@@ -129,7 +129,11 @@ end
 
 local function cmdline(argv)
    local parts = {}
-   for i = 1, #argv do parts[i] = quote(argv[i]) end
+   for i = 1, #argv do
+      local a = argv[i]
+      if i == 1 and WINDOWS then a = tostring(a):gsub("/", "\\") end
+      parts[i] = quote(a)
+   end
    return table.concat(parts, " ")
 end
 
@@ -187,7 +191,7 @@ end
 
 local function is_dir(path)
    if WINDOWS then
-      return os.execute('if exist "' .. path .. '\\*" (exit 0) else (exit 1)') == true
+      return os.execute('if exist "' .. path:gsub("/", "\\") .. '\\*" (exit 0) else (exit 1)') == true
    end
    return os.execute("test -d " .. quote(path)) == true
 end
@@ -272,6 +276,15 @@ local function shell_words(s)
       i = i + 1
    end
    if open then words[#words + 1] = table.concat(buf) end
+   return words
+end
+
+-- Splits a C compiler specification (e.g. LuaRocks' macOS
+-- `env MACOSX_DEPLOYMENT_TARGET=11.0 gcc`) into argv words.
+local function compiler_argv(raw, default_cc)
+   if not raw or raw == "" then return { default_cc or "cc" } end
+   local words, err = shell_words(raw)
+   if not words or #words == 0 then fail(err or "empty CC") end
    return words
 end
 
@@ -637,8 +650,14 @@ end
 -- One invocation at a time per output directory
 ---------------------------------------------------------------------------
 
--- This process's id (POSIX: the parent of the shell io.popen starts).
+-- This process's id (luv when available, else POSIX $PPID or a Windows marker).
 local function process_id()
+   local ok, luv = pcall(require, "luv")
+   if ok and type(luv) == "table" and type(luv.os_getpid) == "function" then
+      local pid = luv.os_getpid()
+      if pid then return pid end
+   end
+   if WINDOWS then return "win" end
    local p = io.popen("echo $PPID", "r")
    local pid = p and tonumber((p:read("a") or ""):match("%d+"))
    if p then p:close() end
@@ -803,8 +822,9 @@ local function compile_cocoa(o, objdir, extra)
    local objs = {}
    for _, src in ipairs(p.objc) do
       local obj = objdir .. "/" .. src:gsub("[/\\]", "_"):gsub("%.m$", ".o")
-      local argv = { os.getenv("CC") or "cc", "-x", "objective-c", "-fobjc-arc", "-fPIC", "-fvisibility=hidden",
-                     "-ffunction-sections", "-fdata-sections" }
+      local argv = append(compiler_argv(os.getenv("CC"), "cc"),
+                     { "-x", "objective-c", "-fobjc-arc", "-fPIC", "-fvisibility=hidden",
+                       "-ffunction-sections", "-fdata-sections" })
       append(argv, objc_profile_flags(o))
       for _, d in ipairs(p.defines or {}) do argv[#argv + 1] = "-D" .. d end
       append(argv, { "-I", ROOT .. "/vendor/cui/include", "-I", ROOT .. "/vendor/cui/src" })
@@ -1462,11 +1482,12 @@ local function cmd_c_test(o)
       return
    end
    local asan = os.getenv("CUI_ASAN") == "1"
-   local cc = os.getenv("CC") or (asan and have("clang") and "clang") or "cc"
+   local cc_raw = os.getenv("CC") or (asan and have("clang") and "clang") or "cc"
+   local cc = compiler_argv(cc_raw, "cc")
    if asan then
       o.out = o.out .. "/c-test-asan"
       o.extra_cflags = SANITIZE
-      o.titanc_env = append(append({}, o.titanc_env or {}), { "CC=" .. cc })
+      o.titanc_env = append(append({}, o.titanc_env or {}), { "CC=" .. cc_raw })
    end
    local archive = cmd_libcui(o)
    local sys = system_flags(o)
@@ -1478,7 +1499,7 @@ local function cmd_c_test(o)
       local key = test .. (x11 and "-x11" or "")
       if built[key] then return built[key] end
       local exe = bin .. "/" .. key
-      local argv = { cc, "-std=gnu99", "-g", "-O1", "-Wall", "-Wextra", "-o", exe, "-I", ROOT .. "/vendor/cui/include" }
+      local argv = append(append({}, cc), { "-std=gnu99", "-g", "-O1", "-Wall", "-Wextra", "-o", exe, "-I", ROOT .. "/vendor/cui/include" })
       if not multi then argv[#argv + 1] = "-DCUI_TEST_" .. o.platform:upper() end
       if x11 then argv[#argv + 1] = "-DCUI_TEST_X11" end
       if asan then append(argv, SANITIZE) end
@@ -1651,13 +1672,14 @@ local function cmd_audit_linux(o)
    local function problem(fmt, ...) problems[#problems + 1] = fmt:format(...) end
 
    -- 1. the archive's objects
-   local cc = os.getenv("CC") or "cc"
+   local cc = compiler_argv(os.getenv("CC"), "cc")
    local allowed = {}
-   for _, lib in ipairs({ "libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "libgcc_s.so.1" }) do
+   for _, lib in ipairs({ "libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "libgcc_s.so.1",
+                          "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1" }) do
       local path = system_library(lib)
       if path then defined_symbols(path, allowed, true) end
    end
-   local libgcc = (capture({ cc, "-print-libgcc-file-name" }, { allow_fail = true }) or ""):gsub("%s+$", "")
+   local libgcc = (capture(append(append({}, cc), { "-print-libgcc-file-name" }), { allow_fail = true }) or ""):gsub("%s+$", "")
    if libgcc ~= "" and exists(libgcc) then defined_symbols(libgcc, allowed, false) end
    local inside = defined_symbols(o.archive, {}, false)
    local undefined, objects = {}, 0
@@ -1695,7 +1717,7 @@ local function cmd_audit_linux(o)
    for _, e in ipairs(sys.backends or {}) do
       local b = e.backend
       local obj = tmp .. "/" .. b.name .. "-alone.o"
-      local argv = { cc, "-c", "-std=gnu99", "-w", "-I", vend .. "/include", "-I", vend .. "/src", "-I", vend .. "/src/platform" }
+      local argv = append(append({}, cc), { "-c", "-std=gnu99", "-w", "-I", vend .. "/include", "-I", vend .. "/src", "-I", vend .. "/src/platform" })
       if b.wayland_protocols then append(argv, { "-I", o.out .. "/wayland" }) end
       append(argv, split_words(pkg_config({ "--cflags", table.unpack(split_words(b.pkg_config)) }) or os.getenv("CUI_LINUX_CFLAGS") or ""))
       append(argv, { "-o", obj, vend .. "/" .. b.sources[1] })
@@ -2228,6 +2250,8 @@ local function cmd_self_test(o)
    same(words([['-L/opt/a b'"/c d" e\\f "g\"h" '' x\$y]]), { "-L/opt/a b/c d", "e\\f", 'g"h', "", "x$y" },
       "adjacent quoting, escapes, an empty word")
    same({ shell_words("-I'/opt/open") == nil and "refused" or "split" }, { "refused" }, "an unterminated quote")
+   same(compiler_argv("env MACOSX_DEPLOYMENT_TARGET=11.0 gcc", "cc"),
+      { "env", "MACOSX_DEPLOYMENT_TARGET=11.0", "gcc" }, "multi-word CC from LuaRocks")
 
    -- an option keeps its operand, joined or separate, with blanks in the prefix
    local x11 = SOURCES.platforms.x11
