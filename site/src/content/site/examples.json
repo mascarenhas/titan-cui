@@ -1,0 +1,38 @@
+[
+  {
+    "id": "hello-cui",
+    "title": "hello-cui",
+    "summary": "A heading, a switch, and a button that counts clicks: the first-window tutorial.",
+    "alt": "The hello-cui window showing a heading, a notifications switch, and a click counter button"
+  },
+  {
+    "id": "todo-cui",
+    "title": "todo-cui",
+    "summary": "A to-do list stored in SQLite without blocking the UI, natively and in browser OPFS storage.",
+    "alt": "The todo-cui window showing a task list with checkboxes, an input row, and a clear button"
+  },
+  {
+    "id": "caffeine-instrument",
+    "title": "caffeine-instrument",
+    "summary": "A dot-matrix chart, an event track, and readouts model caffeine through the day and give a bedtime verdict.",
+    "alt": "The caffeine-instrument window showing a dot-matrix chart of caffeine levels over a day with cups on an event track"
+  },
+  {
+    "id": "workbench-studio",
+    "title": "workbench-studio",
+    "summary": "A project tree, a code editor with Titan highlighting, a diff view, build logs, an assistant panel, and a task board.",
+    "alt": "The workbench-studio window showing a file tree, code editor, build log, assistant panel, and task board"
+  },
+  {
+    "id": "orbital-hud",
+    "title": "orbital-hud",
+    "summary": "An animated Kepler orbit painted with cui.draw next to a split control panel, with a browser HUD mode over a host WebGL2 scene.",
+    "alt": "The orbital-hud window showing an elliptical orbit painted on a canvas beside a control panel"
+  },
+  {
+    "id": "async-dashboard",
+    "title": "async-dashboard",
+    "summary": "Charts, KPI cards, a sortable services table, and a command palette. Background Tasks request redraws when they deliver telemetry.",
+    "alt": "The async-dashboard window showing a sidebar, KPI metric cards, a line chart, and a status bar"
+  }
+]

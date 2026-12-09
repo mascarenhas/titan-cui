@@ -1,0 +1,74 @@
+[
+  {
+    "id": "native",
+    "label": "Native",
+    "steps": [
+      {
+        "num": "01",
+        "label": "Install the rock",
+        "commands": "luarocks install titan-cui"
+      },
+      {
+        "num": "02",
+        "label": "Build an application",
+        "commands": "titanc -o build --exe build/app app\ntitanc --static -o build --exe build/app app"
+      },
+      {
+        "num": "03",
+        "label": "Uninstall cleanly",
+        "commands": "titan-uninstall titan-cui"
+      }
+    ],
+    "note": "Requires Lua 5.5 and Titan 0.6.5 or newer (below 0.7). The rock builds CUI from vendored sources with titanc itself: no CMake. On Linux and the BSDs, building needs the X11 and Wayland development headers; programs load the window system at run time.",
+    "docsLabel": "Install and build guide",
+    "docsHref": "/docs/how-to/install-and-build/"
+  },
+  {
+    "id": "browser",
+    "label": "Browser",
+    "steps": [
+      {
+        "num": "01",
+        "label": "Install the browser provider",
+        "commands": "luarocks install titan-cui-browser"
+      },
+      {
+        "num": "02",
+        "label": "Build the same program for a page",
+        "commands": "titanc -T browser --tree examples/todo-cui -o out --exe out/todo-cui.mjs main"
+      },
+      {
+        "num": "03",
+        "label": "Copy the generated bindings",
+        "commands": "cp -r \"$(titanc --print-root)/lib/titan-browser/0.6/cui\" out/"
+      }
+    ],
+    "note": "Needs the Titan browser SDK (titan-browser) and wasi-sdk 34; browser programs also need Binaryen 133, like any Titan browser build.",
+    "docsLabel": "Build and host a browser app",
+    "docsHref": "/docs/how-to/browser/"
+  },
+  {
+    "id": "checkout",
+    "label": "From Checkout",
+    "steps": [
+      {
+        "num": "01",
+        "label": "Build and test",
+        "commands": "make build\nmake test"
+      },
+      {
+        "num": "02",
+        "label": "Run the examples",
+        "commands": "make examples\nmake screenshot"
+      },
+      {
+        "num": "03",
+        "label": "Install the local rock",
+        "commands": "luarocks make titan-cui-0.1.0-1.rockspec"
+      }
+    ],
+    "note": "make test runs every test executable on CUI_TEST_BACKEND: x11 in a private Xvfb by default, wayland in a private cage compositor, or headless.",
+    "docsLabel": "Building from a checkout",
+    "docsHref": "/docs/how-to/install-and-build/"
+  }
+]
