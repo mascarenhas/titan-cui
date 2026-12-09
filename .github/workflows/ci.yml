@@ -287,8 +287,10 @@ jobs:
         if: matrix.browser
         run: make doc-check
 
-      # The production browser provider's cui.a (raw, gzip -9 under the 12 MiB ceiling,
-      # its largest members) and each example's .wasm against tools/size_budget.lua.
+      # This job builds with the validation profile: its browser cui.a (raw, gzip -9, the
+      # largest members) and every example program's .wasm against the validation baselines
+      # in tools/size_budget.lua (missing baselines fail; 10% growth fails). The 12 MiB gzip
+      # ceiling is the production provider's, checked where it is built (T2, release).
       - name: Browser size report
         if: matrix.browser
         run: make size-report-browser
@@ -401,7 +403,13 @@ jobs:
           path: ${{ env.TITAN_PREFIX }}
           key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
 
+      # Q3: whether native screenshots can be taken here, recorded before the window tests
+      # (a required window test that fails skips the screenshot step, not this record).
+      - name: Desktop session (evidence report)
+        run: .github/scripts/screenshot-or-pending.sh --report
+
       - name: Build, lint, and test
+        id: tests
         run: |
           make check-sources self-test
           make build
@@ -411,7 +419,12 @@ jobs:
 
       # Q3: no silent skip; without a desktop session the step records PENDING.
       - name: Screenshot every example (--snapshot)
+        id: screenshot
         run: .github/scripts/screenshot-or-pending.sh
+
+      - name: Window evidence summary
+        if: always()
+        run: .github/scripts/screenshot-or-pending.sh --summary "${{ steps.tests.outcome }}" "${{ steps.screenshot.outcome }}"
 
       - name: Install, consume, and uninstall the titan-cui rock
         run: bash .github/scripts/package-smoke.sh "$RUNNER_TEMP/cui-package-smoke"
@@ -586,7 +599,12 @@ jobs:
           path: C:/titan-sdk
           key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
 
+      # Q3: whether native screenshots can be taken here, recorded before the window tests.
+      - name: Desktop session (evidence report)
+        run: .github/scripts/screenshot-or-pending.sh --report
+
       - name: Build, lint, test, and the examples
+        id: tests
         run: |
           set -euo pipefail
           unset LD
@@ -599,12 +617,17 @@ jobs:
 
       # Q3: no silent skip; without a desktop session the step records PENDING.
       - name: Screenshot every example (--snapshot)
+        id: screenshot
         run: |
           set -euo pipefail
           unset LD
           sdk=$(cygpath -u "$TITAN_PREFIX")
           export PATH="$sdk/bin:/clang64/bin:$PATH"
           .github/scripts/screenshot-or-pending.sh LUA="$sdk/bin/lua.exe" TITANC="$sdk/bin/titanc.exe"
+
+      - name: Window evidence summary
+        if: always()
+        run: .github/scripts/screenshot-or-pending.sh --summary "${{ steps.tests.outcome }}" "${{ steps.screenshot.outcome }}"
 
       - name: Install, consume, and uninstall the titan-cui rock
         run: |

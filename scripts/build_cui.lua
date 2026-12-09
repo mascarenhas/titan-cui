@@ -20,9 +20,10 @@
 --   site-shots         screenshot, then site/public/shots/<example>.webp (lossless, at most 2 MB)
 --   browser-examples   --target browser: each example as a deployed page in <out>/www/<example>/
 --                      (images, examples/web/<example>/*, cui/*.bindings.mjs)
---   size-report        provider and example sizes against tools/size_budget.lua (an example
---                      10% over its baseline fails; --target browser: cui.a gzip -9 at most
---                      12 MiB); --record writes them as the baselines
+--   size-report        provider and example sizes against tools/size_budget.lua (missing
+--                      baselines fail; an example program 10% over its baseline fails;
+--                      --target browser, production: cui.a gzip -9 at most 12 MiB); --record
+--                      writes them as the baselines of this profile and platform
 --   c-test             the C tests of tests/c against libcui (CUI_ASAN=1: with ASan and UBSan);
 --                      on linux, also choosing the backend in each environment (design §6.5)
 --   vendor-test        CUI's own test suite on the patched sources (maintainers: needs CMake)
@@ -2091,14 +2092,18 @@ local BUDGET_HEADER = [[
 -- Size baselines for `scripts/build_cui.lua size-report` (bytes), per build profile and
 -- per platform ("browser" for --target browser), written by `size-report --record` from
 -- a clean build and committed. Sizes are never compared across profiles or platforms.
--- An example program more than 10% over its baseline fails the report; the provider's
--- files are reported against theirs, and the browser cui.a must stay under 12 MiB gzip -9.
+-- Every example program (each entry: orbital-hud-hud too) needs a baseline and fails the
+-- report more than 10% over it; a --static program is checked when it has one. The
+-- provider's files are reported against theirs, and the production browser cui.a must
+-- stay under 12 MiB gzip -9 (CI checks the validation profile it builds against its own
+-- baselines).
 ]]
 
 -- --target browser: the provider's cui.a (raw, gzip -9, its largest members) and each
--- example's .wasm (from browser-examples); natively: the provider files, each example
--- program (dynamic, from examples) and each --static program that was built (examples
--- --static). --record makes these sizes the baselines of this profile and platform.
+-- example program's .wasm (from browser-examples); natively: the provider files, each
+-- example program (dynamic, from examples) and each --static program that was built
+-- (examples --static). Without baselines for this profile and platform, or for one of
+-- its example programs, the report fails; --record makes these sizes the baselines.
 local function cmd_size_report(o)
    local budget = exists(SIZE_BUDGET) and dofile(SIZE_BUDGET) or {}
    local platform = o.target == "browser" and "browser" or o.platform
@@ -2112,25 +2117,33 @@ local function cmd_size_report(o)
       table.sort(members, function(a, b) return a.size > b.size or (a.size == b.size and a.name < b.name) end)
       io.write(("size-report: %s/cui.a, %d members; the largest:\n"):format(o.provider, #members))
       for i = 1, math.min(12, #members) do io.write(("  %-40s %12d\n"):format(members[i].name, members[i].size)) end
-      if sizes.files["cui.a gzip -9"] > BROWSER_GZIP_CEILING then
+      if o.profile == "production" and sizes.files["cui.a gzip -9"] > BROWSER_GZIP_CEILING then
          problems[#problems + 1] = ("cui.a is %d bytes gzip -9, over the %d-byte ceiling"):format(sizes.files["cui.a gzip -9"], BROWSER_GZIP_CEILING)
       end
       for _, ex in ipairs(examples()) do
-         local wasm = o.out .. "/www/" .. ex .. "/" .. ex .. ".wasm"
-         sizes.examples[ex] = file_size(wasm) or fail("no " .. wasm .. " (make browser-examples first)")
+         for _, e in ipairs(example_entries(ex, o)) do
+            local wasm = o.out .. "/www/" .. ex .. "/" .. e.exe .. ".wasm"
+            sizes.examples[e.exe] = file_size(wasm) or fail("no " .. wasm .. " (make browser-examples first)")
+         end
       end
    else
       for _, f in ipairs(WINDOWS and { "cui.dll" } or { "cui.so", "cui.a" }) do
          sizes.files[f] = file_size(o.out .. "/" .. f) or fail("no " .. o.out .. "/" .. f .. " (make build first)")
       end
       for _, ex in ipairs(examples()) do
-         local _, exe = example_build(o, ex, { module = "main", exe = ex }, false)
-         sizes.examples[ex] = file_size(exe) or fail("no " .. exe .. " (make examples first)")
-         local _, static_exe = example_build(o, ex, { module = "main", exe = ex }, true)
-         sizes.examples[ex .. " --static"] = file_size(static_exe)
+         for _, e in ipairs(example_entries(ex, o)) do
+            local _, exe = example_build(o, ex, e, false)
+            sizes.examples[e.exe] = file_size(exe) or fail("no " .. exe .. " (make examples first)")
+            local _, static_exe = example_build(o, ex, e, true)
+            sizes.examples[e.exe .. " --static"] = file_size(static_exe)
+         end
       end
    end
-   local base = (budget[o.profile] or {})[platform] or {}
+   local base = (budget[o.profile] or {})[platform]
+   if not base and not o.record then
+      problems[#problems + 1] = ("tools/size_budget.lua has no %s-%s baselines (record them with --record)"):format(platform, o.profile)
+   end
+   base = base or {}
    for _, group in ipairs({ "files", "examples" }) do
       local names = {}
       for name in pairs(sizes[group]) do names[#names + 1] = name end
@@ -2139,6 +2152,9 @@ local function cmd_size_report(o)
          local n, old = sizes[group][name], (base[group] or {})[name]
          local delta = old and ("%+.1f%% against %d"):format((n - old) * 100 / old, old) or "no baseline"
          io.write(("size-report: %s-%s %-28s %12d bytes  %s\n"):format(platform, o.profile, name, n, delta))
+         if group == "examples" and not old and not o.record and not name:match(" %-%-static$") then
+            problems[#problems + 1] = ("%s has no baseline (record it with --record)"):format(name)
+         end
          if group == "examples" and old and n > old * EXAMPLE_GROWTH then
             problems[#problems + 1] = ("%s grew %.1f%% over its baseline (%d to %d bytes)"):format(name, (n - old) * 100 / old, old, n)
          end

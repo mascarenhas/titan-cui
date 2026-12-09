@@ -25,12 +25,14 @@
 #                                ($TITAN_CHROME); NATIVE_SHOT is a native headless hello-cui
 #                                screenshot for the byte comparison; CASES selects cases by id
 #   make check-sources gen-check vendored source list / generated files (C model, bindings, API
-#                                compatibility, reference coverage) up to date
+#                                compatibility, reference coverage) up to date, and the doc-check
+#                                self-test (with the TITANC SDK)
 #   make doc-coverage            every hand-written public declaration has its doc/reference heading
 #   make doc-check               every titan code block in the docs and the skill type-checks
 #   make size-report [RECORD=1]  provider and example sizes against tools/size_budget.lua (after
-#                                build and examples); size-report-browser: the browser provider's
-#                                cui.a (gzip -9 ceiling) and example .wasm (after browser-examples)
+#                                build and examples; missing baselines fail, RECORD=1 writes them);
+#                                size-report-browser: the browser provider's cui.a (production: gzip
+#                                -9 ceiling) and every example program's .wasm (after browser-examples)
 #   make self-test               build script, package-smoke preflight, JavaScript bindings and
 #                                component generator (golden) checks (no SDK needed)
 #
@@ -120,10 +122,11 @@ gen-check: doc-coverage
 	python3 tools/abi_dump.py --check
 	$(LUA) tools/gen_cui_bindings.lua --check
 	$(LUA) tools/gen_bindings_js.lua --check
-	$(LUA) tools/api_surface.lua check
+	$(LUA) tools/api_surface.lua --titanc "$(TITANC)" check
+	$(LUA) scripts/doc_snippets_selftest.lua --titanc "$(TITANC)"
 
 doc-coverage:
-	$(LUA) tools/api_surface.lua doc-coverage
+	$(LUA) tools/api_surface.lua --titanc "$(TITANC)" doc-coverage
 
 # Native blocks against the native provider, browser blocks against the browser one.
 doc-check: build browser

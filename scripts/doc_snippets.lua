@@ -38,15 +38,24 @@
 -- parameter names and types, results, record fields, union variants. A
 -- function header needs no body in a signature block.
 --
---   lua scripts/doc_snippets.lua --native DIR [--browser DIR] [--titanc TITANC] [--work DIR] [FILE...]
+--   lua scripts/doc_snippets.lua --native DIR [--browser DIR] [--titanc TITANC] [--work PARENT] [--keep] [FILE...]
 --   lua scripts/doc_snippets.lua --suggest [FILE...]    print a class for every bare block
 --   lua scripts/doc_snippets.lua --annotate FILE...     write those classes into FILE's bare fences
 --
 -- DIR is the build output holding the provider (`cui.so`/`cui.a`, or the
--- browser `cui.a`); the SDK comes from `titanc --print-root`. Without
--- --browser, blocks that need the browser are an error. FILE defaults to
--- README.md, skills/titan-cui/SKILL.md and every doc/**/*.md. The scratch
--- tree is WORK (default: DIR/doc-check), rebuilt on every run.
+-- browser `cui.a`). Everything else comes from the one SDK of TITANC (default:
+-- `titanc` on PATH, resolved once): the compiler that lints, its standard
+-- library and browser build profile, and the Lua that parses (the script
+-- re-runs itself under that Lua; tools/titan_sdk.lua). Without --browser,
+-- blocks that need the browser are an error. FILE defaults to README.md,
+-- skills/titan-cui/SKILL.md and every doc/**/*.md. A fence left open runs to
+-- the end of its file and is an error.
+--
+-- The scratch tree is a fresh directory the run creates for itself inside
+-- PARENT (default: DIR), named doc-check.XXXXXXXXXXXX and marked with the
+-- run's nonce. The run removes only that directory, on success and on
+-- failure (--keep leaves it and prints its path); PARENT and anything else in
+-- it are never touched, so concurrent runs can share a PARENT.
 
 local function script_root()
    local dir = (arg and arg[0] or ""):match("^(.*)[/\\]scripts[/\\][^/\\]*$")
@@ -56,7 +65,21 @@ local ROOT = script_root()
 
 local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
 
+-- the run's own scratch directory, its nonce, and whether to leave it (--keep)
+local WORK_MARKER = ".doc-check-owner"
+local work_dir, work_nonce, keep_work
+
+local function remove_work()
+   if not work_dir or keep_work then return end
+   local f = io.open(work_dir .. "/" .. WORK_MARKER, "rb")
+   local owner = f and f:read("a")
+   if f then f:close() end
+   if owner == work_nonce then os.execute("rm -rf " .. q(work_dir)) end
+   work_dir = nil
+end
+
 local function die(msg)
+   remove_work()
    io.stderr:write("doc_snippets: ", msg, "\n")
    os.exit(2)
 end
@@ -95,14 +118,28 @@ local function lines_of(text)
    return out
 end
 
------------------------------------------------------------------------------ the compiler's parser
+----------------------------------------------------------------------------- the selected SDK
 
-local TITAN_ROOT = capture("titanc --print-root"):gsub("%s+$", "")
-package.path = TITAN_ROOT .. "/share/lua/5.5/?.lua;" .. TITAN_ROOT .. "/share/lua/5.5/?/init.lua;" ..
-   ROOT .. "/tools/?.lua;" .. package.path
-package.cpath = TITAN_ROOT .. "/lib/lua/5.5/?.so;" .. TITAN_ROOT .. "/lib/lua/5.5/?.dll;" .. package.cpath
-local parser = require("titan-compiler.parser")
+package.path = ROOT .. "/tools/?.lua;" .. package.path
+local titan_sdk = require("titan_sdk")
 local json = require("json")
+local SDK, parser   -- set once in main, from --titanc
+
+-- Creates the run's scratch directory inside `parent`: `mkdir` of a fresh
+-- random name fails when the name exists, so the directory is this run's alone.
+local function make_work(parent)
+   capture("mkdir -p " .. q(parent))
+   for _ = 1, 64 do
+      local name = ("%s/doc-check.%06x%06x"):format(parent, math.random(0, 0xffffff), math.random(0, 0xffffff))
+      if select(2, run("mkdir " .. q(name))) then
+         work_dir = name
+         work_nonce = ("%s %d %.6f %x"):format(name, os.time(), os.clock(), math.random(0, 0x7fffffff))
+         write_file(name .. "/" .. WORK_MARKER, work_nonce)
+         return name
+      end
+   end
+   die("cannot create a scratch directory in " .. parent)
+end
 
 ----------------------------------------------------------------------------- fenced blocks
 
@@ -155,7 +192,8 @@ local function fenced_blocks(path, text)
             body[#body + 1] = line:sub(1, #indent):match("^ *$") and line:sub(#indent + 1) or line:gsub("^ +", "")
             j = j + 1
          end
-         out[#out + 1] = { file = path, line = i, body_line = i + 1, indent = indent, fence = fence, info = info, body = body }
+         out[#out + 1] = { file = path, line = i, body_line = i + 1, indent = indent, fence = fence, info = info, body = body,
+            unclosed = j > #lines }
          i = j + 1
       else
          i = i + 1
@@ -264,7 +302,8 @@ end
 --        aliases = {alias = module}, resolved_alias = {target = {"m.T" = resolved}} }
 local function load_api()
    local modules = src_modules()
-   local surface = decode_surface(capture("cd " .. q(ROOT) .. " && lua tools/api_surface.lua dump"))
+   local surface = decode_surface(capture("cd " .. q(ROOT) .. " && " .. q(SDK.lua) .. " tools/api_surface.lua --titanc " ..
+      q(SDK.titanc) .. " dump"))
    local targets, resolved_alias = {}, { native = {}, browser = {} }
    for _, t in ipairs({ "native", "browser" }) do
       for key, e in pairs(surface[t]) do
@@ -466,13 +505,14 @@ local function check_signatures(blocks, api, work)
    if next(files) == nil then return 0 end
    -- read the documented declarations exactly as tools/api_surface.lua reads source
    local dir = work .. "/signatures"
-   capture("rm -rf " .. q(dir) .. " && mkdir -p " .. q(dir .. "/tools"))
-   capture("cp " .. q(ROOT .. "/tools/api_surface.lua") .. " " .. q(ROOT .. "/tools/json.lua") .. " " .. q(dir .. "/tools/"))
+   capture("mkdir -p " .. q(dir .. "/tools"))
+   capture("cp " .. q(ROOT .. "/tools/api_surface.lua") .. " " .. q(ROOT .. "/tools/json.lua") .. " " ..
+      q(ROOT .. "/tools/titan_sdk.lua") .. " " .. q(dir .. "/tools/"))
    for rel, lines in pairs(files) do
       capture("mkdir -p " .. q(dir .. "/" .. rel:match("^(.*)/")))
       write_file(dir .. "/" .. rel, table.concat(lines, "\n") .. "\n")
    end
-   local out, ok = run("cd " .. q(dir) .. " && lua tools/api_surface.lua dump")
+   local out, ok = run("cd " .. q(dir) .. " && " .. q(SDK.lua) .. " tools/api_surface.lua --titanc " .. q(SDK.titanc) .. " dump")
    if not ok then
       problem("doc", 0, "signature blocks could not be read as declarations: " .. out:gsub("%s+$", ""))
       return count
@@ -529,10 +569,10 @@ end
 
 local function lint_env(target, opts)
    if target == "native" then
-      return "TITAN_PATH_0_6=" .. q(opts.native .. ";" .. TITAN_ROOT .. "/lib/titan/0.6"), ""
+      return "TITAN_PATH_0_6=" .. q(opts.native .. ";" .. SDK.root .. "/lib/titan/0.6"), ""
    end
-   local profile = read_file(TITAN_ROOT .. "/lib/titan-browser/0.6/build-profile"):gsub("%s+", "")
-   return "TITAN_PATH_0_6=" .. q(opts.browser .. ";" .. TITAN_ROOT .. "/lib/titan-browser/0.6") ..
+   local profile = read_file(SDK.root .. "/lib/titan-browser/0.6/build-profile"):gsub("%s+", "")
+   return "TITAN_PATH_0_6=" .. q(opts.browser .. ";" .. SDK.root .. "/lib/titan-browser/0.6") ..
       " TITAN_BUILD_PROFILE=" .. q(profile), "-T browser"
 end
 
@@ -554,7 +594,7 @@ local function lint_target(target, units, opts, work, skip)
    units = todo
    if #units == 0 then return failed end
    local dir = work .. "/" .. target
-   capture("rm -rf " .. q(dir) .. " && mkdir -p " .. q(dir))
+   capture("mkdir " .. q(dir))
    local names, maps = {}, {}
    for _, u in ipairs(units) do
       local lines, map = unit_source(u, opts.api)
@@ -564,7 +604,7 @@ local function lint_target(target, units, opts, work, skip)
    end
    local env, flags = lint_env(target, opts)
    local function lint(mods)
-      return run("cd " .. q(dir) .. " && env " .. env .. " " .. q(opts.titanc) .. " " .. flags .. " " .. LINT ..
+      return run("cd " .. q(dir) .. " && env " .. env .. " " .. q(SDK.titanc) .. " " .. flags .. " " .. LINT ..
          " --tree " .. q(dir) .. " " .. table.concat(mods, " "))
    end
    local _, ok = lint(names)
@@ -624,6 +664,7 @@ local function parse_args(argv)
       elseif a == "--browser" then opts.browser = value()
       elseif a == "--titanc" then opts.titanc = value()
       elseif a == "--work" then opts.work = value()
+      elseif a == "--keep" then opts.keep = true
       elseif a == "--suggest" then opts.mode = "suggest"
       elseif a == "--annotate" then opts.mode = "annotate"
       elseif a:sub(1, 2) == "--" then die("unknown option " .. a)
@@ -633,14 +674,24 @@ local function parse_args(argv)
    return opts
 end
 
-local function abs(path)
-   if path:sub(1, 1) == "/" then return path end
-   return capture("pwd"):gsub("%s+$", "") .. "/" .. path
+local abs = titan_sdk.absolute
+
+-- prints the problems; the exit status
+local function report_problems()
+   if #problems == 0 then return 0 end
+   for _, p in ipairs(problems) do io.stderr:write(p, "\n") end
+   io.stderr:write(("doc-check: %d problem(s)\n"):format(#problems))
+   return 1
 end
+
+local UNCLOSED = "unclosed %s fence: it runs to the end of the file, so nothing after line %d is checked"
 
 local function main(argv)
    local opts = parse_args(argv)
    if opts.mode == "annotate" and #opts.files == 0 then die("--annotate needs the files to rewrite") end
+   SDK = titan_sdk.select(opts.titanc, die)
+   titan_sdk.reexec(SDK, arg[0], argv)
+   parser = titan_sdk.parser(SDK)
    local files = #opts.files > 0 and opts.files or default_files()
    local api = load_api()
    opts.api = api
@@ -652,7 +703,11 @@ local function main(argv)
          local found = {}
          for _, b in ipairs(fenced_blocks(file, text)) do
             local words = parse_info(b.info)
-            if words and words[1] == "titan" and not words[2] then found[#found + 1] = { block = b, class = suggest(b, api) } end
+            if b.unclosed then
+               problem(file, b.line, UNCLOSED:format(b.fence, b.line))
+            elseif words and words[1] == "titan" and not words[2] then
+               found[#found + 1] = { block = b, class = suggest(b, api) }
+            end
          end
          -- the module blocks of a tutorial or guide usually build one program together
          if not page_module(file) then
@@ -681,14 +736,17 @@ local function main(argv)
             io.write(("%s: classified %d block(s)\n"):format(file, changed))
          end
       end
-      return
+      return report_problems()
    end
 
    if not opts.native then die("--native DIR is required (the build output holding cui.so/cui.a)") end
    opts.native = abs(opts.native)
    if opts.browser then opts.browser = abs(opts.browser) end
-   local work = abs(opts.work or (opts.native .. "/doc-check"))
-   capture("rm -rf " .. q(work) .. " && mkdir -p " .. q(work))
+   for _, dir in ipairs({ opts.native, opts.browser }) do
+      if not select(2, run("test -d " .. q(dir))) then die(dir .. " does not exist; build the provider first") end
+   end
+   keep_work = opts.keep
+   local work = make_work(abs(opts.work or opts.native))
 
    local signatures, units, counts = {}, {}, { signature = 0, module = 0, fragment = 0, browser = 0, nocheck = 0 }
    local units_by_target = { native = {}, browser = {} }
@@ -696,7 +754,9 @@ local function main(argv)
       local groups, order = {}, {}
       for _, b in ipairs(fenced_blocks(file, read_file(ROOT .. "/" .. file))) do
          local words, attrs = parse_info(b.info)
-         if not words then
+         if b.unclosed then
+            problem(file, b.line, UNCLOSED:format(b.fence, b.line))
+         elseif not words then
             problem(file, b.line, attrs)
          elseif words[1] == "titan" then
             local class = words[2]
@@ -776,15 +836,20 @@ local function main(argv)
    -- a unit that fails natively is reported once
    lint_target("browser", units_by_target.browser, opts, work, native_failed)
 
+   io.write(("doc-check: titanc %s (SDK %s)\n"):format(SDK.titanc, SDK.root))
    io.write(("doc-check: %d file(s); %d signature block(s) (%d declarations), %d module, %d fragment, %d browser, %d nocheck block(s); %d native and %d browser lint unit(s)\n"):format(
       #files, counts.signature, declarations, counts.module, counts.fragment, counts.browser, counts.nocheck,
       #units_by_target.native, #units_by_target.browser))
-   if #problems > 0 then
-      for _, p in ipairs(problems) do io.stderr:write(p, "\n") end
-      io.stderr:write(("doc-check: %d problem(s)\n"):format(#problems))
-      os.exit(1)
-   end
-   io.write("doc-check: clean\n")
+   if keep_work then io.write("doc-check: kept the scratch tree ", work, "\n") end
+   local status = report_problems()
+   if status == 0 then io.write("doc-check: clean\n") end
+   return status
 end
 
-main(arg)
+local ok, status = xpcall(main, debug.traceback, arg)
+remove_work()
+if not ok then
+   io.stderr:write("doc_snippets: ", tostring(status), "\n")
+   os.exit(2)
+end
+os.exit(status)

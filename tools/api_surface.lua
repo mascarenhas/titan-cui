@@ -7,8 +7,9 @@
 --   lua tools/api_surface.lua doc-coverage                every hand-written public declaration has its
 --                                                         doc/reference heading, and no heading is stale
 --
--- Sources are parsed with the installed compiler's own parser (`titanc
--- --print-root`); no type checking. The surface is every non-local top-level
+-- Every command also takes --titanc TITANC (default: `titanc` on PATH). Sources
+-- are parsed with that compiler's own parser, under its SDK's Lua (the tool
+-- re-runs itself there; tools/titan_sdk.lua); no type checking. The surface is every non-local top-level
 -- declaration of every module under src/cui: functions, methods, statics
 -- (with parameter names and order), records (non-local fields, constness,
 -- constructor visibility), unions, interfaces, type aliases and constants,
@@ -47,11 +48,10 @@ local function die(msg)
    os.exit(1)
 end
 
--- the compiler's parser, from the installed SDK
-local titan_root = capture("titanc --print-root"):gsub("%s+$", "")
-package.path = titan_root .. "/share/lua/5.5/?.lua;" .. titan_root .. "/share/lua/5.5/?/init.lua;" .. package.path
-package.cpath = titan_root .. "/lib/lua/5.5/?.so;" .. titan_root .. "/lib/lua/5.5/?.dll;" .. package.cpath
-local parser = require("titan-compiler.parser")
+-- the compiler's parser, from the SDK of the selected titanc (main)
+package.path = ROOT .. "/tools/?.lua;" .. package.path
+local titan_sdk = require("titan_sdk")
+local parser
 
 ----------------------------------------------------------------------------- sources
 
@@ -442,13 +442,20 @@ local function doc_coverage()
 end
 
 local function main(argv)
-   local cmd, opts = argv[1], {}
-   local i = 2
+   local cmd, opts = nil, { titanc = "titanc" }
+   local i = 1
    while i <= #argv do
-      if argv[i] == "--rev" then opts.rev = argv[i + 1]; i = i + 2
-      elseif argv[i] == "-o" then opts.out = argv[i + 1]; i = i + 2
-      else die("unknown option " .. argv[i]) end
+      local a = argv[i]
+      if a == "--rev" or a == "-o" or a == "--titanc" then
+         if not argv[i + 1] then die(a .. " needs a value") end
+         opts[a == "--rev" and "rev" or a == "-o" and "out" or "titanc"] = argv[i + 1]
+         i = i + 2
+      elseif a:sub(1, 1) ~= "-" and not cmd then cmd = a; i = i + 1
+      else die("unknown option " .. a) end
    end
+   local sdk = titan_sdk.select(opts.titanc, die)
+   titan_sdk.reexec(sdk, arg[0], argv)
+   parser = titan_sdk.parser(sdk)
    if cmd == "extract" then
       if not opts.rev or not opts.out then die("extract needs --rev REV and -o FILE") end
       local f = io.open(opts.out, "rb")
@@ -484,7 +491,7 @@ local function main(argv)
       end
       io.write("api_surface: ", count, " pinned declarations kept on native and browser (", PINNED, ")\n")
    else
-      die("usage: lua tools/api_surface.lua extract --rev REV -o FILE | dump [-o FILE] | check | doc-coverage")
+      die("usage: lua tools/api_surface.lua [--titanc TITANC] extract --rev REV -o FILE | dump [-o FILE] | check | doc-coverage")
    end
 end
 
