@@ -8,17 +8,27 @@
 --   build              libcui + the provider <out>/cui.so and <out>/cui.a (Windows: cui.dll;
 --                      --target browser: <out>/cui.a, checked like stage-browser checks it)
 --   lint               strict lint: provider modules, provider tests, examples as outside consumers
---   lint-browser       strict lint of the browser modules for --target browser (needs the browser SDK)
+--   lint-browser       --target browser: strict lint of the browser modules, then of each
+--                      example against the browser provider (needs the browser SDK, wasi-sdk 34)
 --   tests              build <out>/cui-tests and each example's test executable
 --   test               tests, then run them (arguments after -- go to every test executable)
---   examples           build each example as an outside consumer, dynamic and (Unix) --static
---   screenshot         run each example with CUI_SCREENSHOT into <out>/shots/<example>.png
+--   examples           build each example's programs (main as <example>, each <p>_main as
+--                      <example>-<p>) as an outside consumer, dynamic (--static, Unix: the
+--                      --static programs too); variant files (name.native.titan,
+--                      name.browser.titan) count for their target
+--   screenshot         run each example --snapshot with CUI_SCREENSHOT into <out>/shots/<example>.png
+--   site-shots         screenshot, then site/public/shots/<example>.webp (lossless, at most 2 MB)
+--   browser-examples   --target browser: each example as a deployed page in <out>/www/<example>/
+--                      (images, examples/web/<example>/*, cui/*.bindings.mjs)
+--   size-report        provider and example sizes against tools/size_budget.lua (an example
+--                      10% over its baseline fails; --target browser: cui.a gzip -9 at most
+--                      12 MiB); --record writes them as the baselines
 --   c-test             the C tests of tests/c against libcui (CUI_ASAN=1: with ASan and UBSan);
 --                      on linux, also choosing the backend in each environment (design §6.5)
 --   vendor-test        CUI's own test suite on the patched sources (maintainers: needs CMake)
 --   audit-linux        linux: nothing built on the archive needs a window system's library
---                      (archive, dlopen tables, linked provider and examples, one --static
---                      program on every backend)
+--                      (archive, dlopen tables, the linked provider and hello-cui dynamic and
+--                      --static, that --static program on every backend)
 --   check-sources      compare scripts/cui_sources.lua with vendor/cui/CMakeLists.txt
 --   stage              copy a built provider and the license texts into a rock (--from, --to)
 --   stage-browser      copy a browser cui.a, the bindings modules and the license texts into
@@ -42,6 +52,10 @@
 --   --target browser   the WebAssembly provider (C objects with the browser SDK's EH/SJLJ flags)
 --   --from DIR         stage, stage-browser: the build output to take
 --   --to DIR           stage: the rock's prefix; stage-browser: its dist/browser directory
+--   --record           size-report: record the sizes as this profile's and platform's baselines
+--   --static           examples: also the --static programs; screenshot: the --static
+--                      programs, into <out>/shots/static/ (Unix)
+--   --example NAME     examples, screenshot: only that example
 --   -v                 echo every command
 --
 -- Environment: TITAN_BUILD_PROFILE (production|validation; for --target browser the
@@ -335,6 +349,9 @@ local function parse_args(argv)
       elseif a == "--target" then o.target = value()
       elseif a == "--from" then o.from = value()
       elseif a == "--to" then o.to = value()
+      elseif a == "--record" then o.record = true
+      elseif a == "--static" then o.static = true
+      elseif a == "--example" then o.example = value()
       elseif a == "-v" then VERBOSE = true
       elseif a:sub(1, 1) == "-" then fail("unknown option " .. a)
       elseif not o.command then o.command = a
@@ -645,6 +662,11 @@ end
 local function remove_dir(path)   -- only when empty
    if WINDOWS then os.execute('rmdir "' .. path:gsub("/", "\\") .. '" 2>NUL')
    else os.execute("rmdir " .. quote(path) .. " 2>/dev/null") end
+end
+
+local function remove_tree(path)   -- a directory this script made, with its contents
+   if WINDOWS then os.execute('rmdir /s /q "' .. path:gsub("/", "\\") .. '" 2>NUL')
+   else os.execute("rm -rf " .. quote(path)) end
 end
 
 -- Invocations sharing an output directory (`make -j build test examples`)
@@ -980,12 +1002,54 @@ local function examples()
    return list
 end
 
-local function example_modules(name)
-   local mods = {}
+-- Target variant labels (name.<label>.titan, Titan's target source selection).
+local VARIANT_LABELS = { linux = true, darwin = true, windows = true, browser = true, native = true }
+
+-- The labels whose variant files o's target reads.
+local function target_labels(o)
+   if o.target == "browser" then return { browser = true } end
+   local t = { native = true }
+   if o.os == "linux" or o.os == "darwin" or o.os == "windows" then t[o.os] = true end
+   return t
+end
+
+-- The example's modules that exist for o's target, as logical names: variant labels
+-- stripped, files for other targets left out (hud_main.browser.titan is hud_main on
+-- browser and absent natively).
+local function example_modules(name, o)
+   local labels, seen, mods = target_labels(o), {}, {}
    for _, f in ipairs(list_dir(ROOT .. "/examples/" .. name, "%.titan$")) do
-      mods[#mods + 1] = f:gsub("%.titan$", "")
+      local base, label = f:match("^(.+)%.(%l+)%.titan$")
+      if not (base and VARIANT_LABELS[label]) then base, label = f:sub(1, -7), nil end
+      if (label == nil or labels[label]) and not seen[base] then
+         seen[base] = true
+         mods[#mods + 1] = base
+      end
    end
    return mods
+end
+
+-- The example's programs for o's target: module main as <example>, and every module
+-- <p>_main as <example>-<p> (orbital-hud's browser-only HUD entry).
+local function example_entries(name, o)
+   local list = {}
+   for _, m in ipairs(example_modules(name, o)) do
+      if m == "main" then
+         table.insert(list, 1, { module = m, exe = name })
+      else
+         local p = m:match("^(.+)_main$")
+         if p then list[#list + 1] = { module = m, exe = name .. "-" .. p } end
+      end
+   end
+   return list
+end
+
+-- Where an example program is built natively: <out>/examples/<example>[-static]/<program>,
+-- with main's objects in that directory and a <p>_main entry's beside it.
+local function example_build(o, ex, e, static)
+   local dir = o.out .. "/examples/" .. ex .. (static and "-static" or "")
+   local objs = e.module == "main" and dir or (dir .. "-entry-" .. e.module)
+   return objs, dir .. "/" .. (WINDOWS and (e.exe .. ".exe") or e.exe)
 end
 
 local function consumer_env(o)
@@ -1014,33 +1078,38 @@ local function cmd_lint(o)
       argv = { o.titanc }
       append(argv, LINT)
       append(argv, { "--tree", dir })
-      append(argv, example_modules(ex))
+      append(argv, example_modules(ex, o))
       if is_dir(dir .. "/tests") then append(argv, { "--test", "--test-dir", dir .. "/tests" }) end
       run(argv, { env = consumer_env(o) })   -- outside consumer: no -I, provider from <out>
    end
    io.write("lint: clean\n")
 end
 
--- Semantic check only: proves the shared modules compile for --target browser,
--- not that browser rendering or file IO work. Parsing the C headers for the
--- browser target needs wasi-sdk 34 (WASI_SDK_PATH) and the browser SDK.
+-- Strict lint for --target browser: the browser modules (a semantic check: they compile
+-- for the browser, which proves nothing about rendering or file IO), then each example
+-- as an outside consumer of the browser provider, with the modules that exist on the
+-- browser. Parsing the C headers for the browser needs wasi-sdk 34 (WASI_SDK_PATH).
 local function cmd_lint_browser(o)
-   if not is_dir(sdk_root(o) .. "/lib/titan-browser/0.6") then
-      io.write("lint-browser: skipped (no browser SDK under ", sdk_root(o), "/lib/titan-browser/0.6)\n")
-      return
-   end
+   if o.target ~= "browser" then fail("lint-browser needs --target browser") end
    local wasi = os.getenv("WASI_SDK_PATH")
    if not wasi or wasi == "" or not exists(wasi .. "/VERSION") then
-      io.write("lint-browser: skipped (set WASI_SDK_PATH to a wasi-sdk 34 root)\n")
-      return
+      fail("lint-browser needs WASI_SDK_PATH, a wasi-sdk 34 root")
    end
    local argv = { o.titanc }
    append(argv, LINT)
    append(argv, { "-T", "browser", "--tree", ROOT .. "/src" })
    append(argv, provider_flags(o))
-   append(argv, SOURCES.browser_roots)
-   local profile = (read_file(sdk_root(o) .. "/lib/titan-browser/0.6/build-profile") or ""):gsub("%s+", "")
-   run(argv, { env = { "TITAN_BUILD_PROFILE=" .. (profile ~= "" and profile or o.profile) } })
+   append(argv, o.roots)
+   run(argv, { env = titanc_env(o) })
+   local exs = examples()
+   if #exs > 0 then cmd_build(o) end   -- examples are linted against the current provider
+   for _, ex in ipairs(exs) do
+      argv = { o.titanc }
+      append(argv, LINT)
+      append(argv, { "-T", "browser", "--tree", ROOT .. "/examples/" .. ex })
+      append(argv, example_modules(ex, o))
+      run(argv, { env = consumer_env(o) })
+   end
    io.write("lint-browser: clean\n")
 end
 
@@ -1150,8 +1219,10 @@ local function cmd_browser_offscreen_test(o)
    local base = o.out .. "/offscreen-tests"
    local tree = base .. "/tree"
    local copies = {}
-   for _, f in ipairs(list_dir(ROOT .. "/tests", "_test%.titan$")) do
-      if not skip[f] then copies["tests/" .. f] = true end
+   -- shared suites and browser variants (x_test.browser.titan); never native variants
+   local function is_suite(f) return f:match("_test%.titan$") or f:match("_test%.browser%.titan$") end
+   for _, f in ipairs(list_dir(ROOT .. "/tests", "%.titan$")) do
+      if is_suite(f) and not skip[f] then copies["tests/" .. f] = true end
    end
    for _, f in ipairs(list_dir(ROOT .. "/tests/support", "%.titan$")) do copies["tests/support/" .. f] = true end
    mkdir_p(tree .. "/tests/support")
@@ -1164,7 +1235,7 @@ local function cmd_browser_offscreen_test(o)
    for rel in pairs(copies) do
       local src = read_file(ROOT .. "/" .. rel) or fail("cannot read " .. rel)
       if read_file(tree .. "/" .. rel) ~= src then write_file(tree .. "/" .. rel, src) end
-      if rel:match("_test%.titan$") then suites = suites + 1 end
+      if is_suite(rel) then suites = suites + 1 end
    end
    local image = base .. "/cui-tests.mjs"
    local argv = { o.titanc, "--incremental", "-j", tostring(o.jobs), "-T", "browser", "--test",
@@ -1203,23 +1274,36 @@ local function cmd_test(o)
    io.write("test: passed\n")
 end
 
+-- The examples cmd_examples builds: --example NAME picks one.
+local function selected_examples(o)
+   if not o.example then return examples() end
+   if not exists(ROOT .. "/examples/" .. o.example .. "/main.titan") then
+      fail("--example " .. o.example .. ": no examples/" .. o.example .. "/main.titan")
+   end
+   return { o.example }
+end
+
+-- Each example's programs, dynamic; with --static (Unix) the --static programs too.
+-- Titan's own tests cover --static linking, so the full static matrix is opt-in.
 local function cmd_examples(o)
+   if o.static and WINDOWS then fail("--static: Windows builds no --static programs") end
    cmd_build(o)
    local sys = system_flags(o)
-   for _, ex in ipairs(examples()) do
+   for _, ex in ipairs(selected_examples(o)) do
       local dir = ROOT .. "/examples/" .. ex
-      local exe = WINDOWS and (ex .. ".exe") or ex
-      run({ o.titanc, "--incremental", "-j", tostring(o.jobs), "--tree", dir,
-            "-o", o.out .. "/examples/" .. ex, "--exe", o.out .. "/examples/" .. ex .. "/" .. exe, "main" },
-          { env = consumer_env(o) })
-      if not WINDOWS then
-         -- a static consumer: the provider's recorded --export-lib libraries are linked
-         -- for it, so only search paths (pkg-config's -L) are passed, never -l
-         local argv = { o.titanc, "--incremental", "-j", tostring(o.jobs), "--static" }
-         append(argv, sys.link)
-         append(argv, { "--tree", dir, "-o", o.out .. "/examples/" .. ex .. "-static",
-                        "--exe", o.out .. "/examples/" .. ex .. "-static/" .. ex, "main" })
-         run(argv, { env = consumer_env(o) })
+      for _, e in ipairs(example_entries(ex, o)) do
+         local objs, exe = example_build(o, ex, e, false)
+         run({ o.titanc, "--incremental", "-j", tostring(o.jobs), "--tree", dir, "-o", objs, "--exe", exe, e.module },
+             { env = consumer_env(o) })
+         if o.static then
+            -- a static consumer: the provider's recorded --export-lib libraries are linked
+            -- for it, so only search paths (pkg-config's -L) are passed, never -l
+            objs, exe = example_build(o, ex, e, true)
+            local argv = { o.titanc, "--incremental", "-j", tostring(o.jobs), "--static" }
+            append(argv, sys.link)
+            append(argv, { "--tree", dir, "-o", objs, "--exe", exe, e.module })
+            run(argv, { env = consumer_env(o) })
+         end
       end
    end
 end
@@ -1232,17 +1316,21 @@ local function png_size(path)
    return w, h
 end
 
+-- Every example's main program in its deterministic --snapshot mode (no live Tasks or
+-- timers; examples that take no options ignore it), CUI_SCREENSHOT after 20 frames.
+-- --static: the --static programs instead, into <out>/shots/static (not on Windows);
+-- --example NAME: only that example.
 local function cmd_screenshot(o)
    cmd_examples(o)
-   local shots = o.out .. "/shots"
+   local shots = o.out .. (o.static and "/shots/static" or "/shots")
    mkdir_p(shots)
-   for _, ex in ipairs(examples()) do
-      local exe = o.out .. "/examples/" .. ex .. "/" .. (WINDOWS and (ex .. ".exe") or ex)
+   for _, ex in ipairs(selected_examples(o)) do
+      local exe = o.out .. "/examples/" .. ex .. (o.static and "-static/" or "/") .. (WINDOWS and (ex .. ".exe") or ex)
       local png = abspath(shots .. "/" .. ex .. ".png")
       os.remove(png)
-      local argv = { exe }
+      local argv = { exe, "--snapshot" }
       if ex == "todo-cui" then
-         local db = abspath(o.out .. "/shots/todo-cui.sqlite3")
+         local db = abspath(shots .. "/todo-cui.sqlite3")
          os.remove(db)
          append(argv, { "--db", db })
       end
@@ -1253,6 +1341,39 @@ local function cmd_screenshot(o)
       if not w or w == 0 or h == 0 then fail("no screenshot written for " .. ex .. " (" .. png .. ")") end
       io.write(("screenshot: %s (%dx%d)\n"):format(png, w, h))
    end
+end
+
+-- The documentation site's gallery, site/public/shots/<example>.webp: the screenshots
+-- above as lossless WebP (cwebp from libwebp, else ImageMagick), at most 2 MB together.
+local SITE_SHOTS_LIMIT = 2 * 1024 * 1024
+
+local function cmd_site_shots(o)
+   local encoder = have("cwebp") and "cwebp" or have("magick") and "magick"
+      or fail("site-shots needs cwebp (libwebp) or ImageMagick's magick")
+   cmd_screenshot(o)
+   local dir = ROOT .. "/site/public/shots"
+   mkdir_p(dir)
+   local keep, total = {}, 0
+   for _, ex in ipairs(examples()) do
+      local png, webp = o.out .. "/shots/" .. ex .. ".png", dir .. "/" .. ex .. ".webp"
+      os.remove(webp)
+      if encoder == "cwebp" then
+         run({ "cwebp", "-quiet", "-lossless", "-z", "9", "-metadata", "none", png, "-o", webp })
+      else
+         run({ "magick", png, "-strip", "-define", "webp:lossless=true", "-define", "webp:method=6", webp })
+      end
+      local bytes = #(read_file(webp) or fail("no " .. webp .. " written"))
+      keep[ex .. ".webp"] = true
+      total = total + bytes
+      io.write(("site-shots: %s (%d bytes)\n"):format(webp, bytes))
+   end
+   for _, f in ipairs(list_dir(dir, "%.webp$")) do   -- an example removed takes its shot along
+      if not keep[f] then os.remove(dir .. "/" .. f) end
+   end
+   if total > SITE_SHOTS_LIMIT then
+      fail(("site-shots: %d bytes in %s, over the %d-byte budget"):format(total, dir, SITE_SHOTS_LIMIT))
+   end
+   io.write(("site-shots: %d bytes in %s\n"):format(total, dir))
 end
 
 ---------------------------------------------------------------------------
@@ -1505,10 +1626,12 @@ end
 --  2. Each dlopen table lists exactly the window-system functions its backend calls
 --     (the undefined ones of the backend compiled alone, as a single-backend build has
 --     it), and the system's copy of the library defines every one.
---  3. The provider and the examples, dynamic and --static, linked: no window-system
---     symbol is undefined, and each needs no library the same artifact built for the
---     headless platform does not (the same Titan code and SDK: the matching dependency
---     class), except libdl, libm and libpthread.
+--  3. The provider and one representative example (hello-cui), dynamic and --static,
+--     linked: no window-system symbol is undefined, and each needs no library the same
+--     artifact built for the headless platform does not (the same Titan code and SDK:
+--     the matching dependency class), except libdl, libm and libpthread. Other examples
+--     already built dynamically get the undefined-symbol check only (nothing is rebuilt
+--     for them).
 --  4. B8: the --static hello-cui, linked with no -l, opens its window on X11 (Xvfb),
 --     Wayland (cage) and headless, each asked for by name.
 local function cmd_audit_linux(o)
@@ -1516,6 +1639,8 @@ local function cmd_audit_linux(o)
    for _, tool in ipairs({ "nm", "readelf" }) do
       if not have(tool) then fail("audit-linux needs " .. tool .. " (binutils)") end
    end
+   local AUDITED = "hello-cui"
+   o.example, o.static = AUDITED, true
    cmd_examples(o)   -- (the archive and the provider first)
    local sys = system_flags(o)
    local problems = {}
@@ -1600,20 +1725,23 @@ local function cmd_audit_linux(o)
    local base = o.output and (o.out .. "-headless") or (o.root .. "/headless-" .. o.profile)
    io.write("audit-linux: the headless baseline in ", base, "\n")
    run({ LUA_INTERPRETER, ROOT .. "/scripts/build_cui.lua", "examples", "--platform", "headless", "--titanc", o.titanc,
-         "--jobs", tostring(o.jobs), "--output", base }, { env = titanc_env(o) })
+         "--jobs", tostring(o.jobs), "--example", AUDITED, "--static", "--output", base }, { env = titanc_env(o) })
    local system_extra = { ["libdl.so.2"] = true, ["libm.so.6"] = true, ["libpthread.so.0"] = true }
-   local artifacts = { { "cui.so", o.out .. "/cui.so", base .. "/cui.so" } }
-   for _, ex in ipairs(examples()) do
-      artifacts[#artifacts + 1] = { ex, o.out .. "/examples/" .. ex .. "/" .. ex, base .. "/examples/" .. ex .. "/" .. ex }
-      artifacts[#artifacts + 1] = { ex .. " --static", o.out .. "/examples/" .. ex .. "-static/" .. ex,
-                                    base .. "/examples/" .. ex .. "-static/" .. ex }
-   end
-   for _, a in ipairs(artifacts) do
-      local label, path, baseline = a[1], a[2], a[3]
+   local function window_symbols(label, path)
       for line in (capture({ "nm", "-D", "-P", "--undefined-only", path }, { quiet_stderr = true }) or ""):gmatch("[^\n]+") do
          local name = line:match("^(%S+)")
          if name and window_symbol((name:gsub("@.*$", ""))) then problem("%s needs the window-system symbol %s", label, name) end
       end
+   end
+   local artifacts = {
+      { "cui.so", o.out .. "/cui.so", base .. "/cui.so" },
+      { AUDITED, o.out .. "/examples/" .. AUDITED .. "/" .. AUDITED, base .. "/examples/" .. AUDITED .. "/" .. AUDITED },
+      { AUDITED .. " --static", o.out .. "/examples/" .. AUDITED .. "-static/" .. AUDITED,
+        base .. "/examples/" .. AUDITED .. "-static/" .. AUDITED },
+   }
+   for _, a in ipairs(artifacts) do
+      local label, path, baseline = a[1], a[2], a[3]
+      window_symbols(label, path)
       local mine, theirs = needed(path), needed(baseline)
       local extra = {}
       for lib in pairs(mine) do
@@ -1622,6 +1750,13 @@ local function cmd_audit_linux(o)
       table.sort(extra)
       if #extra > 0 then problem("%s needs %s, which the headless build does not", label, table.concat(extra, ", ")) end
       io.write(("audit-linux: %s: NEEDED %s\n"):format(label, table.concat(sorted_keys(mine), " ")))
+   end
+   for _, ex in ipairs(examples()) do
+      local path = o.out .. "/examples/" .. ex .. "/" .. ex
+      if ex ~= AUDITED and exists(path) then
+         window_symbols(ex, path)
+         io.write("audit-linux: ", ex, " (already built): checked for undefined window-system symbols\n")
+      end
    end
 
    -- 4. B8: one --static program on each backend
@@ -1784,33 +1919,51 @@ local function cmd_stage(o)
    io.write("stage: ", to, "/dist/modules (", WINDOWS and "cui.dll" or "cui.so, cui.a", ") and ", to, "/licenses\n")
 end
 
--- Structural check of a browser provider archive: an ar archive whose every
--- member is WebAssembly version 1, and at least one. (The protocol check is a
--- consumer linking and running it.) Returns the number of members.
-check_browser_archive = function(path)
-   local s = read_file(path) or fail("no browser provider " .. path)
+-- The members of an ar archive (GNU, BSD or SysV layout), in order: { name, size,
+-- offset, bytes }, offset being where the member's data starts in bytes (the whole
+-- archive), after a BSD #1/ name. Symbol tables and the GNU long-name table are left out.
+local function ar_members(path)
+   local s = read_file(path) or fail("cannot read " .. path)
    if s:sub(1, 8) ~= "!<arch>\n" then fail(path .. " is not an ar archive") end
-   local pos, members = 9, 0
+   local pos, list, longnames = 9, {}, ""
    while pos + 59 <= #s do
       local header = s:sub(pos, pos + 59)
       local size = tonumber((header:sub(49, 58):gsub("%s+$", "")))
       if not size or header:sub(59, 60) ~= "`\n" then fail(("%s: bad member header at byte %d"):format(path, pos - 1)) end
       local name, data = header:sub(1, 16):gsub("%s+$", ""), pos + 60
       local skip = 0
-      if name:match("^#1/%d+$") then   -- BSD: the name is the start of the data
+      if name == "//" then
+         longnames = s:sub(data, data + size - 1)
+         name = nil
+      elseif name == "/" or name == "/SYM64/" or name:match("^__%.SYMDEF") then
+         name = nil
+      elseif name:match("^#1/%d+$") then   -- BSD: the name is the start of the data
          skip = tonumber(name:sub(4))
          name = s:sub(data, data + skip - 1):gsub("%z+$", "")
+      elseif name:match("^/%d+$") then     -- GNU: an offset into the long-name table
+         name = (longnames:sub(tonumber(name:sub(2)) + 1):match("^([^\n]*)"):gsub("/$", ""))
+      else
+         name = name:gsub("/$", "")
       end
-      if name ~= "/" and name ~= "//" and name ~= "/SYM64/" and not name:match("^__%.SYMDEF") then
-         members = members + 1
-         if s:sub(data + skip, data + skip + 7) ~= "\0asm\1\0\0\0" then
-            fail(("%s: member %s is not WebAssembly version 1"):format(path, name))
-         end
-      end
+      if name then list[#list + 1] = { name = name, size = size - skip, offset = data + skip, bytes = s } end
       pos = data + size + size % 2
    end
-   if members == 0 then fail(path .. " has no members") end
-   return members
+   return list
+end
+
+-- Structural check of a browser provider archive: an ar archive whose every
+-- member is WebAssembly version 1, and at least one. (The protocol check is a
+-- consumer linking and running it.) Returns the number of members.
+check_browser_archive = function(path)
+   if not exists(path) then fail("no browser provider " .. path) end
+   local members = ar_members(path)
+   for _, m in ipairs(members) do
+      if m.bytes:sub(m.offset, m.offset + 7) ~= "\0asm\1\0\0\0" then
+         fail(("%s: member %s is not WebAssembly version 1"):format(path, m.name))
+      end
+   end
+   if #members == 0 then fail(path .. " has no members") end
+   return #members
 end
 
 -- titan-install's rules for a module rock's browser files (scripts/titan_install.lua):
@@ -1849,6 +2002,155 @@ local function cmd_stage_browser(o)
    for _, rel in ipairs(stage_licenses(to .. "/cui")) do staged[#staged + 1] = "cui/" .. rel end
    for _, rel in ipairs(staged) do check_browser_asset(rel) end
    io.write(("stage-browser: %s/cui.a (%d WebAssembly members) and %d files in %s/cui\n"):format(to, members, #staged - 1, to))
+end
+
+-- The examples as browser pages, laid out as a host deploys them: <out>/www/<example>/
+-- holds each program's image (<program>.mjs, .wasm and the companions titanc writes
+-- beside it), every file of examples/web/<example>/ and cui/*.bindings.mjs, the
+-- generated modules a page composes. Images link against the browser provider exactly
+-- as an outside consumer of the titan-cui-browser rock does.
+local PAGES_MANIFEST = ".browser-examples-pages"   -- the page files copied last time
+
+local function cmd_browser_examples(o)
+   if o.target ~= "browser" then fail("browser-examples needs --target browser") end
+   cmd_build(o)
+   local www = o.out .. "/www"
+   local exs, wanted = examples(), {}
+   for _, ex in ipairs(exs) do wanted[ex] = true end
+   for _, name in ipairs(list_dir(www)) do   -- an example removed takes its directory along
+      if not wanted[name] and is_dir(www .. "/" .. name) then remove_tree(www .. "/" .. name) end
+   end
+   local pages_total = 0
+   for _, ex in ipairs(exs) do
+      local dir, site = ROOT .. "/examples/" .. ex, www .. "/" .. ex
+      mkdir_p(site .. "/cui")
+      for _, e in ipairs(example_entries(ex, o)) do
+         local objs = o.out .. "/examples/" .. ex .. (e.module == "main" and "" or ("-entry-" .. e.module))
+         run({ o.titanc, "--incremental", "-j", tostring(o.jobs), "-T", "browser", "--tree", dir,
+               "-o", objs, "--exe", site .. "/" .. e.exe .. ".mjs", e.module }, { env = consumer_env(o) })
+      end
+      local bindings = {}
+      for _, name in ipairs(SOURCES.browser_bindings) do
+         copy_file(ROOT .. "/gen/browser/" .. name, site .. "/cui/" .. name)
+         bindings[name] = true
+      end
+      for _, f in ipairs(list_dir(site .. "/cui")) do
+         if not bindings[f] then os.remove(site .. "/cui/" .. f) end
+      end
+      for f in (read_file(site .. "/" .. PAGES_MANIFEST) or ""):gmatch("[^\n]+") do os.remove(site .. "/" .. f) end
+      local pages, web = {}, ROOT .. "/examples/web/" .. ex
+      for _, f in ipairs(list_dir(web)) do
+         if is_dir(web .. "/" .. f) then fail("examples/web/" .. ex .. "/" .. f .. ": pages are files, not directories") end
+         copy_file(web .. "/" .. f, site .. "/" .. f)
+         pages[#pages + 1] = f
+      end
+      write_file(site .. "/" .. PAGES_MANIFEST, #pages > 0 and (table.concat(pages, "\n") .. "\n") or "")
+      if #pages == 0 then io.write("browser-examples: ", ex, " has no page (examples/web/", ex, "/)\n") end
+      pages_total = pages_total + #pages
+   end
+   io.write(("browser-examples: %d examples, %d page files in %s\n"):format(#exs, pages_total, www))
+end
+
+---------------------------------------------------------------------------
+-- size-report: the sizes titan-cui tracks, against tools/size_budget.lua
+---------------------------------------------------------------------------
+
+local SIZE_BUDGET = ROOT .. "/tools/size_budget.lua"
+local BROWSER_GZIP_CEILING = 12 * 1024 * 1024   -- the browser provider's cui.a, gzip -9
+local EXAMPLE_GROWTH = 1.10                      -- an example image may grow 10% over its baseline
+
+local function file_size(path)
+   local f = io.open(path, "rb")
+   if not f then return nil end
+   local n = f:seek("end")
+   f:close()
+   return n
+end
+
+local function gzip_size(path)
+   local p = io.popen("gzip -9 -c " .. quote(path), "r") or fail("cannot run gzip")
+   local n = #(p:read("a") or "")
+   if not p:close() then fail("gzip -9 failed on " .. path) end
+   return n
+end
+
+-- A Lua value as Lua source with sorted keys (size-report --record rewrites the budget).
+local function lua_source(v, indent)
+   if type(v) ~= "table" then return type(v) == "string" and ("%q"):format(v) or tostring(v) end
+   local keys, inner, lines = {}, indent .. "   ", {}
+   for k in pairs(v) do keys[#keys + 1] = k end
+   table.sort(keys)
+   for _, k in ipairs(keys) do
+      local key = k:match("^[%a_][%w_]*$") and k or ("[%q]"):format(k)
+      lines[#lines + 1] = inner .. key .. " = " .. lua_source(v[k], inner) .. ","
+   end
+   return "{\n" .. table.concat(lines, "\n") .. "\n" .. indent .. "}"
+end
+
+local BUDGET_HEADER = [[
+-- Size baselines for `scripts/build_cui.lua size-report` (bytes), per build profile and
+-- per platform ("browser" for --target browser), written by `size-report --record` from
+-- a clean build and committed. Sizes are never compared across profiles or platforms.
+-- An example program more than 10% over its baseline fails the report; the provider's
+-- files are reported against theirs, and the browser cui.a must stay under 12 MiB gzip -9.
+]]
+
+-- --target browser: the provider's cui.a (raw, gzip -9, its largest members) and each
+-- example's .wasm (from browser-examples); natively: the provider files, each example
+-- program (dynamic, from examples) and each --static program that was built (examples
+-- --static). --record makes these sizes the baselines of this profile and platform.
+local function cmd_size_report(o)
+   local budget = exists(SIZE_BUDGET) and dofile(SIZE_BUDGET) or {}
+   local platform = o.target == "browser" and "browser" or o.platform
+   local sizes, problems = { files = {}, examples = {} }, {}
+   if o.target == "browser" then
+      local archive = o.provider .. "/cui.a"
+      if not exists(archive) then fail("no " .. archive .. " (make browser first)") end
+      local members = ar_members(archive)
+      sizes.files["cui.a"] = file_size(archive)
+      sizes.files["cui.a gzip -9"] = gzip_size(archive)
+      table.sort(members, function(a, b) return a.size > b.size or (a.size == b.size and a.name < b.name) end)
+      io.write(("size-report: %s/cui.a, %d members; the largest:\n"):format(o.provider, #members))
+      for i = 1, math.min(12, #members) do io.write(("  %-40s %12d\n"):format(members[i].name, members[i].size)) end
+      if sizes.files["cui.a gzip -9"] > BROWSER_GZIP_CEILING then
+         problems[#problems + 1] = ("cui.a is %d bytes gzip -9, over the %d-byte ceiling"):format(sizes.files["cui.a gzip -9"], BROWSER_GZIP_CEILING)
+      end
+      for _, ex in ipairs(examples()) do
+         local wasm = o.out .. "/www/" .. ex .. "/" .. ex .. ".wasm"
+         sizes.examples[ex] = file_size(wasm) or fail("no " .. wasm .. " (make browser-examples first)")
+      end
+   else
+      for _, f in ipairs(WINDOWS and { "cui.dll" } or { "cui.so", "cui.a" }) do
+         sizes.files[f] = file_size(o.out .. "/" .. f) or fail("no " .. o.out .. "/" .. f .. " (make build first)")
+      end
+      for _, ex in ipairs(examples()) do
+         local _, exe = example_build(o, ex, { module = "main", exe = ex }, false)
+         sizes.examples[ex] = file_size(exe) or fail("no " .. exe .. " (make examples first)")
+         local _, static_exe = example_build(o, ex, { module = "main", exe = ex }, true)
+         sizes.examples[ex .. " --static"] = file_size(static_exe)
+      end
+   end
+   local base = (budget[o.profile] or {})[platform] or {}
+   for _, group in ipairs({ "files", "examples" }) do
+      local names = {}
+      for name in pairs(sizes[group]) do names[#names + 1] = name end
+      table.sort(names)
+      for _, name in ipairs(names) do
+         local n, old = sizes[group][name], (base[group] or {})[name]
+         local delta = old and ("%+.1f%% against %d"):format((n - old) * 100 / old, old) or "no baseline"
+         io.write(("size-report: %s-%s %-28s %12d bytes  %s\n"):format(platform, o.profile, name, n, delta))
+         if group == "examples" and old and n > old * EXAMPLE_GROWTH then
+            problems[#problems + 1] = ("%s grew %.1f%% over its baseline (%d to %d bytes)"):format(name, (n - old) * 100 / old, old, n)
+         end
+      end
+   end
+   if o.record then
+      budget[o.profile] = budget[o.profile] or {}
+      budget[o.profile][platform] = sizes
+      write_file(SIZE_BUDGET, BUDGET_HEADER .. "return " .. lua_source(budget, "") .. "\n")
+      io.write("size-report: recorded the ", platform, "-", o.profile, " baselines in tools/size_budget.lua\n")
+   end
+   if #problems > 0 then fail("size-report: " .. table.concat(problems, "; ")) end
 end
 
 ---------------------------------------------------------------------------
@@ -2010,6 +2312,9 @@ local COMMANDS = {
    test = cmd_test,
    examples = cmd_examples,
    screenshot = cmd_screenshot,
+   ["site-shots"] = cmd_site_shots,
+   ["browser-examples"] = cmd_browser_examples,
+   ["size-report"] = cmd_size_report,
    ["check-sources"] = cmd_check_sources,
    ["c-test"] = cmd_c_test,
    ["vendor-test"] = cmd_vendor_test,

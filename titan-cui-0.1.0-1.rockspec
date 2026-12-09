@@ -8,10 +8,15 @@ source = {
 description = {
    summary = "Titan bindings to CUI, an immediate-mode C99 GUI library",
    detailed = [[
-Header-free cui.* modules for native desktop windows (X11, Wayland, Cocoa,
-Win32) and a headless backend, built from vendored CUI with titanc alone:
-no CMake and no WebAssembly toolchain. The browser companion is the separate
-titan-cui-browser rock.
+Header-free cui.* modules for native desktop windows, built from vendored CUI
+with titanc alone: no CMake and no WebAssembly toolchain. On Linux and the
+BSDs programs choose a headless backend, or Wayland and X11 when their headers
+were found at build time, when the window opens; macOS uses Cocoa and
+Windows Win32. Modules: cui, cui.app, cui.layout, cui.theme, cui.draw,
+cui.icons and cui.files, written by hand, and the component modules generated
+from CUI's catalog: cui.controls, cui.inputs, cui.navigation, cui.overlay,
+cui.data, cui.charts, cui.planning, cui.devtools, cui.ai, cui.instruments and
+cui.social. The browser companion is the separate titan-cui-browser rock.
 ]],
    homepage = "https://cui.titan-lang.dev",
    license = "MIT",
@@ -22,7 +27,8 @@ dependencies = {
 }
 
 -- The provider's logical modules are listed in scripts/cui_sources.lua; the
--- build script reads them from there. CUI_PLATFORM (x11, wayland, headless),
+-- build script reads them from there. CUI_PLATFORM (linux by default on Linux;
+-- x11, wayland or headless for a single backend), CUI_LINUX_CFLAGS,
 -- CUI_X11_CFLAGS/CUI_X11_LIBS, PKG_CONFIG_PATH, TITAN_BUILD_PROFILE and
 -- TITAN_JOBS pass through the environment of `luarocks make`/`install`.
 -- `stage` copies the provider into dist/modules (published by titan-install)
@@ -38,10 +44,11 @@ build = {
          install_command = '"$(LUA)" scripts\\build_cui.lua stage --from build\\rock --to "$(PREFIX)"',
       },
    },
-   -- Installed into the rock directory so the manual and the agent skill ship
-   -- with the provider.
+   -- Installed into the rock directory so the manual, the agent skill and the
+   -- example programs ship with the provider.
    copy_directories = {
       "doc",
+      "examples",
       "skills",
    },
 }

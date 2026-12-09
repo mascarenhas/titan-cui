@@ -10,8 +10,13 @@ description = {
    detailed = [[
 The cui.* modules of titan-cui for titanc --target browser: CUI drawn with
 WebGL 2 or a Canvas 2D software fallback through titan.browser, with no custom
-JavaScript imports. Installs the browser cui.a, the generated bindings
-modules and the license texts into the Titan browser SDK. Building it needs
+JavaScript imports. Modules: cui, cui.app, cui.layout, cui.theme, cui.draw,
+cui.icons, cui.web and the generated component modules cui.controls,
+cui.inputs, cui.navigation, cui.overlay, cui.data, cui.charts, cui.planning,
+cui.devtools, cui.ai, cui.instruments and cui.social. Installs the browser
+cui.a, the generated bindings modules and the license texts into the Titan
+browser SDK. This is a source rock compiled against the installed
+titan-browser: reinstall it after upgrading titan-browser. Building it needs
 the toolchain every titan-browser build needs (wasi-sdk 34); the native rock,
 titan-cui, never does.
 ]],
@@ -21,7 +26,7 @@ titan-cui, never does.
 dependencies = {
    "lua ~> 5.5",
    "titan-cui == 0.1.0",
-   "titan-browser == 0.6.5",
+   "titan-browser >= 0.6.5, < 0.7",
 }
 
 -- The browser modules are listed in scripts/cui_sources.lua (browser_roots).

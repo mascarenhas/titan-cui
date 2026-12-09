@@ -195,19 +195,21 @@ jobs:
           make c-test
           CUI_ASAN=1 CC=clang make c-test
 
-      - name: No window system linked (audit-linux, one --static program on every backend)
+      - name: No window system linked (audit-linux; hello-cui dynamic and --static, the --static one on every backend)
         if: matrix.platform == 'linux'
         run: make audit-linux
 
-      - name: Generated bindings up to date (needs titan-dts-gen)
+      - name: Generated files, API compatibility and reference coverage (needs titan-dts-gen, clang)
         if: matrix.platform == 'linux'
-        run: make gen-check
+        run: make self-test gen-check
 
-      - name: Build the examples (dynamic and --static)
+      # Dynamic only (Decision 31): Titan's own suites cover --static linking; audit-linux
+      # and package-smoke link the representative --static programs.
+      - name: Build the examples (dynamic)
         if: matrix.full
         run: make examples
 
-      - name: Screenshot every example
+      - name: Screenshot every example (--snapshot)
         if: matrix.full
         run: make screenshot
 
@@ -265,20 +267,31 @@ jobs:
           TITAN_ROCK_VERSION: ${{ steps.titan.outputs.version }}
         run: luarocks --tree="$TITAN_PREFIX" install titan-browser "$TITAN_ROCK_VERSION"
 
-      - name: Build, stage and lint the browser provider
+      - name: Build, stage and lint the browser provider (and the examples on it)
         if: matrix.browser
         run: |
           make browser stage-browser
           make lint-browser
 
       # BN-1: every provider suite that is not native-only, on the browser target in Node.
-      # BW-1..BW-11: the examples and test apps on the browser provider in headless
-      # Chromium; BW-2 compares the software presenter with the native screenshot above.
-      - name: Browser test suites (BN-1 in Node, BW gates in Chromium)
+      # BW, GL and the example pages: the examples (deployed by make browser-examples) and
+      # the test apps on the browser provider in headless Chromium; BW-2 compares the
+      # software presenter with the native screenshot above.
+      - name: Browser test suites (BN-1 in Node, the page cases in Chromium)
         if: matrix.browser
         run: |
           make browser-offscreen-test
           make browser-test NATIVE_SHOT="$(make -s print-out)/shots/hello-cui.png"
+
+      - name: Every titan code block in the docs and the skill
+        if: matrix.browser
+        run: make doc-check
+
+      # The production browser provider's cui.a (raw, gzip -9 under the 12 MiB ceiling,
+      # its largest members) and each example's .wasm against tools/size_budget.lua.
+      - name: Browser size report
+        if: matrix.browser
+        run: make size-report-browser
 
       - name: Keep the browser screenshots
         if: matrix.browser && always()
@@ -395,6 +408,10 @@ jobs:
           make lint
           make test
           make examples
+
+      # Q3: no silent skip; without a desktop session the step records PENDING.
+      - name: Screenshot every example (--snapshot)
+        run: .github/scripts/screenshot-or-pending.sh
 
       - name: Install, consume, and uninstall the titan-cui rock
         run: bash .github/scripts/package-smoke.sh "$RUNNER_TEMP/cui-package-smoke"
@@ -569,7 +586,7 @@ jobs:
           path: C:/titan-sdk
           key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
 
-      - name: Build and test
+      - name: Build, lint, test, and the examples
         run: |
           set -euo pipefail
           unset LD
@@ -578,7 +595,16 @@ jobs:
           # llvm-ar response files with Windows quoting (the package-smoke
           # self-test emulates the Windows layout on Linux and macOS instead)
           "$sdk/bin/lua.exe" scripts/build_cui.lua self-test
-          make LUA="$sdk/bin/lua.exe" TITANC="$sdk/bin/titanc.exe" check-sources build test
+          make LUA="$sdk/bin/lua.exe" TITANC="$sdk/bin/titanc.exe" check-sources build lint test examples
+
+      # Q3: no silent skip; without a desktop session the step records PENDING.
+      - name: Screenshot every example (--snapshot)
+        run: |
+          set -euo pipefail
+          unset LD
+          sdk=$(cygpath -u "$TITAN_PREFIX")
+          export PATH="$sdk/bin:/clang64/bin:$PATH"
+          .github/scripts/screenshot-or-pending.sh LUA="$sdk/bin/lua.exe" TITANC="$sdk/bin/titanc.exe"
 
       - name: Install, consume, and uninstall the titan-cui rock
         run: |

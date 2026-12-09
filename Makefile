@@ -3,23 +3,36 @@
 #   make [build]                 vendored CUI + the cui provider (cui.so/cui.a, Windows cui.dll)
 #   make lint                    strict lint (provider, tests, examples as outside consumers)
 #   make test [TEST_ARGS=...]    build and run every test executable
-#   make examples                build the examples, dynamic and (Unix) --static
-#   make screenshot              CUI_SCREENSHOT proof for every example
+#   make examples [STATIC=1] [EXAMPLE=name]  build the example programs (main, <p>_main), dynamic;
+#                                STATIC=1 (Unix) adds the --static programs; EXAMPLE picks one
+#   make screenshot [STATIC=1] [EXAMPLE=name]  CUI_SCREENSHOT proof for the examples (--snapshot);
+#                                STATIC=1: of the --static programs, into <out>/shots/static/
+#   make site-shots              screenshot, then site/public/shots/<example>.webp (lossless WebP, <= 2 MB)
 #   make c-test [CUI_ASAN=1]     the C tests of tests/c (waking, the host's event loop; linux:
 #                                choosing the backend at run time)
 #   make vendor-test             CUI's own suite on the patched sources (needs CMake)
-#   make audit-linux             linux: nothing linked needs a window system's library (B8 too)
+#   make audit-linux             linux: nothing linked needs a window system's library (the
+#                                provider, hello-cui dynamic and --static; B8 too)
 #   make browser                 the browser provider (titanc --target browser, wasi-sdk 34)
 #   make stage-browser           browser cui.a + bindings + licenses into $(DIST)/browser
-#   make lint-browser            strict lint of the browser modules
+#   make lint-browser            strict lint of the browser modules, then of every example against
+#                                the browser provider
+#   make browser-examples        every example as a deployed page: <browser out>/www/<example>/
 #   make browser-offscreen-test  the provider's offscreen test suites on the browser target, in
 #                                Node (every suite but the native-only ones)
-#   make browser-test [NATIVE_SHOT=png]  the examples and test apps linked against the browser
-#                                provider, run in headless Chromium ($TITAN_CHROME); NATIVE_SHOT
-#                                is a native headless hello-cui screenshot for the byte comparison
-#   make check-sources gen-check vendored source list / generated files (C model, bindings) up to date
-#   make self-test               build script, package-smoke preflight and bindings generator
-#                                checks (no SDK needed)
+#   make browser-test [NATIVE_SHOT=png] [CASES="ID ..."]  the example pages and test apps linked
+#                                against the browser provider, run in headless Chromium
+#                                ($TITAN_CHROME); NATIVE_SHOT is a native headless hello-cui
+#                                screenshot for the byte comparison; CASES selects cases by id
+#   make check-sources gen-check vendored source list / generated files (C model, bindings, API
+#                                compatibility, reference coverage) up to date
+#   make doc-coverage            every hand-written public declaration has its doc/reference heading
+#   make doc-check               every titan code block in the docs and the skill type-checks
+#   make size-report [RECORD=1]  provider and example sizes against tools/size_budget.lua (after
+#                                build and examples); size-report-browser: the browser provider's
+#                                cui.a (gzip -9 ceiling) and example .wasm (after browser-examples)
+#   make self-test               build script, package-smoke preflight, JavaScript bindings and
+#                                component generator (golden) checks (no SDK needed)
 #
 # Outputs go to $(BUILD)/<platform>-<profile>/ (or exactly $(OUTPUT) when set),
 # so platforms, profiles and concurrent work never share build products. Every
@@ -40,6 +53,9 @@ TEST_ARGS ?=
 DIST ?= dist
 NATIVE_SHOT ?=
 TITAN_NODE ?= node
+CASES ?=
+STATIC ?=
+EXAMPLE ?=
 
 BUILD_CUI = $(LUA) scripts/build_cui.lua --titanc "$(TITANC)" --jobs $(TITAN_JOBS) \
 	$(if $(OUTPUT),--output "$(OUTPUT)",--root "$(BUILD)") \
@@ -47,23 +63,36 @@ BUILD_CUI = $(LUA) scripts/build_cui.lua --titanc "$(TITANC)" --jobs $(TITAN_JOB
 NATIVE_CUI = $(BUILD_CUI) $(if $(CUI_PLATFORM),--platform $(CUI_PLATFORM))
 BROWSER_CUI = $(BUILD_CUI) --target browser
 
-.PHONY: all build libcui lint lint-browser tests test examples screenshot check-sources \
-	c-test vendor-test audit-linux browser browser-offscreen-test browser-test stage-browser print-out self-test gen \
-	gen-check vendor vendor-verify package-smoke clean clean-browser
+.PHONY: all build libcui lint lint-browser tests test examples screenshot site-shots check-sources \
+	c-test vendor-test audit-linux browser browser-examples browser-offscreen-test browser-test stage-browser \
+	print-out self-test gen gen-check doc-coverage doc-check size-report size-report-browser vendor vendor-verify \
+	package-smoke clean clean-browser
 
 all: build
 
 # The provider first, once, in one make run; each target still refreshes what it uses.
-lint tests test examples screenshot: build
+lint tests test examples screenshot site-shots: build
 
-build libcui lint lint-browser tests examples screenshot check-sources c-test vendor-test audit-linux print-out:
+build libcui lint tests check-sources c-test vendor-test audit-linux print-out:
 	+$(NATIVE_CUI) $@
+
+examples screenshot site-shots:
+	+$(NATIVE_CUI) $@ $(if $(STATIC),--static) $(if $(EXAMPLE),--example $(EXAMPLE))
 
 test:
 	+$(NATIVE_CUI) test $(if $(TEST_ARGS),-- $(TEST_ARGS))
 
+size-report:
+	+$(NATIVE_CUI) size-report $(if $(RECORD),--record)
+
+size-report-browser:
+	+$(BROWSER_CUI) size-report $(if $(RECORD),--record)
+
 browser:
 	+$(BROWSER_CUI) build
+
+lint-browser browser-examples:
+	+$(BROWSER_CUI) $@
 
 stage-browser: browser
 	+$(BROWSER_CUI) stage-browser --from "$$($(BROWSER_CUI) print-out)" --to "$(DIST)/browser"
@@ -71,26 +100,35 @@ stage-browser: browser
 browser-offscreen-test:
 	+$(BROWSER_CUI) browser-offscreen-test $(if $(TEST_ARGS),-- $(TEST_ARGS))
 
-browser-test: browser
+browser-test: browser-examples
 	+out="$$($(BROWSER_CUI) print-out)" && sh tests/browser/build.sh "$$out/img" provider && \
-	"$(TITAN_NODE)" tests/browser/run.mjs --images "$$out/img/www" --shots "$$out/shots" \
-	$(if $(NATIVE_SHOT),--native-shot "$(NATIVE_SHOT)")
+	"$(TITAN_NODE)" tests/browser/run.mjs --images "$$out/img/www" --web-root "$$out/www" --shots "$$out/shots" \
+	$(if $(NATIVE_SHOT),--native-shot "$(NATIVE_SHOT)") $(foreach c,$(CASES),--case "$(c)")
 
 self-test:
 	$(NATIVE_CUI) self-test
 	bash .github/scripts/package-smoke-selftest.sh
 	$(LUA) tools/gen_bindings_js_selftest.lua
+	$(LUA) tools/gen_cui_bindings_selftest.lua
 
 gen:
 	python3 tools/abi_dump.py
 	$(LUA) tools/gen_cui_bindings.lua
 	$(LUA) tools/gen_bindings_js.lua
 
-gen-check:
+gen-check: doc-coverage
 	python3 tools/abi_dump.py --check
 	$(LUA) tools/gen_cui_bindings.lua --check
 	$(LUA) tools/gen_bindings_js.lua --check
 	$(LUA) tools/api_surface.lua check
+
+doc-coverage:
+	$(LUA) tools/api_surface.lua doc-coverage
+
+# Native blocks against the native provider, browser blocks against the browser one.
+doc-check: build browser
+	+$(LUA) scripts/doc_snippets.lua --titanc "$(TITANC)" --native "$$($(NATIVE_CUI) print-out)" \
+	--browser "$$($(BROWSER_CUI) print-out)/provider"
 
 # Maintainer-only (git, python3): re-vendor CUI from upstream plus patches/series.
 vendor:

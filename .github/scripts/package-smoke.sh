@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
-# Install titan-cui through LuaRocks into a dedicated scratch Titan SDK, check
-# the published provider and rock payload, build and run outside consumers
-# that find `cui` only through that SDK (no -I, no checkout on any path), then
+# Install titan-cui through LuaRocks into a dedicated scratch Titan SDK (from a
+# source rock packed from this checkout), check the published provider and rock
+# payload, build and run outside consumers that find `cui` only through that SDK
+# (no -I, no checkout on any path): a catalog consumer calling into all eleven
+# generated modules, and caffeine-instrument from the rock's own examples/; then
 # remove the rock with titan-uninstall. With CUI_SMOKE_BROWSER=1 (needs the
 # titan-browser rock in that prefix, wasi-sdk 34, Node 26+ and a headless
-# Chromium), also the companion titan-cui-browser: its payload, an offscreen
-# consumer of the installed cui.a in Node and Chromium, a real App built against
+# Chromium), also the companion titan-cui-browser: its payload, the catalog
+# consumer on the installed cui.a in Node and Chromium, a real App built against
 # it and mounted in Chromium with the installed bindings (pixels, input, and the
-# refusals of the confined manifests), and removal in dependency order. On
-# Linux, the static consumers must need no window system's library, and
-# `build_cui.lua audit-linux` checks the rock's build.
+# refusals of the confined manifests), the refusal of a cui.a member built for
+# other Wasm features and of the other build profile, and removal in dependency
+# order. On Linux, the consumers (the catalog consumer dynamic and --static, the
+# --static hello-cui, caffeine-instrument) must need no window system's library;
+# `make audit-linux` is CI's own step, not repeated here.
 #
 #   TITAN_PREFIX=/path/to/scratch-sdk .github/scripts/package-smoke.sh [ABSENT_WORKSPACE]
 #   .github/scripts/package-smoke.sh --preflight-only     (checks only; never mutates)
@@ -30,8 +34,8 @@
 #   - `titanc --print-root`, LuaRocks' deploy directories and interpreter;
 #   - command resolution with the SDK first on PATH (unresolved is refused).
 # Interpreters in a launcher's #! line may be system shells. It always refuses
-# the developer's SDK (~/.local/titan) and the Titan 0.6.5 integration prefix
-# (/tmp/titan-065/int/prefix); add more with CUI_SMOKE_REFUSE=dir1:dir2.
+# the developer's own SDK (~/.local/titan); add more protected trees with
+# CUI_SMOKE_REFUSE=dir1:dir2.
 # .github/scripts/package-smoke-selftest.sh checks the refusals without an SDK.
 set -euo pipefail
 
@@ -151,7 +155,7 @@ sdk_u=$(to_unix "$sdk")
 bin_u=$sdk_u/bin
 
 # 1. Never a protected tree, nor inside one, nor containing one.
-refuse="$HOME/.local/titan:/tmp/titan-065/int/prefix${CUI_SMOKE_REFUSE:+:$CUI_SMOKE_REFUSE}"
+refuse="$HOME/.local/titan${CUI_SMOKE_REFUSE:+:$CUI_SMOKE_REFUSE}"
 IFS=: read -r -a refused <<< "$refuse"
 for r in "${refused[@]}"; do
   [ -n "$r" ] || continue
@@ -279,10 +283,13 @@ for cmd in "${scripts[@]}" "${binaries[@]}"; do
   f=$(canon_file "$w") || die "$cmd resolves to $w, which is not a file"
   within "$f" "$sdk" || die "$cmd resolves to $f, outside $sdk"
 done
+# The rocks are installed as source rocks packed from a git repository (below).
+command -v git > /dev/null || die "the smoke needs git (the rocks are packed from a git repository)"
 # 8. The browser part needs the browser SDK installed in this tree as the
 #    titan-browser rock (titan-cui-browser depends on it), not only its files,
-#    and Node 26+ and a headless Chromium to run its consumers (host tools, not
-#    the SDK's: only their versions are asked).
+#    Node 26+ and a headless Chromium to run its consumers (host tools, not
+#    the SDK's: only their versions are asked), and wasi-sdk 34's clang and
+#    llvm-ar for the mismatch fixture.
 if [ "$smoke_browser" = 1 ]; then
   [ -f "$sdk_u/lib/titan-browser/0.6/analysis-target" ] ||
     die "CUI_SMOKE_BROWSER=1 needs the Titan browser SDK in $sdk (missing lib/titan-browser/0.6/analysis-target)"
@@ -296,6 +303,8 @@ if [ "$smoke_browser" = 1 ]; then
   [ -n "$chrome_bin" ] && [ -x "$chrome_bin" ] ||
     die "CUI_SMOKE_BROWSER=1 needs a headless Chromium 137 or newer (TITAN_CHROME, or chrome-headless-shell, google-chrome or chromium on PATH)"
   export TITAN_NODE=$node_bin TITAN_CHROME=$chrome_bin
+  [ -n "${WASI_SDK_PATH:-}" ] && [ -x "$WASI_SDK_PATH/bin/clang" ] && [ -x "$WASI_SDK_PATH/bin/llvm-ar" ] ||
+    die "CUI_SMOKE_BROWSER=1 needs WASI_SDK_PATH, a wasi-sdk 34 root with bin/clang and bin/llvm-ar"
 fi
 echo "package-smoke: preflight passed for $sdk"
 ((preflight_only)) && exit 0
@@ -348,19 +357,43 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Build from a copy of the checkout (without build products), so the shared
-# working copy is never written. On Linux every window backend must be built.
+# Build from a copy of the checkout's sources (the files git tracks or would track:
+# no build products, nothing ignored), so the shared working copy is never written.
+# The copy becomes a git repository tagged v0.1.0, like the release, and each rock is
+# installed the way users get it: a source rock (`luarocks pack` of a copy of its
+# rockspec whose source.url is that repository), built and installed by LuaRocks.
+# On Linux every window backend must be built.
 src=$workspace/src
 mkdir "$src"
-(cd "$repo" && tar --exclude=./build --exclude=./dist --exclude=./.git -cf - .) | (cd "$src" && tar -xf -)
+(cd "$repo" && git ls-files -z -co --exclude-standard | while IFS= read -r -d '' f; do
+  if [ -e "$f" ]; then printf '%s\0' "$f"; fi
+done | tar --null -T - -cf -) | (cd "$src" && tar -xf -)
+(cd "$src" && git init -q && git add -A &&
+  git -c user.name=package-smoke -c user.email=package-smoke@invalid -c commit.gpgsign=false \
+    commit -q -m "titan-cui package smoke" && git -c tag.gpgsign=false tag v0.1.0)
+rocks=$workspace/rocks
+mkdir "$rocks"
+src_url=$src
+if ((windows)); then src_url=/$(cygpath -m "$src"); fi
+pack_install() {   # $1 rockspec: packed from $src into $rocks, then installed
+  local rock=${1%.rockspec}.src.rock
+  sed "s|^   url = \"git+https://github.com/mascarenhas/titan-cui.git\",|   url = \"git+file://$src_url\",|" \
+    "$src/$1" > "$rocks/$1"
+  grep -qF "url = \"git+file://$src_url\"," "$rocks/$1" || die "cannot point a copy of $1 at $src"
+  (cd "$rocks" && lr pack "$1")
+  test -s "$rocks/$rock" || die "luarocks pack wrote no $rock"
+  (cd "$rocks" && lr install "$rock")
+  echo "package-smoke: installed $rock"
+}
 if ((linux)); then export CUI_REQUIRE_BACKENDS=wayland,x11; fi
 attempted+=(titan-cui)
-(cd "$src" && lr make "$rockspec")
+pack_install "$rockspec"
 
 rock_dir=$(lr show --rock-dir titan-cui | tr -d '\r')
 rock_dir=$(to_unix "$rock_dir")
 test -s "$rock_dir/doc/index.md"
 test -s "$rock_dir/skills/titan-cui/SKILL.md"
+test -s "$rock_dir/examples/hello-cui/main.titan"
 licenses="LICENSE THIRD_PARTY_NOTICES.md licenses/CUI-LICENSE.txt licenses/LICENSE-Inter.txt licenses/LICENSE-Geist.txt
   licenses/LICENSE-Lucide.txt licenses/LICENSE-Unicode.txt licenses/LICENSE-stb.txt"
 for f in $licenses; do test -s "$rock_dir/$f" || die "the rock has no $f"; done
@@ -382,32 +415,120 @@ test ! -e "$sdk_u/include/cui"   # header-free: no headers are published
 
 consumer=$workspace/consumer
 mkdir "$consumer"
+# The catalog consumer (design §10.3): one call or more into each of the 11 generated
+# modules, offscreen, through record inputs, a result written into the caller's record,
+# an in/out array, callbacks through the root adapters (axis labels are asked for while
+# the frame is drawn, so counted after render_rgba), and helpers without a Context: an
+# output buffer shorter than the result (written < total) and a comparison callback.
 cat > "$consumer/main.titan" << 'TITAN'
 local io = import "io"
 local strings = import "string"
 local cui = import "cui"
 local layout = import "cui.layout"
 local controls = import "cui.controls"
+local inputs = import "cui.inputs"
+local navigation = import "cui.navigation"
+local overlay = import "cui.overlay"
+local data = import "cui.data"
+local charts = import "cui.charts"
+local planning = import "cui.planning"
+local devtools = import "cui.devtools"
+local ai = import "cui.ai"
+local instruments = import "cui.instruments"
+local social = import "cui.social"
 
-function main(_args: {string}): integer
-  const ui = cui.Context.offscreen(320, 200)
-  defer ui:close()
+local labels = 0
+
+local function frames(ui: cui.Context): string
+  const result = instruments.DotChartResult { hovered = 0, x = 0.0, value = 0.0, clicked = false }
+  const times: {float} = { 9.0, 13.5 }
+  local selected, page = 0, 0
   for _ = 1, 3 do
     ui:begin_frame()
-    layout.column { ui = ui, pad = 16.0, gap = 8.0, body = function()
+    layout.column { ui = ui, pad = 12.0, gap = 6.0, body = function()
       controls.heading(ui, "Package smoke", 2)
       controls.button(ui, "Hello")
+      const _, index = controls.segmented(ui, "seg", { "One", "Two", "Three" }, 2)
+      selected = index
+      const _, choice = inputs.select(ui, "pick", { "Red", "Green" }, 1)
+      if choice ~= 1 then selected = -1 end
+      const _, p = navigation.pagination(ui, "pages", 5, 3)
+      page = p
+      overlay.tooltip(ui, "tip")
+      ai.tool_call(ui, "call", "search")
+      social.chat_message(ui, "hello", true)
+      planning.month_calendar { ui = ui, id = "month", month = cui.Date { year = 2026, month = 12, day = 1 },
+        events = { planning.MonthEvent { title = "Ship", start = cui.Date { year = 2026, month = 12, day = 8 },
+          all_day = true } }, cell_height = 20.0 }
+      charts.sankey { ui = ui, id = "flow", nodes = { "in", "out" },
+        links = { charts.SankeyLink { from = 1, to = 2, value = 3.0 } }, height = 60.0 }
+      instruments.dot_chart { ui = ui, id = "dots", count = 4, height = 120.0, x_min = 0.0, x_max = 3.0,
+        series = { instruments.DotSeries { values = { 1.0, 2.0, 3.0, 4.0 }, name = "cups", accent = true } },
+        x_label = function(x: float): string
+          labels = labels + 1
+          return strings.format("%.0f", x)
+        end, into = result }
+      instruments.event_track { ui = ui, id = "track", times = times, capacity = 8, min = 0.0, max = 24.0 }
     end }
     ui:end_frame()
   end
+  if result.hovered ~= 0 or result.clicked then return "dot_chart reported a pointer that was never there" end
+  if selected ~= 2 then return "segmented/select index " .. selected end
+  if page ~= 3 then return "pagination page " .. page end
+  if #times ~= 2 or times[1] ~= 9.0 or times[2] ~= 13.5 then return "event_track changed its times" end
+  return ""
+end
+
+-- Helpers without a Context: an output buffer shorter than the result (written < total),
+-- a comparison callback, and values that round-trip.
+local function helpers(): string
+  local before, after = "", ""
+  for i = 1, 30 do
+    before = before .. "line " .. i .. "\n"
+    after = after .. (i == 2 and "changed" or i == 28 and "changed too" or "line " .. i) .. "\n"
+  end
+  -- two changes far apart, room for one hunk: the count of all of them, the first written
+  -- (hunk lines are 0-based line numbers, not indexes)
+  const total, hunks, stats = data.diff_compute(before, after, 0, 1)
+  if total ~= 2 or #hunks ~= 1 or hunks[1].old_start ~= 1 or stats.added ~= 2 then
+    return "diff_compute gave " .. total .. " hunks, " .. #hunks .. " written"
+  end
+  const written, pairs = devtools.url_params("https://example.test/p?a=1&b=2&c=3", 2)
+  if written ~= 2 or #pairs ~= 2 or pairs[1].key ~= "a" or pairs[2].value ~= "2" then
+    return "url_params wrote " .. written .. " pairs"
+  end
+  if devtools.cron_next("0 9 * * *", 0, 0) == nil then return "cron_next found no next run" end
+  if devtools.cron_next("not a cron line", 0, 0) ~= nil then return "cron_next accepted nonsense" end
+  local calls = 0
+  const nodes = {
+    data.TreeNode { parent = 0, first_child = 0, next_sibling = 2, flags = 0 },
+    data.TreeNode { parent = 0, first_child = 0, next_sibling = 0, flags = 0 },
+  }
+  const root = data.tree_sort(nodes, 1, function(a: integer, b: integer): integer
+    calls = calls + 1
+    return b - a
+  end)
+  if calls == 0 or root ~= 2 or nodes[2].next_sibling ~= 1 then return "tree_sort root " .. root end
+  const day = inputs.date_from_days(inputs.date_to_days(cui.Date { year = 2026, month = 12, day = 8 }))
+  if day.year ~= 2026 or day.month ~= 12 or day.day ~= 8 then return "date round trip" end
+  return ""
+end
+
+function main(_args: {string}): integer
+  const ui = cui.Context.offscreen(320, 640)
+  defer ui:close()
+  local problem = frames(ui)
+  if problem == "" then problem = helpers() end
+  if problem ~= "" then io.print("catalog: " .. problem); return 1 end
   const rgba = ui:render_rgba()
-  if #rgba ~= 320 * 200 * 4 then io.print("bad frame size " .. #rgba); return 1 end
-  if rgba == strings.rep(strings.sub(rgba, 1, 4), 320 * 200) then io.print("blank frame"); return 1 end
+  if #rgba ~= 320 * 640 * 4 then io.print("bad frame size " .. #rgba); return 1 end
+  if rgba == strings.rep(strings.sub(rgba, 1, 4), 320 * 640) then io.print("blank frame"); return 1 end
+  if labels == 0 then io.print("catalog: the axis labels were never asked for"); return 1 end
   io.print("cui consumer: " .. #rgba .. " bytes")
   return 0
 end
 TITAN
-expected="cui consumer: $((320 * 200 * 4)) bytes"
+expected="cui consumer: $((320 * 640 * 4)) bytes"
 
 # A Linux program on the installed provider needs no window system's library:
 # none in NEEDED, no window-system symbol left for the dynamic linker.
@@ -469,26 +590,48 @@ if ((linux)); then
   else
     echo "package-smoke: xvfb-run is not installed; the X11 run is skipped"
   fi
-  # the rock's own build: archive, dlopen tables, linked artifacts, B8
-  (cd "$src" && "$lua_interp" scripts/build_cui.lua audit-linux --titanc "$titanc" --output build/rock)
 fi
+# A showcase from the installed rock's own examples/ copy (copied out, the rock is
+# never written): built dynamically against the installed provider (the --static
+# path is the consumer's and hello-cui's above); on Linux, also run on the headless
+# backend with its screenshot taken.
+cp -R "$rock_dir/examples/caffeine-instrument" "$workspace/caffeine-src"
+caffeine=$workspace/caffeine/caffeine-instrument
+if ((windows)); then caffeine=$caffeine.exe; fi
+"$titanc" --tree "$workspace/caffeine-src" --output "$workspace/caffeine" --exe "$caffeine" main
+test -s "$caffeine"
+if ((linux)); then
+  no_window_deps "$caffeine"
+  draws_on headless "$caffeine"
+fi
+echo "package-smoke: caffeine-instrument from the installed rock's examples built"
 
 # ------------------------------------------------------- the browser companion
 
 browser_installed=0
 if [ "$smoke_browser" = 1 ]; then
-  # (the companion's luarocks make pinned to this tree too, like every lr call)
+  # (the companion's luarocks pack and install pinned to this tree too, like every lr call)
   attempted+=(titan-cui-browser)
-  (cd "$src" && lr make "$browser_rockspec")
+  pack_install "$browser_rockspec"
   browser_installed=1
   browser_paths=$sdk_u/lib/titan/.module-rocks/titan-cui-browser.paths
   test -s "$browser_paths"
   test -f "$blib/cui.a" && test ! -L "$blib/cui.a"
   grep -qx "lib/titan-browser/0.6/cui.a" "$browser_paths"
-  for f in cui cui-webgl cui-panel cui-page cui-capture cui-clipboard; do
-    test -s "$blib/cui/$f.bindings.mjs" || die "the browser rock has no cui/$f.bindings.mjs"
+  bindings=$("$lua_interp" -e "for _, n in ipairs(dofile('$src/scripts/cui_sources.lua').browser_bindings) do print(n) end")
+  [ -n "$bindings" ] || die "scripts/cui_sources.lua lists no browser bindings modules"
+  for f in $bindings; do
+    test -s "$blib/cui/$f" || die "the browser rock has no cui/$f"
   done
   for f in $licenses; do test -s "$blib/cui/$f" || die "the browser rock has no cui/$f"; done
+  # every browser module's object is in the installed cui.a (cui.controls -> controls.o)
+  members=$("$WASI_SDK_PATH/bin/llvm-ar" t "$blib/cui.a")
+  roots=$("$lua_interp" -e "for _, n in ipairs(dofile('$src/scripts/cui_sources.lua').browser_roots) do print(n) end")
+  [ -n "$roots" ] || die "scripts/cui_sources.lua lists no browser modules"
+  for m in $roots; do
+    grep -qx "${m##*.}.o" <<< "$members" || die "the browser cui.a has no member for $m"
+  done
+  echo "package-smoke: the browser cui.a holds all $(wc -w <<< "$roots") browser modules"
   # an outside offscreen consumer of the installed cui.a, in Node and Chromium
   profile=$(tr -d ' \n\r' < "$blib/build-profile")
   (
@@ -500,6 +643,25 @@ if [ "$smoke_browser" = 1 ]; then
       echo "package-smoke: the browser consumer ran in $engine"
     done
   )
+  # The fixture of the mismatch check below: a copy of the installed cui.a with one
+  # more member, compiled for wasm32 without the browser SDK's exception-handling
+  # feature. Every input is made here, in the workspace.
+  bad=$workspace/mismatch
+  mkdir -p "$bad/lib"
+  printf 'int cui_smoke_mismatch(void) { return 1; }\n' > "$bad/mismatch.c"
+  "$WASI_SDK_PATH/bin/clang" --target=wasm32-wasip1 -O2 -c "$bad/mismatch.c" -o "$bad/mismatch.o"
+  cp "$blib/cui.a" "$bad/lib/cui.a"
+  "$WASI_SDK_PATH/bin/llvm-ar" q "$bad/lib/cui.a" "$bad/mismatch.o"
+  # Separately, the SDK's profile selection: the other build profile is refused up front.
+  other_profile=validation
+  if [ "$profile" = validation ]; then other_profile=production; fi
+  if (cd "$consumer" && TITAN_BUILD_PROFILE=$other_profile "$titanc" --target browser \
+    --output build-profile --exe build-profile/consumer.mjs main) > "$bad/profile.txt" 2>&1; then
+    die "a $other_profile build was accepted by the $profile browser SDK"
+  fi
+  grep -qF "was built with the $profile profile, but this build uses $other_profile" "$bad/profile.txt" ||
+    die "the $other_profile build was refused for another reason: $(tail -1 "$bad/profile.txt")"
+  echo "package-smoke: the SDK's $profile profile is enforced (a $other_profile build is refused)"
   # A real App, built against the installed cui.a and mounted in Chromium with the
   # installed bindings modules (copied byte for byte beside the test page, which the
   # browser tests' harness serves from the checkout copy). BW-1 and BW-2 software:
@@ -512,7 +674,7 @@ if [ "$smoke_browser" = 1 ]; then
     --output "$mount/obj" --exe "$mount/www/bw-probe.mjs" probe
   cp "$blib"/cui/*.bindings.mjs "$mount/bindings/"
   "$TITAN_NODE" "$src/tests/browser/run.mjs" --images "$mount/www" --bindings "$mount/bindings" \
-    --shots "$workspace/browser-shots" BW-1 BW-2:software BW-11 | tee "$workspace/browser-gates.out"
+    --shots "$workspace/browser-shots" --case BW-1 --case BW-2:software --case BW-11 | tee "$workspace/browser-gates.out"
   grep -qx '3/3 browser gates passed' "$workspace/browser-gates.out" ||
     die "an App from the installed titan-cui-browser failed in Chromium"
   echo "package-smoke: an App from the installed browser provider and bindings drew, took input and was refused what it was not granted"
@@ -527,6 +689,18 @@ if ((browser_installed)); then
   test ! -e "$browser_paths"
   if lr show titan-cui-browser > /dev/null 2>&1; then die "titan-cui-browser is still installed"; fi
   native_consumer   # the native rock still works without its companion
+  # A genuine target mismatch (static-compiled-modules.md, "Target selection"): the
+  # fixture's cui.a, offered to the browser consumer through TITAN_PATH_0_6, must be
+  # refused at the scan, naming the member. (Only now: the SDK's own
+  # lib/titan-browser/0.6 is searched first, so an installed cui.a would be chosen.)
+  if (cd "$consumer" && TITAN_PATH_0_6="$bad/lib" TITAN_BUILD_PROFILE=$profile "$titanc" --target browser \
+    --output build-mismatch --exe build-mismatch/consumer.mjs main) > "$bad/refusal.txt" 2>&1; then
+    die "a cui.a with a member built for other Wasm features was accepted"
+  fi
+  grep -qF "cannot inspect static provider" "$bad/refusal.txt" &&
+    grep -qF 'name "mismatch.o": target mismatch: Wasm features' "$bad/refusal.txt" ||
+    die "the mismatched cui.a was refused for another reason: $(grep -m1 error "$bad/refusal.txt")"
+  echo "package-smoke: a cui.a member built for other Wasm features is refused, naming the member"
 fi
 remove titan-cui
 test ! -e "$rock_dir"

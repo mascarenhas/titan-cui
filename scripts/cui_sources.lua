@@ -18,6 +18,8 @@ return {
    roots = {
       "cui", "cui.app", "cui.layout", "cui.theme", "cui.draw", "cui.icons",
       "cui.controls", "cui.inputs", "cui.overlay", "cui.files",
+      "cui.charts", "cui.instruments", "cui.navigation", "cui.data", "cui.planning",
+      "cui.devtools", "cui.ai", "cui.social",
    },
 
    -- Modules of the browser provider (titan-cui-browser): the shared ones, the
@@ -25,6 +27,8 @@ return {
    browser_roots = {
       "cui", "cui.app", "cui.layout", "cui.theme", "cui.draw", "cui.icons",
       "cui.controls", "cui.inputs", "cui.overlay", "cui.web",
+      "cui.charts", "cui.instruments", "cui.navigation", "cui.data", "cui.planning",
+      "cui.devtools", "cui.ai", "cui.social",
    },
 
    -- Provider test suites (tests/*_test.titan) that need the native target: windows,
@@ -37,11 +41,13 @@ return {
 
    -- The generated JavaScript bindings modules (tools/gen_bindings_js.lua) the
    -- browser rock installs into dist/browser/cui/: base grants, the confined panel
-   -- and trusted page mounts, readback, clipboard, and the WebGL2 grants (composed
-   -- only where the browser has WebGL2; readback needs them).
+   -- and trusted page mounts, readback, clipboard, the WebGL2 grants (composed
+   -- only where the browser has WebGL2; readback needs them), and the HUD's hit
+   -- target for cui.web.attach_hud pages.
    browser_bindings = {
       "cui.bindings.mjs", "cui-panel.bindings.mjs", "cui-page.bindings.mjs",
       "cui-capture.bindings.mjs", "cui-clipboard.bindings.mjs", "cui-webgl.bindings.mjs",
+      "cui-hud.bindings.mjs",
    },
 
    core = {
