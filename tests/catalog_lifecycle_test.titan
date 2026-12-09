@@ -279,3 +279,83 @@ function test_closure_body_error_stays_primary(_: test.Context)
     data.reorder { ui = u, id = "list", order = order, body = function () end }
   end)
 end
+
+function test_normal_return_with_leftover_tree_table_keeps_ghost_label_error_primary(_: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  const nodes = tree()
+  const names = { "proj", "a.titan", "b.titan" }
+  local armed = false
+  local labels = 0
+  const label = function (n: integer): string
+    labels = labels + 1
+    if armed then raise "ghost label failed" end
+    return names[n]
+  end
+  local area = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  const draw_table = function (u: cui.Context, end_it: boolean)
+    data.begin_tree_table { ui = u, id = "files", columns = { data.GridColumn { title = "Name" } }, nodes = nodes,
+                            draggable = true, label = label }
+    while true do
+      const n = data.tree_table_row(u)
+      if n == 0 then break end
+      data.tree_table_name(u, names[n], "")
+    end
+    if end_it then
+      data.end_tree_table(u)
+      area = u:rect_of(u:make_id("files"))
+    end
+  end
+  off.frames(ui, 3, function (u: cui.Context) draw_table(u, true) end)
+  -- Start dragging row 3 so end_tree_table invokes the ghost label callback.
+  const x = area.x + 120.0
+  const row = function (n: integer): float return area.y + 40.0 + 32.0 * (n - 1) + 16.0 end
+  ui:input_mouse_move(x, row(3))
+  ui:frame(function (u: cui.Context) draw_table(u, true) end)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  ui:frame(function (u: cui.Context) draw_table(u, true) end)
+  for step = 1, 8 do
+    ui:input_mouse_move(x, row(3) - 4.0 * step)
+    ui:frame(function (u: cui.Context) draw_table(u, true) end)
+  end
+
+  -- Case A: enclosing closure returns normally with the dragging tree_table left open.
+  local caught: value = nil
+  local before = labels
+  const order = { 1, 2 }
+  ui:frame(function (u: cui.Context)
+    armed = true
+    do
+      data.reorder { ui = u, id = "wrap", order = order, body = function ()
+        draw_table(u, false)
+      end }
+    catch
+      caught = error
+    end
+    armed = false
+  end)
+  test.assert(labels > before, "forced end inside closure called ghost label")
+  test.assert(caught == "ghost label failed", "closure forced-end callback error beats scope.unbalanced, got " .. strings.tostring(caught))
+  test.assert(scopes.depth(ui) == 0 and scopes.retained(ui) == 0, "closure forced-end released all entries")
+
+  -- Case B: Context:frame body returns normally with the dragging tree_table left open.
+  caught = nil
+  before = labels
+  armed = true
+  do
+    ui:frame(function (u: cui.Context)
+      draw_table(u, false)
+    end)
+  catch
+    caught = error
+  end
+  armed = false
+  test.assert(labels > before, "forced end inside Context:frame called ghost label")
+  test.assert(caught == "ghost label failed", "frame forced-end callback error beats scope.unbalanced, got " .. strings.tostring(caught))
+  test.assert(scopes.depth(ui) == 0 and scopes.retained(ui) == 0, "frame forced-end released all entries")
+
+  -- Next frames stay usable after releasing the mouse drag.
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  off.frames(ui, 2, function (u: cui.Context) draw_table(u, true) end)
+  test.assert(scopes.depth(ui) == 0, "next frames run clean")
+end

@@ -569,7 +569,7 @@ End the offscreen frame (layout, paint functions, draw data; `render_rgba` makes
 function Context:frame(body: function(Context), dt: float?)
 ```
 
-Run `body` between `begin_frame` and `end_frame`. When `body` raises, the scopes it left open are closed (innermost first), the frame ends, and the error propagates. When it returns with `begin_*` scopes still open, they are closed the same way, the frame ends, then `scope.unbalanced` is raised unless ending the frame raises first (for example from a paint callback).
+Run `body` between `begin_frame` and `end_frame`. When `body` raises, the scopes it left open are closed (innermost first), the frame ends, and the error propagates. When it returns with `begin_*` scopes still open, they are closed the same way, the frame ends, then `scope.unbalanced` is raised unless ending those scopes or the frame raises first (for example from a forced-end or paint callback). If a scope or frame unwinder fails before C finishes, the Context becomes broken (`context.broken`) and only `close()` and `is_closed()` stay legal.
 
 - `body`: Builds the UI.
 - `dt`: Seconds since the previous frame (default 1/60).

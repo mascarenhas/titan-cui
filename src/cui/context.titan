@@ -247,8 +247,12 @@ end
 function Context:close()
   check_host(self, "Context:close")
   if not self.owns then fail("context.borrowed", "this Context belongs to an App; close the App instead") end
-  check_no_scope(self, "Context:close")
   if self.state == STATE_CLOSED then return end
+  if self.state == STATE_BROKEN then
+    retire_context(self)
+    return
+  end
+  check_no_scope(self, "Context:close")
   host_begin(self)
   destroy_textures_published(self)
   retire_context(self)
@@ -266,6 +270,9 @@ end
 local function Context:offscreen_raw(operation: string): foreign *cui_ctx
   check_host(self, operation)
   if self.state == STATE_CLOSED then fail("context.closed", operation .. " on a closed Context") end
+  if self.state == STATE_BROKEN then
+    fail("context.broken", operation .. " after a failed scope or frame recovery; close this Context instead")
+  end
   if not self.owns then fail("context.borrowed", operation .. " is only for offscreen contexts; the App frames this one") end
   return self.raw
 end
@@ -307,28 +314,33 @@ function Context:end_frame()
 end
 
 -- A frame body raised: close, innermost first, the scopes it left open, then end the frame,
--- dropping the errors of that cleanup (the body's error is primary). Never raises.
+-- dropping the errors of that cleanup (the body's error is primary). Never raises. If an
+-- unwinder or `end_frame` itself fails before C finishes, mark the Context broken instead of
+-- claiming a clean ended frame: only `close()` and `is_closed()` remain legal.
 local function recover_frame(ui: Context)
   if ui.state ~= STATE_OPEN or ui.raw == nil then return end
-  do
-    scope_unwind_all(ui)
-  catch
-    -- An unwinder could not run its C end: forget the entries; cui_end_frame closes CUI's
-    -- open containers itself.
-    reset_scopes(ui)
+  const ok = unwind_to(ui, 0, nil)
+  if not ok then
+    drop_latch(ui)
+    ui.state = STATE_BROKEN
+    return
   end
+  local ended = false
   do
     end_frame_published(ui)
+    ended = true
   catch
     ui.cb_failed = false
   end
-  host_begin(ui)
+  drop_latch(ui)
+  if not ended then ui.state = STATE_BROKEN end
 end
 
 --- Run `body` between `begin_frame` and `end_frame`. When `body` raises, the scopes it left
 -- open are closed (innermost first), the frame ends, and the error propagates. When it returns
 -- with pair-spelled scopes still open, they are closed the same way, the frame ends, and
--- `scope.unbalanced` is raised (after any paint callback error).
+-- `scope.unbalanced` is raised (after any forced-end or paint callback error). If an unwinder
+-- fails before its C end ran, the Context is marked broken (`context.broken`) and stays closable.
 -- @param body Builds the UI.
 -- @param dt Seconds since the previous frame (default 1/60).
 function Context:frame(body: function(Context), dt: float?)
@@ -342,8 +354,12 @@ function Context:frame(body: function(Context), dt: float?)
     ok = true
   end
   if self.state ~= STATE_OPEN then return end
+  self:offscreen_raw("Context:frame")
+  host_begin(self)
   const left = scope_unwind_all(self)
-  self:end_frame()
+  check_no_scope(self, "Context:frame")
+  end_frame_published(self)
+  rethrow(self)
   if left ~= "" then
     fail("scope.unbalanced", "Context:frame: the body left " .. left .. " open; the frame closed it")
   end

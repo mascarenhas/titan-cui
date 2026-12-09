@@ -76,17 +76,16 @@ end
 local function scope_release(e: ScopeEntry)
   const targets = e.targets
   for i = #targets, 1, -1 do targets[i] = nil end
-  const borrowed = e.borrowed
-  const n = #borrowed
   const elems = e.elems
-  for k = n, 1, -1 do
-    const first = e.borrowed_first[k]
-    for i = first + e.borrowed_len[k] - 1, first, -1 do elems[i] = nil end
-    borrowed[k] = nil
-    e.borrowed_what[k] = nil
-    e.borrowed_len[k] = nil
-    e.borrowed_first[k] = nil
-  end
+  for i = #elems, 1, -1 do elems[i] = nil end
+  const borrowed = e.borrowed
+  for k = #borrowed, 1, -1 do borrowed[k] = nil end
+  const borrowed_what = e.borrowed_what
+  for k = #borrowed_what, 1, -1 do borrowed_what[k] = nil end
+  const borrowed_len = e.borrowed_len
+  for k = #borrowed_len, 1, -1 do borrowed_len[k] = nil end
+  const borrowed_first = e.borrowed_first
+  for k = #borrowed_first, 1, -1 do borrowed_first[k] = nil end
   e.unwind = no_unwind
   e.slot = nil
   e.broken = nil
@@ -164,15 +163,14 @@ local function scope_borrow(ui: Context, e: ScopeEntry, operation: string, what:
   end
   if borrows(e, items) then fail(operation, what .. " is borrowed twice by this call") end
   const k = #e.borrowed + 1
-  local first = 1
-  if k > 1 then first = e.borrowed_first[k - 1] + e.borrowed_len[k - 1] end
-  const n = #items
   const elems = e.elems
+  const first = #elems + 1
+  const n = #items
   for i = 1, n do elems[first + i - 1] = items[i] end
-  e.borrowed[k] = items
   e.borrowed_what[k] = what
   e.borrowed_len[k] = n
   e.borrowed_first[k] = first
+  e.borrowed[k] = items
 end
 
 -- Clear the callback latch without raising (recovery: the error being propagated is primary).
@@ -187,10 +185,22 @@ end
 -- each after its C end ran. Stops at the first unwinder that raises (its C end did not run, so
 -- that entry and the ones below stay OPEN, matching CUI) and returns its error and trace.
 -- Appends the closed families to `names` when given.
+local function join_families(names: {string}): string
+  if #names == 0 then return "open scope(s)" end
+  do
+    local list = names[1]
+    for i = 2, #names do list = list .. ", " .. names[i] end
+    return list
+  catch
+    return "open scope(s)"
+  end
+end
+
 local function unwind_to(ui: Context, floor: integer, names: {string}?): (boolean, value, string)
   while ui.scope_depth > floor do
     const depth = ui.scope_depth
     const e = ui.scope_entries[depth]
+    const family = e.family
     local failed = false
     local err: value = nil
     local trace = ""
@@ -202,9 +212,14 @@ local function unwind_to(ui: Context, floor: integer, names: {string}?): (boolea
       trace = traceback
     end
     if failed then return false, err, trace end
-    if names ~= nil then names[#names + 1] = e.family end
+    -- Commit the pop and release immediately after C end ran, before any fallible diagnostic work.
     ui.scope_depth = depth - 1
     scope_release(e)
+    if names ~= nil then
+      names[#names + 1] = family
+    catch
+      -- Diagnostic recording must never abort unwinding or leave a popped entry unclosed.
+    end
   end
   return true, nil, ""
 end
@@ -223,7 +238,10 @@ local function scope_begun(ui: Context, e: ScopeEntry, opened: boolean, managed:
     scope_release(e)
   end
   if ui.cb_failed or ui.dispatch.refused > 0 then
-    if opened then unwind_to(ui, ui.scope_depth - 1, nil) end
+    if opened then
+      const ok = unwind_to(ui, ui.scope_depth - 1, nil)
+      if not ok then ui.state = STATE_BROKEN end
+    end
     rethrow(ui)
   end
 end
@@ -263,8 +281,9 @@ end
 
 --- After a closure body completed: the closure's own entry `serial`, made innermost by first
 -- running the unwinders of any scopes the body left open (recorded for `scope.unbalanced` at
--- `scope_finish`; callback failures while closing them are dropped). Raises `scope.mismatch`
--- when the entry is gone, or the error of an unwinder that raised (the stack still matches CUI).
+-- `scope_finish`, while preserving the first callback failure of forced ends ahead of it).
+-- Raises `scope.mismatch` when the entry is gone, or the error of an unwinder that raised
+-- (marking the Context broken when its managed C scope can no longer be closed).
 local function scope_end_managed(ui: Context, serial: integer, op: string): ScopeEntry
   const entries = ui.scope_entries
   local index = ui.scope_depth
@@ -274,11 +293,12 @@ local function scope_end_managed(ui: Context, serial: integer, op: string): Scop
   if index < ui.scope_depth then
     const names: {string} = {}
     const ok, err, trace = unwind_to(ui, index, names)
-    drop_latch(ui)
-    if not ok then raise err, trace end
-    local list = names[1]
-    for i = 2, #names do list = list .. ", " .. names[i] end
-    e.unbalanced = op .. ": the body left " .. list .. " open; it was ended"
+    if not ok then
+      ui.state = STATE_BROKEN
+      drop_latch(ui)
+      raise err, trace
+    end
+    e.unbalanced = op .. ": the body left " .. join_families(names) .. " open; it was ended"
   end
   return e
 end
@@ -347,22 +367,27 @@ local function scope_body_exit(ui: Context, serial: integer, completed: boolean)
   const entries = ui.scope_entries
   local index = ui.scope_depth
   while index > 0 and entries[index].serial ~= serial do index = index - 1 end
-  if index > 0 then unwind_to(ui, index - 1, nil) end
+  if index > 0 then
+    const ok = unwind_to(ui, index - 1, nil)
+    if not ok then ui.state = STATE_BROKEN end
+  end
   drop_latch(ui)
 end
 
---- Close every open scope, innermost first, through the unwinders (frame recovery). Returns the
--- closed families joined with ", " ("" for none), or raises the error of an unwinder that raised
--- (those scopes stay open, matching CUI). Callback failures of this cleanup are dropped.
+--- Close every open scope, innermost first, through the unwinders (normal-return frame cleanup).
+-- Preserves the first callback failure latched during forced ends so the caller can surface it
+-- ahead of `scope.unbalanced`. Returns the closed families joined with ", " ("" for none), or
+-- marks the Context broken and raises the error of an unwinder that raised before C end.
 local function scope_unwind_all(ui: Context): string
   if ui.scope_depth == 0 then return "" end
   const names: {string} = {}
   const ok, err, trace = unwind_to(ui, 0, names)
-  drop_latch(ui)
-  if not ok then raise err, trace end
-  local list = names[1]
-  for i = 2, #names do list = list .. ", " .. names[i] end
-  return list
+  if not ok then
+    ui.state = STATE_BROKEN
+    drop_latch(ui)
+    raise err, trace
+  end
+  return join_families(names)
 end
 
 --- The native context for an unwinder (no state checks: the stack only holds entries of a live

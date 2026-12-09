@@ -285,6 +285,16 @@ function begin_probe(ui: cui.Context)
   cui.scope_begun(ui, e, true, false)
 end
 
+local function unwind_failing(_ui: cui.Context)
+  raise "unwinder failed before C end"
+end
+
+--- A probe family whose unwinder raises before its C end could run (P3C-3 recovery test).
+function begin_broken_unwind(ui: cui.Context)
+  const e = cui.scope_reserve(ui, "broken_unwind", "test.begin_broken_unwind", unwind_failing)
+  cui.scope_begun(ui, e, true, false)
+end
+
 --- Close the innermost probe.
 function end_probe(ui: cui.Context)
   cui.raw_of(ui)

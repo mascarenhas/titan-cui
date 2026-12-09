@@ -36,10 +36,22 @@ const MIME = {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** Static server rooted at `root`, cross-origin isolated (the storage worker needs it). */
-function serve(root) {
+function serve(root, virtuals) {
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, "http://localhost");
+      const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
+      if (virtuals && virtuals.has(rel)) {
+        res.writeHead(200, {
+          "Content-Type": MIME[extname(rel)] ?? "application/octet-stream",
+          "Cache-Control": "no-store",
+          "Cross-Origin-Opener-Policy": "same-origin",
+          "Cross-Origin-Embedder-Policy": "require-corp",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        });
+        res.end(virtuals.get(rel));
+        return;
+      }
       const path = resolve(root, "." + decodeURIComponent(url.pathname));
       if (path !== root && !path.startsWith(root + sep)) { res.writeHead(403); res.end(); return; }
       const info = await stat(path);
@@ -234,7 +246,8 @@ export class Harness {
   static async start({ root, chrome, width = 1024, height = 768 }) {
     const h = new Harness();
     h.root = resolve(root);
-    h.server = await serve(h.root);
+    h.virtuals = new Map();
+    h.server = await serve(h.root, h.virtuals);
     h.origin = `http://127.0.0.1:${h.server.address().port}`;
     h.profile = await mkdtemp(join(tmpdir(), "cui-cdp-"));
     h.proc = spawn(chrome, [
@@ -298,6 +311,14 @@ export class Harness {
     const search = query ? `?${query}` : "";
     await page.send("Page.navigate", { url: `${this.origin}/${path}${search}#${encodeURIComponent(JSON.stringify(config))}` });
     return page;
+  }
+
+  /** Serves `body` at `relPath` from memory for the duration of `fn` without touching the disk. */
+  async withVirtual(relPath, body, fn) {
+    const key = relPath.replace(/^\/+/, "");
+    if (this.virtuals.has(key)) throw new Error(`virtual route already registered: ${key}`);
+    this.virtuals.set(key, body);
+    try { return await fn(); } finally { this.virtuals.delete(key); }
   }
 
   async close() {

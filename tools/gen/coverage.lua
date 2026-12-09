@@ -67,19 +67,75 @@ end
 -- own module and in root `cui` (Context).
 local KEYWORDS = util.set({ "if", "elseif", "while", "until", "return", "and", "or", "not", "function", "in", "local",
   "then", "do", "else", "end", "for", "repeat", "case", "when" })
+
+-- Blank comments and string literals (preserving newlines) so error text or doc comments
+-- are never scanned as call sites (P3C-7).
+local function strip_strings_and_comments(text)
+  local out, i, n = {}, 1, #text
+  local function push_spaces(s) out[#out + 1] = s:gsub("[^\n]", " ") end
+  while i <= n do
+    local b = text:sub(i, i)
+    if b == "-" and text:sub(i + 1, i + 1) == "-" then
+      local eq = text:match("^%-%-%[(=*)%[", i)
+      if eq then
+        local close = "]" .. eq .. "]"
+        local e = text:find(close, i + 4 + #eq, true)
+        local j = e and (e + #close - 1) or n
+        push_spaces(text:sub(i, j))
+        i = j + 1
+      else
+        local e = text:find("\n", i + 2, true)
+        local j = e and (e - 1) or n
+        push_spaces(text:sub(i, j))
+        i = j + 1
+      end
+    elseif b == "[" and text:match("^%[(=*)%[", i) then
+      local eq = text:match("^%[(=*)%[", i)
+      local close = "]" .. eq .. "]"
+      local e = text:find(close, i + 2 + #eq, true)
+      local j = e and (e + #close - 1) or n
+      push_spaces(text:sub(i, j))
+      i = j + 1
+    elseif b == '"' or b == "'" then
+      local j = i + 1
+      while j <= n do
+        local c = text:sub(j, j)
+        if c == "\\" then j = j + 2
+        elseif c == b or c == "\n" then break
+        else j = j + 1 end
+      end
+      if j > n then j = n end
+      push_spaces(text:sub(i, j))
+      i = j + 1
+    else
+      out[#out + 1] = b
+      i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
 local function function_blocks(text)
   local blocks, cur = {}, nil
   local imports = {}
-  for alias, mod in text:gmatch('local%s+([%a_][%w_]*)%s*=%s*import%s+"([%w_.]+)"') do
-    imports[alias] = (mod:gsub("%.titan$", ""))
-  end
   for line in (text .. "\n"):gmatch("(.-)\n") do
+    local code = line:gsub("%-%-.*$", "")
+    for alias, mod in code:gmatch('local%s+([%a_][%w_]*)%s*=%s*import%s+"([%w_.]+)"') do
+      imports[alias] = (mod:gsub("%.titan$", ""))
+    end
+  end
+  local clean = strip_strings_and_comments(text)
+  for line in (clean .. "\n"):gmatch("(.-)\n") do
     local name = line:match("^function%s+([%w_.:]+)%s*%(")
     local lname = line:match("^local%s+function%s+([%w_.:]+)%s*%(")
     local header = name or lname
     if header then
-      cur = { name = header, short = header:match("([%w_]+)$"), public = name ~= nil, ffi = {}, adapters = {},
-              calls = {}, imports = imports }
+      local is_method = header:find(":", 1, true) ~= nil
+      local is_static = (not is_method) and (header:find(".", 1, true) ~= nil)
+      local owner = header:match("^([%w_]+)[:.]")
+      cur = { name = header, short = header:match("([%w_]+)$"), public = name ~= nil,
+              is_method = is_method, is_static = is_static, owner = owner,
+              ffi = {}, adapters = {}, calls = {}, imports = imports }
       blocks[#blocks + 1] = cur
     end
     if cur then
@@ -89,13 +145,25 @@ local function function_blocks(text)
       for pos, callee in body:gmatch("()([%a_][%w_]*)%s*%(") do
         if not KEYWORDS[callee] then
           local before = body:sub(1, pos - 1)
-          local alias = before:match("([%a_][%w_]*)%.$")
-          if alias then
-            if alias ~= "ffi" and imports[alias] then cur.calls[#cur.calls + 1] = { module = imports[alias], name = callee } end
-          elseif before:match(":$") then
-            cur.calls[#cur.calls + 1] = { method = true, name = callee }
-          elseif not before:match("[%w_.]$") then
-            cur.calls[#cur.calls + 1] = { name = callee }
+          local m_alias, s_owner = before:match("([%a_][%w_]*)%.([%a_][%w_]*)%.$")
+          if m_alias and imports[m_alias] then
+            cur.calls[#cur.calls + 1] = { kind = "static", module = imports[m_alias], owner = s_owner, name = callee }
+          else
+            local alias = before:match("([%a_][%w_]*)%.$")
+            if alias then
+              if alias ~= "ffi" then
+                if imports[alias] then
+                  cur.calls[#cur.calls + 1] = { kind = "module", module = imports[alias], name = callee }
+                else
+                  cur.calls[#cur.calls + 1] = { kind = "static", owner = alias, name = callee }
+                end
+              end
+            elseif before:match(":$") then
+              local recv = before:match("([%a_][%w_]*):$")
+              cur.calls[#cur.calls + 1] = { kind = "method", recv = recv, name = callee }
+            elseif not before:match("[%w_.]$") then
+              cur.calls[#cur.calls + 1] = { kind = "plain", name = callee }
+            end
           end
         end
       end
@@ -149,12 +217,28 @@ function coverage.prove(blocks)
   local function callees(b, call, target)
     local out = {}
     local mods
-    if call.module then mods = { call.module }
-    elseif call.method then mods = { b.module, "cui" }
-    else mods = { b.module } end
+    if call.kind == "module" then
+      mods = { call.module }
+    elseif call.kind == "static" then
+      mods = call.module and { call.module } or { b.module, "cui" }
+    elseif call.kind == "method" then
+      mods = { b.module, "cui" }
+    else
+      mods = { b.module }
+    end
     for _, mod in ipairs(mods) do
       for _, c in ipairs((by_module[mod] or {})[call.name] or {}) do
-        if applies(c, target) then out[#out + 1] = c end
+        if applies(c, target) then
+          local match = false
+          if call.kind == "plain" or call.kind == "module" then
+            match = (not c.is_method) and (not c.is_static)
+          elseif call.kind == "static" then
+            match = c.is_static and c.owner == call.owner
+          elseif call.kind == "method" then
+            match = c.is_method and (call.recv ~= "self" or b.owner == nil or c.owner == b.owner)
+          end
+          if match then out[#out + 1] = c end
+        end
       end
     end
     return out

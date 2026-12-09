@@ -633,14 +633,11 @@ end
 -- helper latch. Pair with `defer helper_end()` and, after copy-back, `helper_rethrow(op)`.
 -- Drop the helper call's borrows and closure (allocation-free, never raises).
 local function helper_clear()
-  for k = #helper_borrows, 1, -1 do
-    const first = helper_borrow_first[k]
-    for i = first + helper_borrow_len[k] - 1, first, -1 do helper_elems[i] = nil end
-    helper_borrows[k] = nil
-    helper_borrow_what[k] = nil
-    helper_borrow_len[k] = nil
-    helper_borrow_first[k] = nil
-  end
+  for i = #helper_elems, 1, -1 do helper_elems[i] = nil end
+  for k = #helper_borrows, 1, -1 do helper_borrows[k] = nil end
+  for k = #helper_borrow_what, 1, -1 do helper_borrow_what[k] = nil end
+  for k = #helper_borrow_len, 1, -1 do helper_borrow_len[k] = nil end
+  for k = #helper_borrow_first, 1, -1 do helper_borrow_first[k] = nil end
   helper_broken = nil
   helper_compare = nil
   helper_active = false
@@ -671,14 +668,13 @@ local function helper_borrow(op: string, what: string, items: {value})
     if helper_borrows[k] == items then fail(op, what .. " is borrowed twice by this call") end
   end
   const k = #helper_borrows + 1
-  local first = 1
-  if k > 1 then first = helper_borrow_first[k - 1] + helper_borrow_len[k - 1] end
+  const first = #helper_elems + 1
   const n = #items
   for i = 1, n do helper_elems[first + i - 1] = items[i] end
-  helper_borrows[k] = items
   helper_borrow_what[k] = what
   helper_borrow_len[k] = n
   helper_borrow_first[k] = first
+  helper_borrows[k] = items
 end
 
 --- The `k`-th borrowed array (registration order) when its length and every element are still

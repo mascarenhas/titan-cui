@@ -6,7 +6,7 @@
 // never written into them. Coordinates come from the examples' own layout, which is
 // the same in the browser as in the native offscreen tests at the same size.
 
-import { readFile, writeFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { dirname, join as joinPath, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -457,8 +457,8 @@ export async function exampleCases({ run, h, deployed, shots, sleep, assert, col
   }));
 
   // A page that does not compose cui-hud.bindings.mjs: cui.web.hud_target() is nil, the
-  // program fails with its diagnostic, and the page takes its region back. The variant
-  // page is written next to the deployed one for this case only.
+  // program fails with its diagnostic, and the page takes its region back. Served from
+  // memory next to the deployed page (same relative base) without writing to disk (P3C-5).
   await run("EX:orbital-hud:hud:no-target", async () => {
     const page_path = await deployed("orbital-hud", "hud.html");
     const source = await readFile(joinPath(ROOT, page_path), "utf8");
@@ -466,10 +466,10 @@ export async function exampleCases({ run, h, deployed, shots, sleep, assert, col
       .replace('import * as hudBindings from "./cui/cui-hud.bindings.mjs";\n', "")
       .replace(/^ {2}hudBindings\.createGenerated\(.*\n/m, "");
     assert(variant !== source && !variant.includes("hudBindings"), "hud.html no longer composes cui-hud the way this case removes it");
-    const variant_path = page_path.replace(/hud\.html$/, "hud.no-target.test.html");
-    await writeFile(joinPath(ROOT, variant_path), variant);
-    try {
-      return await withPage("orbital-hud", "hud.no-target.test.html", { width: 960, height: 600 }, { init: COUNT_RAF + TRACK_HUD_GL }, async page => {
+    const variant_path = page_path.replace(/hud\.html$/, `hud.no-target.${process.pid}.${Date.now()}.html`);
+    return await h.withVirtual(variant_path, variant, async () => {
+      const page = await h.open(variant_path, {}, { width: 960, height: 600 }, { init: COUNT_RAF + TRACK_HUD_GL });
+      try {
         await page.waitFor("window.orbitalHud && window.orbitalHud.state === 'failed'", 20000);
         const errors = page.console.filter(m => m.level === "error");
         assert(errors.length === 1 && errors[0].text.includes("compose cui-hud.bindings.mjs"),
@@ -484,11 +484,12 @@ export async function exampleCases({ run, h, deployed, shots, sleep, assert, col
         for (let x = 0; x < 360; x++) if (near(pixel(img, x, 300), [0x10, 0x1a, 0x3a], 3)) sky++;
         assert(sky > 300, `the page does not draw its scene over the former panel region (${sky}/360 sky pixels)`);
         page.console = page.console.filter(m => m !== errors[0]);
+        page.assertClean();
         return `failed with its diagnostic ("${errors[0].text.split("\n")[0].slice(0, 90)}…"); region and scene the page's`;
-      });
-    } finally {
-      await rm(joinPath(ROOT, variant_path), { force: true });
-    }
+      } finally {
+        await page.close();
+      }
+    });
   });
 }
 

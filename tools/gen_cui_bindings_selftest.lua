@@ -379,7 +379,39 @@ local function check_cases()
                                ["src/cui/app/app.native.titan"] = app:format("self:bounded_frame()") },
                              { vspecs[1], vspecs[2], aspecs[1] }, native_only)
   if intact ~= "" then failed = failed + 1; io.stderr:write("selftest: intact paths reported:\n", intact, "\n") end
-
+  -- negative witnesses (P3C-7): strings/comments and plain calls never resolve to methods
+  local fake = [[
+local function state_error()
+  -- frame() in a comment is not a call
+  fail("frame.closed", "outside frame (call begin_frame first)")
+end
+function Context:begin_frame()
+  ffi.cui_begin_frame(self.raw, 0.0)
+end
+function Context:frame()
+  self:begin_frame()
+end
+function Context:dpi_scale(): float
+  state_error()
+  return ffi.cui_dpi_scale(self.raw)
+end
+]]
+  local fblocks = {}
+  for _, b in ipairs(coverage.function_blocks(fake)) do
+    b.module, b.target = "cui", "shared"
+    b.full = "cui." .. b.name
+    fblocks[#fblocks + 1] = b
+  end
+  local fproof = coverage.prove(fblocks)
+  if fproof.reaches("cui.Context:dpi_scale", "cui_begin_frame", "native") then
+    failed = failed + 1
+    io.stderr:write("selftest: false witness: Context:dpi_scale reached cui_begin_frame through prose/method aliasing\n")
+  end
+  if not fproof.reaches("cui.Context:begin_frame", "cui_begin_frame", "native")
+    or not fproof.reaches("cui.Context:frame", "cui_begin_frame", "native") then
+    failed = failed + 1
+    io.stderr:write("selftest: real Context:begin_frame / Context:frame witness lost\n")
+  end
   -- determinism: two generations of the fixture are byte-identical
   local outs = {}
   for k = 1, 2 do
@@ -425,7 +457,20 @@ local function check_cases()
       io.stderr:write(string.format("selftest: coverage counts %d %s, the inputs have %d\n", a[2], a[1], a[3]))
     end
   end
-  return failed, #CASES + #want + #path_cases + 1 + 1 + #CLASSES + #arith
+  -- real gen/coverage.json negative witness (P3C-7): dpi_scale/time never appear in cui_begin_frame.paths
+  local bf = cov.views.cui_begin_frame and cov.views.cui_begin_frame.paths or {}
+  for _, target in ipairs({ "native", "browser" }) do
+    local set = util.set(bf[target] or {})
+    if set["cui.Context:dpi_scale"] or set["cui.Context:time"] then
+      failed = failed + 1
+      io.stderr:write("selftest: real gen/coverage.json lists dpi_scale/time in cui_begin_frame.paths." .. target .. "\n")
+    end
+    if not set["cui.Context:begin_frame"] or not set["cui.Context:frame"] then
+      failed = failed + 1
+      io.stderr:write("selftest: real gen/coverage.json lacks Context:begin_frame/frame in cui_begin_frame.paths." .. target .. "\n")
+    end
+  end
+  return failed, #CASES + #want + #path_cases + 4 + #CLASSES + #arith
 end
 
 ------------------------------------------------------------------------------------------ main

@@ -435,3 +435,44 @@ function test_context_frame_ends_the_frame_when_its_body_raises_with_pairs_open(
   ui:frame(function (u: cui.Context) controls.label(u, "next frame") end)
 end
 
+function test_failed_unwinder_marks_context_broken_and_stays_closable(_: test.Context)
+  -- Path 1: body raises while a scope whose unwinder fails is open; primary body error propagates,
+  -- Context is marked broken (not falsely idle/usable), and close() succeeds cleanly.
+  const ui = off.context()
+  defer ui:close()
+  local caught: value = nil
+  do
+    ui:frame(function (u: cui.Context)
+      scopes.begin_broken_unwind(u)
+      raise "body failed first"
+    end)
+  catch
+    caught = error
+  end
+  test.assert(caught == "body failed first", "the body error stays primary even when recovery fails")
+  test.assert(not ui:is_closed(), "a broken Context is not closed yet")
+  test.assert(caught_operation(function () ui:begin_frame() end) == "context.broken", "begin_frame refuses broken Context")
+  test.assert(caught_operation(function () ui:end_frame() end) == "context.broken", "end_frame refuses broken Context")
+  test.assert(caught_operation(function () ui:render_rgba() end) == "context.broken", "render_rgba refuses broken Context")
+  test.assert(caught_operation(function () controls.label(ui, "nope") end) == "context.broken", "widgets refuse broken Context")
+  ui:close()
+  test.assert(ui:is_closed(), "close() retires a broken Context cleanly")
+
+  -- Path 2: body returns normally while a scope whose unwinder fails is open; unwinder error surfaces,
+  -- Context is marked broken and still closable.
+  const ui2 = off.context()
+  defer ui2:close()
+  caught = nil
+  do
+    ui2:frame(function (u: cui.Context)
+      scopes.begin_broken_unwind(u)
+    end)
+  catch
+    caught = error
+  end
+  test.assert(caught == "unwinder failed before C end", "the unwinder failure surfaces on normal return")
+  test.assert(caught_operation(function () ui2:begin_frame() end) == "context.broken", "normal-return unwinder failure marks Context broken")
+  ui2:close()
+  test.assert(ui2:is_closed(), "normal-return broken Context closes cleanly")
+end
+

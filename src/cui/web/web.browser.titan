@@ -121,7 +121,10 @@ catch
   -- (titan-browser.mjs `binding`); anything else is a real failure.
   if error is browser.BrowserError then
     const failure = error as browser.BrowserError
-    if failure.message == "unknown browser binding " .. HUD_TARGET_KEY then return nil end
+    if failure.message == "unknown browser binding " .. HUD_TARGET_KEY then
+      failure:close()
+      return nil
+    end
   end
   raise
 end

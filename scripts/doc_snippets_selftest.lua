@@ -178,28 +178,42 @@ do -- the default parent is the provider directory, which keeps its contents
       listing(native))
 end
 
-do -- --keep leaves the run's directory, marked; two runs at once get two directories
+do -- --keep leaves the run's directory, marked; two runs at once get two directories (even under a spaced path)
+   -- Use dedicated child parents under `tmp` so cleanup deletes only `tmp` at the end, never paths parsed from stdout.
+   local keep_parent = tmp .. "/keep parent"
+   local spaced_tmp = tmp .. "/spaced tmp"
+   must(("mkdir -p %s %s %s"):format(q(keep_parent), q(keep_parent .. "/doc-check.000000000000"), q(spaced_tmp)))
+   write_file(keep_parent .. "/sentinel.txt", "keep sentinel\n")
+   write_file(keep_parent .. "/doc-check.000000000000/.doc-check-owner", "another run\n")
+   write_file(spaced_tmp .. "/sentinel.txt", "tmpdir sentinel\n")
    local runs = {}
    for k = 1, 2 do
-      runs[k] = ("( %s > %s 2>&1 ) &"):format(doc_check("--work " .. q(parent) .. " --keep doc/ok.md"), q(tmp .. "/keep" .. k .. ".out"))
+      runs[k] = ("( TMPDIR=%s %s > %s 2>&1 ) &"):format(
+         q(spaced_tmp), doc_check("--work " .. q(keep_parent) .. " --keep doc/ok.md"), q(tmp .. "/keep" .. k .. ".out"))
    end
    must(table.concat(runs, " ") .. " wait")
    local kept = {}
    for k = 1, 2 do
       local out = read_file(tmp .. "/keep" .. k .. ".out") or ""
-      kept[k] = out:match("kept the scratch tree (%S+)")
-      check("--keep names the directory it kept (run " .. k .. ")", kept[k] ~= nil, out)
+      kept[k] = out:match("kept the scratch tree ([^\r\n]+)")
+      check("--keep names the full directory path it kept (run " .. k .. ")", kept[k] ~= nil, out)
    end
    if kept[1] and kept[2] then
       local fresh = true
       for k = 1, 2 do
-         fresh = fresh and kept[k]:match("^(.*)/doc%-check%.%x+$") == parent and kept[k] ~= parent .. "/doc-check.000000000000"
+         fresh = fresh and kept[k]:match("^(.*)/doc%-check%.%x+$") == keep_parent
+            and kept[k] ~= keep_parent .. "/doc-check.000000000000"
             and read_file(kept[k] .. "/.doc-check-owner") ~= nil
       end
-      check("each kept directory is a fresh child of the parent with its run's marker", fresh, kept[1] .. "\n" .. kept[2])
+      check("each kept directory is a fresh child of the spaced parent with its run's marker", fresh, kept[1] .. "\n" .. kept[2])
       check("concurrent runs never share a directory", kept[1] ~= kept[2], kept[1])
-      must("rm -rf " .. q(kept[1]) .. " " .. q(kept[2]))
    end
+   check("spaced parent and TMPDIR sentinels stay intact after --keep",
+      read_file(keep_parent .. "/sentinel.txt") == "keep sentinel\n"
+         and read_file(keep_parent .. "/doc-check.000000000000/.doc-check-owner") == "another run\n"
+         and read_file(spaced_tmp .. "/sentinel.txt") == "tmpdir sentinel\n",
+      listing(keep_parent))
+   check("default test parent stays untouched after --keep in separate parent", parent_intact(), listing(parent))
 end
 
 do -- a missing provider directory is an error, and is not created

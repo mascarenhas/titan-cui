@@ -22,6 +22,7 @@ const CUI_VERSION: string = ffi.CUI_VERSION_STRING as string
 -- Paint is not a state: it runs inside `cui_end_frame` with `Context.callback` set.
 local const STATE_IDLE: integer = 0
 local const STATE_OPEN: integer = 1
+local const STATE_BROKEN: integer = 2 -- frame or scope recovery failed; only close() and is_closed() stay legal
 local const STATE_CLOSED: integer = 3
 
 -- Largest accepted image, capture, or physical viewport side; largest pixel buffer in bytes;
@@ -41,6 +42,9 @@ end
 local function state_error(ui: Context)
   if ui.state == STATE_CLOSED then
     fail("context.closed", "cui.Context used after its App or offscreen context was closed")
+  end
+  if ui.state == STATE_BROKEN then
+    fail("context.broken", "cui.Context could not finish unwinding an open scope or frame; close it instead")
   end
   fail("frame.closed", "widget call outside an open frame (call it between frame begin and end)")
 end
