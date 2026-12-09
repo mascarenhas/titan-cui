@@ -132,7 +132,7 @@ function hud_target(): browser.BrowserHandle?
 
 The HUD's own DOM hit target, when the page composed `cui-hud.bindings.mjs` and passed the element as its root `roots.hudtarget`: the element the page placed exactly over the region a Hud renders into. That manifest observes events delivered to this element alone (including captured pointer events that can continue outside its rectangle), nothing else of the page. Forward its events with `browser.listen_dom_events` to `hud:ui():input_*`; uncaptured events outside it stay on the page and keep the page's own default actions.
 
-Returns: The hit target, or nil when the page did not lend one.
+Returns: The hit-target handle, or `nil` if the page did not supply the hit-target binding. Other lookup failures propagate.
 
 ## GL state contract
 

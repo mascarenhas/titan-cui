@@ -60,8 +60,9 @@ First release of titan-cui: Titan bindings to [CUI](https://github.com/yappologi
   Lua and Titan syntax colors in the code block, code editor and diff viewer;
   a split frame loop with a thread-safe wake and a poll protocol for host
   event loops; run-time Linux backend selection; the OpenGL renderer's
-  shader sources for other GL hosts; and the API catalog's reading of
-  declarations with a bare `unsigned` or `signed`.
+  shader sources for other GL hosts; the API catalog's reading of
+  declarations with a bare `unsigned` or `signed`; and no scratch state
+  shared between contexts on different threads.
 - Six examples, each one source tree for native windows (dynamic, and
   `--static` outside Windows) and a web page: `hello-cui`; `todo-cui` (SQLite
   persistence with `titan.sqlite3`; a browser build stores its database in

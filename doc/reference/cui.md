@@ -473,7 +473,7 @@ Returns: Capacity.
 function TextBuffer:set(text: string)
 ```
 
-Replace the text; grows up to `max_capacity`, then truncates at a UTF-8 boundary.
+Replace the text; grows up to `max_capacity`, then truncates at a UTF-8 boundary. While the buffer is lent to a callback-capable CUI edit (a file browser's path while its listing runs, for example), `set`, `clear`, and another CUI edit of this buffer (a widget of another Context) raise `cui.Error` `text_buffer.leased`: CUI keeps writing the buffer's storage until its call returns.
 
 - `text`: New text.
 
@@ -483,7 +483,7 @@ Replace the text; grows up to `max_capacity`, then truncates at a UTF-8 boundary
 function TextBuffer:clear()
 ```
 
-Clear the text.
+Clear the text. Raises `text_buffer.leased` like `set` while the buffer is lent to a callback-capable CUI edit.
 
 ### `Context`
 
@@ -569,7 +569,7 @@ End the offscreen frame (layout, paint functions, draw data; `render_rgba` makes
 function Context:frame(body: function(Context), dt: float?)
 ```
 
-Run `body` between `begin_frame` and `end_frame` (the frame also ends on raise).
+Run `body` between `begin_frame` and `end_frame`. When `body` raises, the scopes it left open are closed (innermost first), the frame ends, and the error propagates. When it returns with `begin_*` scopes still open, they are closed the same way, the frame ends, then `scope.unbalanced` is raised unless ending the frame raises first (for example from a paint callback).
 
 - `body`: Builds the UI.
 - `dt`: Seconds since the previous frame (default 1/60).

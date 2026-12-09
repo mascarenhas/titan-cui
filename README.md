@@ -156,7 +156,7 @@ make gen-check       # generated files, the C declaration model, the pinned Phas
 make doc-check       # the titan code blocks of README, doc/ and the skill (all but explicit nocheck):
                      #   signatures against the API, modules and fragments linted for their targets
 make self-test       # build script, package-smoke preflight, bindings and component generator checks
-make size-report     # provider and example sizes against tools/size_budget.lua (size-report-browser too)
+make size-report     # sizes against the profile's baselines in tools/size_budget.lua (size-report-browser too)
 make browser         # the browser provider (wasi-sdk 34 and the titan-browser SDK)
 make stage-browser   # browser cui.a, bindings and licenses into dist/browser
 make lint-browser    # strict lint of the browser modules, and of the examples on the browser provider
@@ -198,6 +198,9 @@ records the details. The patches are written for upstream submission:
   renderer's shaders for other GL hosts (the browser presenter).
 - `0006-catalog-implicit-int.patch`: the API catalog reads declarations with
   a bare `unsigned` or `signed` correctly (`gen/cui-api.json`).
+- `0007-contexts-share-no-scratch.patch`: contexts on different threads share
+  no scratch state (the file browser's sort, the signature pad's stroke ends,
+  a month calendar's own month, the glyph and shadow tables).
 
 Maintainers re-vendor with `make vendor` (or check with `make vendor-verify`),
 which needs git and Python 3; users never do.

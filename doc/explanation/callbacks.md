@@ -36,13 +36,13 @@ Callbacks that receive an index get it 1-based, for these node positions: a tree
 
 ## Helper callbacks
 
-Helpers are CUI functions that take no `Context` (a tree sort, for example). Their callbacks are stricter, because no frame owns them: inside one, widget calls, frame transitions, and nested helper calls raise `callback.reentry`, and input delivery (`input_*`) raises `input.reentry`, on *any* `Context` the closure captured. Queries still work. The helper's C call completes, its results are copied back, then the first error is raised with its original value and traceback.
+Helpers are CUI functions that take no `Context` (a tree sort, for example). Their callbacks are stricter, because no frame owns them: inside one, widget calls, frame transitions, and nested helper calls raise `callback.reentry`, and input delivery (`input_*`) raises `input.reentry`, on *any* `Context` the closure captured. Queries still work. The helper's C call completes, its results are copied back, then the first error is raised with its original value and traceback. `data.tree_sort` skips writing back its array if its length or element identities differ after the C call. A comparison error takes precedence over that borrow violation.
 
 ## Errors
 
 If a callback raises, CUI's call still completes: the frame ends, the input is consumed or not, the window presents. The error is then raised from the titan-cui call that ran the callback, with its original value and traceback (`raise nil` arrives as `"<no error object>"`, `raise false` as `false`). After the first failure, later callbacks of the same call are refused with a neutral answer, so no more of your code runs before the error reaches you; the next call runs callbacks normally. A paint function that raises leaves what it drew before the error; any clip rectangles it pushed are popped.
 
-For a scoped component (`begin_*`/`end_*`, or its closure form), a callback that fails inside `begin_*` makes titan-cui call CUI's end itself, exactly once, and raise from `begin_*`: do not call `end_*` then. A callback that fails inside `end_*` is raised after CUI's end and after the component's results (cells, flags of borrowed arrays) were written back. With the closure form, an error from the body prevents a deferred binding callback error from replacing the body error.
+For a scoped component (`begin_*`/`end_*`, or its closure form), a failed `begin_*` callback is re-raised by `begin_*`; titan-cui calls CUI's end itself only if CUI opened the scope: do not call `end_*` then. An `end_*` callback failure is raised after C end and eligible output write-back. It takes precedence over a changed borrow, but that array is not written back. With the closure form, an error from the body propagates unchanged: the scopes the body left open are ended without write-back, and callback errors of that cleanup are dropped.
 
 ## Refused callbacks
 
