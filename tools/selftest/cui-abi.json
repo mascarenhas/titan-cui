@@ -1,0 +1,3517 @@
+{
+  "enums": {
+    "<unnamed CUI_APP_POLL_READABLE>": {
+      "constants": [
+        {
+          "name": "CUI_APP_POLL_READABLE",
+          "value": 1
+        },
+        {
+          "name": "CUI_APP_POLL_WRITABLE",
+          "value": 2
+        },
+        {
+          "name": "CUI_APP_POLL_ERROR",
+          "value": 4
+        }
+      ],
+      "header": "cui_app.h"
+    },
+    "<unnamed CUI_APP_POLL_STOPPED>": {
+      "constants": [
+        {
+          "name": "CUI_APP_POLL_STOPPED",
+          "value": -1
+        },
+        {
+          "name": "CUI_APP_POLL_BEGIN",
+          "value": 0
+        },
+        {
+          "name": "CUI_APP_POLL_WAIT",
+          "value": 1
+        }
+      ],
+      "header": "cui_app.h"
+    },
+    "<unnamed CUI_CANVAS_ZOOMED>": {
+      "constants": [
+        {
+          "name": "CUI_CANVAS_ZOOMED",
+          "value": 1
+        },
+        {
+          "name": "CUI_CANVAS_FIT",
+          "value": 2
+        },
+        {
+          "name": "CUI_CANVAS_TOGGLED",
+          "value": 4
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_CHANGED>": {
+      "constants": [
+        {
+          "name": "CUI_CHANGED",
+          "value": 1
+        },
+        {
+          "name": "CUI_SUBMITTED",
+          "value": 2
+        },
+        {
+          "name": "CUI_FOCUSED",
+          "value": 4
+        },
+        {
+          "name": "CUI_BLURRED",
+          "value": 8
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_COMMENT_LIKE>": {
+      "constants": [
+        {
+          "name": "CUI_COMMENT_LIKE",
+          "value": 1
+        },
+        {
+          "name": "CUI_COMMENT_REPLY",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_COMPOSER_SEND>": {
+      "constants": [
+        {
+          "name": "CUI_COMPOSER_SEND",
+          "value": 1
+        },
+        {
+          "name": "CUI_COMPOSER_STOP",
+          "value": 2
+        },
+        {
+          "name": "CUI_COMPOSER_ATTACH",
+          "value": 4
+        },
+        {
+          "name": "CUI_COMPOSER_REMOVE",
+          "value": 8
+        },
+        {
+          "name": "CUI_COMPOSER_MODEL",
+          "value": 16
+        },
+        {
+          "name": "CUI_COMPOSER_RECORD",
+          "value": 32
+        },
+        {
+          "name": "CUI_COMPOSER_CANCEL",
+          "value": 64
+        },
+        {
+          "name": "CUI_COMPOSER_VOICE",
+          "value": 128
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_DIFF_IGNORE_EOL>": {
+      "constants": [
+        {
+          "name": "CUI_DIFF_IGNORE_EOL",
+          "value": 1
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_FONT_BODY>": {
+      "constants": [
+        {
+          "name": "CUI_FONT_BODY",
+          "value": 0
+        },
+        {
+          "name": "CUI_FONT_MEDIUM",
+          "value": 1
+        },
+        {
+          "name": "CUI_FONT_DISPLAY",
+          "value": 2
+        },
+        {
+          "name": "CUI_FONT_MONO",
+          "value": 3
+        },
+        {
+          "name": "CUI_FONT_ICONS",
+          "value": 4
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_FORMAT_CHANGED>": {
+      "constants": [
+        {
+          "name": "CUI_FORMAT_CHANGED",
+          "value": 1
+        },
+        {
+          "name": "CUI_FORMAT_LINK",
+          "value": 2
+        },
+        {
+          "name": "CUI_FORMAT_DELETE",
+          "value": 4
+        },
+        {
+          "name": "CUI_FORMAT_MORE",
+          "value": 8
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_PLAYER_TOGGLE>": {
+      "constants": [
+        {
+          "name": "CUI_PLAYER_TOGGLE",
+          "value": 1
+        },
+        {
+          "name": "CUI_PLAYER_PREV",
+          "value": 2
+        },
+        {
+          "name": "CUI_PLAYER_NEXT",
+          "value": 4
+        },
+        {
+          "name": "CUI_PLAYER_SEEK",
+          "value": 8
+        },
+        {
+          "name": "CUI_PLAYER_SPEED",
+          "value": 16
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_REGEX_ICASE>": {
+      "constants": [
+        {
+          "name": "CUI_REGEX_ICASE",
+          "value": 1
+        },
+        {
+          "name": "CUI_REGEX_MULTILINE",
+          "value": 2
+        },
+        {
+          "name": "CUI_REGEX_DOTALL",
+          "value": 4
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_RESPONSE_COPY>": {
+      "constants": [
+        {
+          "name": "CUI_RESPONSE_COPY",
+          "value": 1
+        },
+        {
+          "name": "CUI_RESPONSE_REGENERATE",
+          "value": 2
+        },
+        {
+          "name": "CUI_RESPONSE_UP",
+          "value": 4
+        },
+        {
+          "name": "CUI_RESPONSE_DOWN",
+          "value": 8
+        },
+        {
+          "name": "CUI_RESPONSE_SHARE",
+          "value": 16
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_SELECTION_NONE>": {
+      "constants": [
+        {
+          "name": "CUI_SELECTION_NONE",
+          "value": -1
+        },
+        {
+          "name": "CUI_SELECTION_CLEARED",
+          "value": -2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_SHADE_TEXT>": {
+      "constants": [
+        {
+          "name": "CUI_SHADE_TEXT",
+          "value": 0
+        },
+        {
+          "name": "CUI_SHADE_RRECT",
+          "value": 1
+        },
+        {
+          "name": "CUI_SHADE_SHADOW",
+          "value": 2
+        },
+        {
+          "name": "CUI_SHADE_IMAGE",
+          "value": 3
+        },
+        {
+          "name": "CUI_SHADE_SOLID",
+          "value": 4
+        },
+        {
+          "name": "CUI_SHADE_DITHER",
+          "value": 5
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_TOUR_NONE>": {
+      "constants": [
+        {
+          "name": "CUI_TOUR_NONE",
+          "value": 0
+        },
+        {
+          "name": "CUI_TOUR_NEXT",
+          "value": 1
+        },
+        {
+          "name": "CUI_TOUR_BACK",
+          "value": 2
+        },
+        {
+          "name": "CUI_TOUR_DONE",
+          "value": 3
+        },
+        {
+          "name": "CUI_TOUR_SKIPPED",
+          "value": 4
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_TREE_DROP_BEFORE>": {
+      "constants": [
+        {
+          "name": "CUI_TREE_DROP_BEFORE",
+          "value": 0
+        },
+        {
+          "name": "CUI_TREE_DROP_INSIDE",
+          "value": 1
+        },
+        {
+          "name": "CUI_TREE_DROP_AFTER",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_TREE_HAS_CHILDREN>": {
+      "constants": [
+        {
+          "name": "CUI_TREE_HAS_CHILDREN",
+          "value": 1
+        },
+        {
+          "name": "CUI_TREE_OPEN",
+          "value": 2
+        },
+        {
+          "name": "CUI_TREE_SELECTED",
+          "value": 4
+        },
+        {
+          "name": "CUI_TREE_LOADING",
+          "value": 8
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_VOICE_SESSION_MUTE>": {
+      "constants": [
+        {
+          "name": "CUI_VOICE_SESSION_MUTE",
+          "value": 1
+        },
+        {
+          "name": "CUI_VOICE_SESSION_END",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "<unnamed CUI_WELL_CHANGED>": {
+      "constants": [
+        {
+          "name": "CUI_WELL_CHANGED",
+          "value": 1
+        },
+        {
+          "name": "CUI_WELL_ACTION",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_accent": {
+      "constants": [
+        {
+          "name": "CUI_ACCENT_NEUTRAL",
+          "value": 0
+        },
+        {
+          "name": "CUI_ACCENT_VIOLET",
+          "value": 1
+        },
+        {
+          "name": "CUI_ACCENT_BLUE",
+          "value": 2
+        },
+        {
+          "name": "CUI_ACCENT_GREEN",
+          "value": 3
+        },
+        {
+          "name": "CUI_ACCENT_AMBER",
+          "value": 4
+        },
+        {
+          "name": "CUI_ACCENT_ORANGE",
+          "value": 5
+        },
+        {
+          "name": "CUI_ACCENT_CORAL",
+          "value": 6
+        },
+        {
+          "name": "CUI_ACCENT_ROSE",
+          "value": 7
+        },
+        {
+          "name": "CUI_ACCENT_COUNT",
+          "value": 8
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_align": {
+      "constants": [
+        {
+          "name": "CUI_ALIGN_DEFAULT",
+          "value": 0
+        },
+        {
+          "name": "CUI_ALIGN_START",
+          "value": 1
+        },
+        {
+          "name": "CUI_ALIGN_CENTER",
+          "value": 2
+        },
+        {
+          "name": "CUI_ALIGN_END",
+          "value": 3
+        },
+        {
+          "name": "CUI_ALIGN_STRETCH",
+          "value": 4
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_annotation_kind": {
+      "constants": [
+        {
+          "name": "CUI_ANNOTATION_X",
+          "value": 0
+        },
+        {
+          "name": "CUI_ANNOTATION_Y",
+          "value": 1
+        },
+        {
+          "name": "CUI_ANNOTATION_POINT",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_axis_units": {
+      "constants": [
+        {
+          "name": "CUI_AXIS_NUMBER",
+          "value": 0
+        },
+        {
+          "name": "CUI_AXIS_HOURS",
+          "value": 1
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_board_cap": {
+      "constants": [
+        {
+          "name": "CUI_BOARD_CAP_NONE",
+          "value": 0
+        },
+        {
+          "name": "CUI_BOARD_CAP_ARROW",
+          "value": 1
+        },
+        {
+          "name": "CUI_BOARD_CAP_DOT",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_board_dash": {
+      "constants": [
+        {
+          "name": "CUI_BOARD_SOLID",
+          "value": 0
+        },
+        {
+          "name": "CUI_BOARD_DASHED",
+          "value": 1
+        },
+        {
+          "name": "CUI_BOARD_DOTTED",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_board_path": {
+      "constants": [
+        {
+          "name": "CUI_BOARD_CURVE",
+          "value": 0
+        },
+        {
+          "name": "CUI_BOARD_STRAIGHT",
+          "value": 1
+        },
+        {
+          "name": "CUI_BOARD_ELBOW",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_button_variant": {
+      "constants": [
+        {
+          "name": "CUI_BUTTON_DEFAULT",
+          "value": 0
+        },
+        {
+          "name": "CUI_BUTTON_SECONDARY",
+          "value": 1
+        },
+        {
+          "name": "CUI_BUTTON_PRIMARY",
+          "value": 2
+        },
+        {
+          "name": "CUI_BUTTON_OUTLINE",
+          "value": 3
+        },
+        {
+          "name": "CUI_BUTTON_GHOST",
+          "value": 4
+        },
+        {
+          "name": "CUI_BUTTON_DANGER",
+          "value": 5
+        },
+        {
+          "name": "CUI_BUTTON_LINK",
+          "value": 6
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_control_size": {
+      "constants": [
+        {
+          "name": "CUI_SIZE_MD",
+          "value": 0
+        },
+        {
+          "name": "CUI_SIZE_SM",
+          "value": 1
+        },
+        {
+          "name": "CUI_SIZE_LG",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_cursor": {
+      "constants": [
+        {
+          "name": "CUI_CURSOR_ARROW",
+          "value": 0
+        },
+        {
+          "name": "CUI_CURSOR_HAND",
+          "value": 1
+        },
+        {
+          "name": "CUI_CURSOR_TEXT",
+          "value": 2
+        },
+        {
+          "name": "CUI_CURSOR_RESIZE_EW",
+          "value": 3
+        },
+        {
+          "name": "CUI_CURSOR_RESIZE_NS",
+          "value": 4
+        },
+        {
+          "name": "CUI_CURSOR_MOVE",
+          "value": 5
+        },
+        {
+          "name": "CUI_CURSOR_NOT_ALLOWED",
+          "value": 6
+        },
+        {
+          "name": "CUI_CURSOR_COUNT",
+          "value": 7
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_curve_mode": {
+      "constants": [
+        {
+          "name": "CUI_CURVE_SMOOTH",
+          "value": 0
+        },
+        {
+          "name": "CUI_CURVE_FREE",
+          "value": 1
+        },
+        {
+          "name": "CUI_CURVE_LINEAR",
+          "value": 2
+        },
+        {
+          "name": "CUI_CURVE_STEP",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_diff_mode": {
+      "constants": [
+        {
+          "name": "CUI_DIFF_SPLIT",
+          "value": 0
+        },
+        {
+          "name": "CUI_DIFF_INLINE",
+          "value": 1
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_diff_row_kind": {
+      "constants": [
+        {
+          "name": "CUI_DIFF_ROW_SAME",
+          "value": 0
+        },
+        {
+          "name": "CUI_DIFF_ROW_REMOVED",
+          "value": 1
+        },
+        {
+          "name": "CUI_DIFF_ROW_ADDED",
+          "value": 2
+        },
+        {
+          "name": "CUI_DIFF_ROW_CHANGED",
+          "value": 3
+        },
+        {
+          "name": "CUI_DIFF_ROW_FOLD",
+          "value": 4
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_dir": {
+      "constants": [
+        {
+          "name": "CUI_COLUMN",
+          "value": 0
+        },
+        {
+          "name": "CUI_ROW",
+          "value": 1
+        },
+        {
+          "name": "CUI_STACK",
+          "value": 2
+        },
+        {
+          "name": "CUI_GRID",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_direction": {
+      "constants": [
+        {
+          "name": "CUI_DIRECTION_INHERIT",
+          "value": 0
+        },
+        {
+          "name": "CUI_DIRECTION_LTR",
+          "value": 1
+        },
+        {
+          "name": "CUI_DIRECTION_RTL",
+          "value": 2
+        },
+        {
+          "name": "CUI_DIRECTION_AUTO",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_elevation": {
+      "constants": [
+        {
+          "name": "CUI_ELEVATION_NONE",
+          "value": 0
+        },
+        {
+          "name": "CUI_ELEVATION_RESTING",
+          "value": 1
+        },
+        {
+          "name": "CUI_ELEVATION_RAISED",
+          "value": 2
+        },
+        {
+          "name": "CUI_ELEVATION_FLOATING",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_file_dialog_kind": {
+      "constants": [
+        {
+          "name": "CUI_FILE_OPEN",
+          "value": 0
+        },
+        {
+          "name": "CUI_FILE_SAVE",
+          "value": 1
+        },
+        {
+          "name": "CUI_FILE_FOLDER",
+          "value": 2
+        }
+      ],
+      "header": "cui_app.h"
+    },
+    "cui_format_align": {
+      "constants": [
+        {
+          "name": "CUI_FORMAT_ALIGN_LEFT",
+          "value": 0
+        },
+        {
+          "name": "CUI_FORMAT_ALIGN_CENTER",
+          "value": 1
+        },
+        {
+          "name": "CUI_FORMAT_ALIGN_RIGHT",
+          "value": 2
+        },
+        {
+          "name": "CUI_FORMAT_ALIGN_JUSTIFY",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_format_list": {
+      "constants": [
+        {
+          "name": "CUI_FORMAT_LIST_NONE",
+          "value": 0
+        },
+        {
+          "name": "CUI_FORMAT_LIST_BULLETS",
+          "value": 1
+        },
+        {
+          "name": "CUI_FORMAT_LIST_NUMBERS",
+          "value": 2
+        },
+        {
+          "name": "CUI_FORMAT_LIST_CHECKS",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_gantt_state": {
+      "constants": [
+        {
+          "name": "CUI_GANTT_AUTO",
+          "value": 0
+        },
+        {
+          "name": "CUI_GANTT_DONE",
+          "value": 1
+        },
+        {
+          "name": "CUI_GANTT_ACTIVE",
+          "value": 2
+        },
+        {
+          "name": "CUI_GANTT_PLANNED",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_gauge_style": {
+      "constants": [
+        {
+          "name": "CUI_GAUGE_AUTO",
+          "value": 0
+        },
+        {
+          "name": "CUI_GAUGE_ARC",
+          "value": 1
+        },
+        {
+          "name": "CUI_GAUGE_SEGMENTS",
+          "value": 2
+        },
+        {
+          "name": "CUI_GAUGE_RING",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_gradient_track": {
+      "constants": [
+        {
+          "name": "CUI_GRADIENT_HUE",
+          "value": 0
+        },
+        {
+          "name": "CUI_GRADIENT_TEMPERATURE",
+          "value": 1
+        },
+        {
+          "name": "CUI_GRADIENT_OPACITY",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_http_method": {
+      "constants": [
+        {
+          "name": "CUI_HTTP_GET",
+          "value": 0
+        },
+        {
+          "name": "CUI_HTTP_POST",
+          "value": 1
+        },
+        {
+          "name": "CUI_HTTP_PUT",
+          "value": 2
+        },
+        {
+          "name": "CUI_HTTP_PATCH",
+          "value": 3
+        },
+        {
+          "name": "CUI_HTTP_DELETE",
+          "value": 4
+        },
+        {
+          "name": "CUI_HTTP_HEAD",
+          "value": 5
+        },
+        {
+          "name": "CUI_HTTP_OPTIONS",
+          "value": 6
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_input_event_kind": {
+      "constants": [
+        {
+          "name": "CUI_INPUT_MOUSE_MOVE",
+          "value": 0
+        },
+        {
+          "name": "CUI_INPUT_MOUSE_BUTTON",
+          "value": 1
+        },
+        {
+          "name": "CUI_INPUT_MOUSE_LEAVE",
+          "value": 2
+        },
+        {
+          "name": "CUI_INPUT_SCROLL",
+          "value": 3
+        },
+        {
+          "name": "CUI_INPUT_KEY",
+          "value": 4
+        },
+        {
+          "name": "CUI_INPUT_TEXT",
+          "value": 5
+        },
+        {
+          "name": "CUI_INPUT_FOCUS",
+          "value": 6
+        },
+        {
+          "name": "CUI_INPUT_TOUCH",
+          "value": 7
+        },
+        {
+          "name": "CUI_INPUT_TOUCH_MOVE",
+          "value": 8
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_job_status": {
+      "constants": [
+        {
+          "name": "CUI_JOB_PENDING",
+          "value": 0
+        },
+        {
+          "name": "CUI_JOB_RUNNING",
+          "value": 1
+        },
+        {
+          "name": "CUI_JOB_PASSED",
+          "value": 2
+        },
+        {
+          "name": "CUI_JOB_FAILED",
+          "value": 3
+        },
+        {
+          "name": "CUI_JOB_SKIPPED",
+          "value": 4
+        },
+        {
+          "name": "CUI_JOB_CANCELED",
+          "value": 5
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_justify": {
+      "constants": [
+        {
+          "name": "CUI_JUSTIFY_START",
+          "value": 0
+        },
+        {
+          "name": "CUI_JUSTIFY_CENTER",
+          "value": 1
+        },
+        {
+          "name": "CUI_JUSTIFY_END",
+          "value": 2
+        },
+        {
+          "name": "CUI_JUSTIFY_BETWEEN",
+          "value": 3
+        },
+        {
+          "name": "CUI_JUSTIFY_AROUND",
+          "value": 4
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_key": {
+      "constants": [
+        {
+          "name": "CUI_KEY_NONE",
+          "value": 0
+        },
+        {
+          "name": "CUI_KEY_TAB",
+          "value": 1
+        },
+        {
+          "name": "CUI_KEY_ENTER",
+          "value": 2
+        },
+        {
+          "name": "CUI_KEY_ESCAPE",
+          "value": 3
+        },
+        {
+          "name": "CUI_KEY_BACKSPACE",
+          "value": 4
+        },
+        {
+          "name": "CUI_KEY_DELETE",
+          "value": 5
+        },
+        {
+          "name": "CUI_KEY_SPACE",
+          "value": 6
+        },
+        {
+          "name": "CUI_KEY_LEFT",
+          "value": 7
+        },
+        {
+          "name": "CUI_KEY_RIGHT",
+          "value": 8
+        },
+        {
+          "name": "CUI_KEY_UP",
+          "value": 9
+        },
+        {
+          "name": "CUI_KEY_DOWN",
+          "value": 10
+        },
+        {
+          "name": "CUI_KEY_HOME",
+          "value": 11
+        },
+        {
+          "name": "CUI_KEY_END",
+          "value": 12
+        },
+        {
+          "name": "CUI_KEY_PAGE_UP",
+          "value": 13
+        },
+        {
+          "name": "CUI_KEY_PAGE_DOWN",
+          "value": 14
+        },
+        {
+          "name": "CUI_KEY_A",
+          "value": 15
+        },
+        {
+          "name": "CUI_KEY_B",
+          "value": 16
+        },
+        {
+          "name": "CUI_KEY_C",
+          "value": 17
+        },
+        {
+          "name": "CUI_KEY_D",
+          "value": 18
+        },
+        {
+          "name": "CUI_KEY_E",
+          "value": 19
+        },
+        {
+          "name": "CUI_KEY_F",
+          "value": 20
+        },
+        {
+          "name": "CUI_KEY_G",
+          "value": 21
+        },
+        {
+          "name": "CUI_KEY_H",
+          "value": 22
+        },
+        {
+          "name": "CUI_KEY_I",
+          "value": 23
+        },
+        {
+          "name": "CUI_KEY_J",
+          "value": 24
+        },
+        {
+          "name": "CUI_KEY_K",
+          "value": 25
+        },
+        {
+          "name": "CUI_KEY_L",
+          "value": 26
+        },
+        {
+          "name": "CUI_KEY_M",
+          "value": 27
+        },
+        {
+          "name": "CUI_KEY_N",
+          "value": 28
+        },
+        {
+          "name": "CUI_KEY_O",
+          "value": 29
+        },
+        {
+          "name": "CUI_KEY_P",
+          "value": 30
+        },
+        {
+          "name": "CUI_KEY_Q",
+          "value": 31
+        },
+        {
+          "name": "CUI_KEY_R",
+          "value": 32
+        },
+        {
+          "name": "CUI_KEY_S",
+          "value": 33
+        },
+        {
+          "name": "CUI_KEY_T",
+          "value": 34
+        },
+        {
+          "name": "CUI_KEY_U",
+          "value": 35
+        },
+        {
+          "name": "CUI_KEY_V",
+          "value": 36
+        },
+        {
+          "name": "CUI_KEY_W",
+          "value": 37
+        },
+        {
+          "name": "CUI_KEY_X",
+          "value": 38
+        },
+        {
+          "name": "CUI_KEY_Y",
+          "value": 39
+        },
+        {
+          "name": "CUI_KEY_Z",
+          "value": 40
+        },
+        {
+          "name": "CUI_KEY_0",
+          "value": 41
+        },
+        {
+          "name": "CUI_KEY_1",
+          "value": 42
+        },
+        {
+          "name": "CUI_KEY_2",
+          "value": 43
+        },
+        {
+          "name": "CUI_KEY_3",
+          "value": 44
+        },
+        {
+          "name": "CUI_KEY_4",
+          "value": 45
+        },
+        {
+          "name": "CUI_KEY_5",
+          "value": 46
+        },
+        {
+          "name": "CUI_KEY_6",
+          "value": 47
+        },
+        {
+          "name": "CUI_KEY_7",
+          "value": 48
+        },
+        {
+          "name": "CUI_KEY_8",
+          "value": 49
+        },
+        {
+          "name": "CUI_KEY_9",
+          "value": 50
+        },
+        {
+          "name": "CUI_KEY_MINUS",
+          "value": 51
+        },
+        {
+          "name": "CUI_KEY_EQUAL",
+          "value": 52
+        },
+        {
+          "name": "CUI_KEY_COMMA",
+          "value": 53
+        },
+        {
+          "name": "CUI_KEY_PERIOD",
+          "value": 54
+        },
+        {
+          "name": "CUI_KEY_SLASH",
+          "value": 55
+        },
+        {
+          "name": "CUI_KEY_F1",
+          "value": 56
+        },
+        {
+          "name": "CUI_KEY_F2",
+          "value": 57
+        },
+        {
+          "name": "CUI_KEY_F3",
+          "value": 58
+        },
+        {
+          "name": "CUI_KEY_F4",
+          "value": 59
+        },
+        {
+          "name": "CUI_KEY_F5",
+          "value": 60
+        },
+        {
+          "name": "CUI_KEY_F6",
+          "value": 61
+        },
+        {
+          "name": "CUI_KEY_F7",
+          "value": 62
+        },
+        {
+          "name": "CUI_KEY_F8",
+          "value": 63
+        },
+        {
+          "name": "CUI_KEY_F9",
+          "value": 64
+        },
+        {
+          "name": "CUI_KEY_F10",
+          "value": 65
+        },
+        {
+          "name": "CUI_KEY_F11",
+          "value": 66
+        },
+        {
+          "name": "CUI_KEY_F12",
+          "value": 67
+        },
+        {
+          "name": "CUI_KEY_LEFT_BRACKET",
+          "value": 68
+        },
+        {
+          "name": "CUI_KEY_RIGHT_BRACKET",
+          "value": 69
+        },
+        {
+          "name": "CUI_KEY_SEMICOLON",
+          "value": 70
+        },
+        {
+          "name": "CUI_KEY_APOSTROPHE",
+          "value": 71
+        },
+        {
+          "name": "CUI_KEY_BACKSLASH",
+          "value": 72
+        },
+        {
+          "name": "CUI_KEY_GRAVE",
+          "value": 73
+        },
+        {
+          "name": "CUI_KEY_COUNT",
+          "value": 74
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_loader_style": {
+      "constants": [
+        {
+          "name": "CUI_LOADER_DOTS",
+          "value": 0
+        },
+        {
+          "name": "CUI_LOADER_BARS",
+          "value": 1
+        },
+        {
+          "name": "CUI_LOADER_PULSE",
+          "value": 2
+        },
+        {
+          "name": "CUI_LOADER_ORBIT",
+          "value": 3
+        },
+        {
+          "name": "CUI_LOADER_GRID",
+          "value": 4
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_log_level": {
+      "constants": [
+        {
+          "name": "CUI_LOG_TRACE",
+          "value": 0
+        },
+        {
+          "name": "CUI_LOG_DEBUG",
+          "value": 1
+        },
+        {
+          "name": "CUI_LOG_INFO",
+          "value": 2
+        },
+        {
+          "name": "CUI_LOG_WARN",
+          "value": 3
+        },
+        {
+          "name": "CUI_LOG_ERROR",
+          "value": 4
+        },
+        {
+          "name": "CUI_LOG_LEVEL_COUNT",
+          "value": 5
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_mod": {
+      "constants": [
+        {
+          "name": "CUI_MOD_SHIFT",
+          "value": 1
+        },
+        {
+          "name": "CUI_MOD_CTRL",
+          "value": 2
+        },
+        {
+          "name": "CUI_MOD_ALT",
+          "value": 4
+        },
+        {
+          "name": "CUI_MOD_SUPER",
+          "value": 8
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_mouse_button": {
+      "constants": [
+        {
+          "name": "CUI_MOUSE_LEFT",
+          "value": 0
+        },
+        {
+          "name": "CUI_MOUSE_RIGHT",
+          "value": 1
+        },
+        {
+          "name": "CUI_MOUSE_MIDDLE",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_placement": {
+      "constants": [
+        {
+          "name": "CUI_PLACE_BOTTOM_START",
+          "value": 0
+        },
+        {
+          "name": "CUI_PLACE_BOTTOM",
+          "value": 1
+        },
+        {
+          "name": "CUI_PLACE_BOTTOM_END",
+          "value": 2
+        },
+        {
+          "name": "CUI_PLACE_TOP_START",
+          "value": 3
+        },
+        {
+          "name": "CUI_PLACE_TOP",
+          "value": 4
+        },
+        {
+          "name": "CUI_PLACE_TOP_END",
+          "value": 5
+        },
+        {
+          "name": "CUI_PLACE_RIGHT_START",
+          "value": 6
+        },
+        {
+          "name": "CUI_PLACE_LEFT_START",
+          "value": 7
+        },
+        {
+          "name": "CUI_PLACE_RIGHT",
+          "value": 8
+        },
+        {
+          "name": "CUI_PLACE_LEFT",
+          "value": 9
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_query_type": {
+      "constants": [
+        {
+          "name": "CUI_QUERY_TEXT",
+          "value": 0
+        },
+        {
+          "name": "CUI_QUERY_NUMBER",
+          "value": 1
+        },
+        {
+          "name": "CUI_QUERY_CHOICE",
+          "value": 2
+        },
+        {
+          "name": "CUI_QUERY_BOOL",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_renderer_kind": {
+      "constants": [
+        {
+          "name": "CUI_RENDERER_AUTO",
+          "value": 0
+        },
+        {
+          "name": "CUI_RENDERER_OPENGL",
+          "value": 1
+        },
+        {
+          "name": "CUI_RENDERER_SOFTWARE",
+          "value": 2
+        },
+        {
+          "name": "CUI_RENDERER_GPU",
+          "value": 3
+        }
+      ],
+      "header": "cui_app.h"
+    },
+    "cui_severity": {
+      "constants": [
+        {
+          "name": "CUI_SEVERITY_ERROR",
+          "value": 0
+        },
+        {
+          "name": "CUI_SEVERITY_WARNING",
+          "value": 1
+        },
+        {
+          "name": "CUI_SEVERITY_INFO",
+          "value": 2
+        },
+        {
+          "name": "CUI_SEVERITY_HINT",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_side": {
+      "constants": [
+        {
+          "name": "CUI_SIDE_RIGHT",
+          "value": 0
+        },
+        {
+          "name": "CUI_SIDE_LEFT",
+          "value": 1
+        },
+        {
+          "name": "CUI_SIDE_BOTTOM",
+          "value": 2
+        },
+        {
+          "name": "CUI_SIDE_TOP",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_size_kind": {
+      "constants": [
+        {
+          "name": "CUI_SIZE_FIT",
+          "value": 0
+        },
+        {
+          "name": "CUI_SIZE_GROW",
+          "value": 1
+        },
+        {
+          "name": "CUI_SIZE_FIXED",
+          "value": 2
+        },
+        {
+          "name": "CUI_SIZE_PERCENT",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_spinner_style": {
+      "constants": [
+        {
+          "name": "CUI_SPINNER_ARC",
+          "value": 0
+        },
+        {
+          "name": "CUI_SPINNER_COMET",
+          "value": 1
+        },
+        {
+          "name": "CUI_SPINNER_DOT_MATRIX",
+          "value": 2
+        },
+        {
+          "name": "CUI_SPINNER_FILL_DRAIN",
+          "value": 3
+        },
+        {
+          "name": "CUI_SPINNER_RADAR",
+          "value": 4
+        },
+        {
+          "name": "CUI_SPINNER_RIPPLE",
+          "value": 5
+        },
+        {
+          "name": "CUI_SPINNER_UPLOAD",
+          "value": 6
+        },
+        {
+          "name": "CUI_SPINNER_DOWNLOAD",
+          "value": 7
+        },
+        {
+          "name": "CUI_SPINNER_TRANSFER",
+          "value": 8
+        },
+        {
+          "name": "CUI_SPINNER_ORBIT",
+          "value": 9
+        },
+        {
+          "name": "CUI_SPINNER_BOUNCE",
+          "value": 10
+        },
+        {
+          "name": "CUI_SPINNER_SCAN",
+          "value": 11
+        },
+        {
+          "name": "CUI_SPINNER_PULSE",
+          "value": 12
+        },
+        {
+          "name": "CUI_SPINNER_SPIRAL",
+          "value": 13
+        },
+        {
+          "name": "CUI_SPINNER_PLASMA",
+          "value": 14
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_status": {
+      "constants": [
+        {
+          "name": "CUI_STATUS_IDLE",
+          "value": 0
+        },
+        {
+          "name": "CUI_STATUS_BUSY",
+          "value": 1
+        },
+        {
+          "name": "CUI_STATUS_SUCCESS",
+          "value": 2
+        },
+        {
+          "name": "CUI_STATUS_ERROR",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_sw_format": {
+      "constants": [
+        {
+          "name": "CUI_SW_RGBA",
+          "value": 0
+        },
+        {
+          "name": "CUI_SW_BGRA",
+          "value": 1
+        }
+      ],
+      "header": "cui_render.h"
+    },
+    "cui_tabs_variant": {
+      "constants": [
+        {
+          "name": "CUI_TABS_UNDERLINE",
+          "value": 0
+        },
+        {
+          "name": "CUI_TABS_PILL",
+          "value": 1
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_tag_status": {
+      "constants": [
+        {
+          "name": "CUI_TAG_PENDING",
+          "value": 0
+        },
+        {
+          "name": "CUI_TAG_IN_PROGRESS",
+          "value": 1
+        },
+        {
+          "name": "CUI_TAG_SUBMITTED",
+          "value": 2
+        },
+        {
+          "name": "CUI_TAG_IN_REVIEW",
+          "value": 3
+        },
+        {
+          "name": "CUI_TAG_SUCCESS",
+          "value": 4
+        },
+        {
+          "name": "CUI_TAG_FAILED",
+          "value": 5
+        },
+        {
+          "name": "CUI_TAG_EXPIRED",
+          "value": 6
+        },
+        {
+          "name": "CUI_TAG_CUSTOM",
+          "value": 7
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_task_status": {
+      "constants": [
+        {
+          "name": "CUI_TASK_PENDING",
+          "value": 0
+        },
+        {
+          "name": "CUI_TASK_RUNNING",
+          "value": 1
+        },
+        {
+          "name": "CUI_TASK_DONE",
+          "value": 2
+        },
+        {
+          "name": "CUI_TASK_FAILED",
+          "value": 3
+        },
+        {
+          "name": "CUI_TASK_SKIPPED",
+          "value": 4
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_text_align": {
+      "constants": [
+        {
+          "name": "CUI_TEXT_START",
+          "value": 0
+        },
+        {
+          "name": "CUI_TEXT_CENTER",
+          "value": 1
+        },
+        {
+          "name": "CUI_TEXT_RIGHT",
+          "value": 2
+        },
+        {
+          "name": "CUI_TEXT_LEFT",
+          "value": 3
+        },
+        {
+          "name": "CUI_TEXT_END",
+          "value": 4
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_texture_format": {
+      "constants": [
+        {
+          "name": "CUI_TEXTURE_R8",
+          "value": 1
+        },
+        {
+          "name": "CUI_TEXTURE_RGBA8",
+          "value": 4
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_theme_mode": {
+      "constants": [
+        {
+          "name": "CUI_THEME_LIGHT",
+          "value": 0
+        },
+        {
+          "name": "CUI_THEME_DARK",
+          "value": 1
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_timeline_ruler": {
+      "constants": [
+        {
+          "name": "CUI_TIMELINE_FRAMES",
+          "value": 0
+        },
+        {
+          "name": "CUI_TIMELINE_SECONDS",
+          "value": 1
+        },
+        {
+          "name": "CUI_TIMELINE_TIMECODE",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_title_bar_hit": {
+      "constants": [
+        {
+          "name": "CUI_TITLE_BAR_NONE",
+          "value": 0
+        },
+        {
+          "name": "CUI_TITLE_BAR_CAPTION",
+          "value": 1
+        },
+        {
+          "name": "CUI_TITLE_BAR_MAXIMIZE",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_token": {
+      "constants": [
+        {
+          "name": "CUI_TOKEN_NONE",
+          "value": 0
+        },
+        {
+          "name": "CUI_TOKEN_BACKGROUND",
+          "value": 1
+        },
+        {
+          "name": "CUI_TOKEN_SURFACE",
+          "value": 2
+        },
+        {
+          "name": "CUI_TOKEN_SURFACE_RAISED",
+          "value": 3
+        },
+        {
+          "name": "CUI_TOKEN_SURFACE_MUTED",
+          "value": 4
+        },
+        {
+          "name": "CUI_TOKEN_FOREGROUND",
+          "value": 5
+        },
+        {
+          "name": "CUI_TOKEN_TEXT_SECONDARY",
+          "value": 6
+        },
+        {
+          "name": "CUI_TOKEN_TEXT_MUTED",
+          "value": 7
+        },
+        {
+          "name": "CUI_TOKEN_BORDER",
+          "value": 8
+        },
+        {
+          "name": "CUI_TOKEN_BORDER_SUBTLE",
+          "value": 9
+        },
+        {
+          "name": "CUI_TOKEN_BORDER_STRONG",
+          "value": 10
+        },
+        {
+          "name": "CUI_TOKEN_ACCENT",
+          "value": 11
+        },
+        {
+          "name": "CUI_TOKEN_ACCENT_STRONG",
+          "value": 12
+        },
+        {
+          "name": "CUI_TOKEN_ACCENT_SUBTLE",
+          "value": 13
+        },
+        {
+          "name": "CUI_TOKEN_ACCENT_FOREGROUND",
+          "value": 14
+        },
+        {
+          "name": "CUI_TOKEN_SUCCESS",
+          "value": 15
+        },
+        {
+          "name": "CUI_TOKEN_WARNING",
+          "value": 16
+        },
+        {
+          "name": "CUI_TOKEN_DANGER",
+          "value": 17
+        },
+        {
+          "name": "CUI_TOKEN_INFO",
+          "value": 18
+        },
+        {
+          "name": "CUI_TOKEN_CONTROL_ON",
+          "value": 19
+        },
+        {
+          "name": "CUI_TOKEN_CONTROL_GLYPH",
+          "value": 20
+        },
+        {
+          "name": "CUI_TOKEN_CONTROL_TRACK",
+          "value": 21
+        },
+        {
+          "name": "CUI_TOKEN_CONTROL_TRACK_HOVER",
+          "value": 22
+        },
+        {
+          "name": "CUI_TOKEN_CONTROL_THUMB",
+          "value": 23
+        },
+        {
+          "name": "CUI_TOKEN_CONTROL_THUMB_ON",
+          "value": 24
+        },
+        {
+          "name": "CUI_TOKEN_HOVER",
+          "value": 25
+        },
+        {
+          "name": "CUI_TOKEN_ACTIVE",
+          "value": 26
+        },
+        {
+          "name": "CUI_TOKEN_SCRIM",
+          "value": 27
+        },
+        {
+          "name": "CUI_TOKEN_FOCUS_RING",
+          "value": 28
+        },
+        {
+          "name": "CUI_TOKEN_SERIES_1",
+          "value": 29
+        },
+        {
+          "name": "CUI_TOKEN_SERIES_2",
+          "value": 30
+        },
+        {
+          "name": "CUI_TOKEN_SERIES_3",
+          "value": 31
+        },
+        {
+          "name": "CUI_TOKEN_SERIES_4",
+          "value": 32
+        },
+        {
+          "name": "CUI_TOKEN_SERIES_5",
+          "value": 33
+        },
+        {
+          "name": "CUI_TOKEN_SERIES_6",
+          "value": 34
+        },
+        {
+          "name": "CUI_TOKEN_COUNT",
+          "value": 35
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_tone": {
+      "constants": [
+        {
+          "name": "CUI_TONE_NEUTRAL",
+          "value": 0
+        },
+        {
+          "name": "CUI_TONE_INFO",
+          "value": 1
+        },
+        {
+          "name": "CUI_TONE_SUCCESS",
+          "value": 2
+        },
+        {
+          "name": "CUI_TONE_WARNING",
+          "value": 3
+        },
+        {
+          "name": "CUI_TONE_DANGER",
+          "value": 4
+        },
+        {
+          "name": "CUI_TONE_VIOLET",
+          "value": 5
+        },
+        {
+          "name": "CUI_TONE_TEAL",
+          "value": 6
+        },
+        {
+          "name": "CUI_TONE_ROSE",
+          "value": 7
+        },
+        {
+          "name": "CUI_TONE_ACCENT",
+          "value": 8
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_toolbar_style": {
+      "constants": [
+        {
+          "name": "CUI_TOOLBAR_PLAIN",
+          "value": 0
+        },
+        {
+          "name": "CUI_TOOLBAR_GROUPED",
+          "value": 1
+        },
+        {
+          "name": "CUI_TOOLBAR_FLOATING",
+          "value": 2
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_voice_owner": {
+      "constants": [
+        {
+          "name": "CUI_VOICE_YOU",
+          "value": 0
+        },
+        {
+          "name": "CUI_VOICE_REPLY",
+          "value": 1
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_voice_state": {
+      "constants": [
+        {
+          "name": "CUI_VOICE_IDLE",
+          "value": 0
+        },
+        {
+          "name": "CUI_VOICE_LISTENING",
+          "value": 1
+        },
+        {
+          "name": "CUI_VOICE_THINKING",
+          "value": 2
+        },
+        {
+          "name": "CUI_VOICE_SPEAKING",
+          "value": 3
+        },
+        {
+          "name": "CUI_VOICE_MUTED",
+          "value": 4
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_window_backdrop": {
+      "constants": [
+        {
+          "name": "CUI_BACKDROP_NONE",
+          "value": 0
+        },
+        {
+          "name": "CUI_BACKDROP_TRANSLUCENT",
+          "value": 1
+        },
+        {
+          "name": "CUI_BACKDROP_BLUR",
+          "value": 2
+        },
+        {
+          "name": "CUI_BACKDROP_BLUR_ALWAYS",
+          "value": 3
+        },
+        {
+          "name": "CUI_BACKDROP_WINDOW",
+          "value": 4
+        },
+        {
+          "name": "CUI_BACKDROP_SIDEBAR",
+          "value": 5
+        },
+        {
+          "name": "CUI_BACKDROP_POPOVER",
+          "value": 6
+        }
+      ],
+      "header": "cui_app.h"
+    },
+    "cui_window_button": {
+      "constants": [
+        {
+          "name": "CUI_WINDOW_BUTTON_MINIMIZE",
+          "value": 0
+        },
+        {
+          "name": "CUI_WINDOW_BUTTON_MAXIMIZE",
+          "value": 1
+        },
+        {
+          "name": "CUI_WINDOW_BUTTON_RESTORE",
+          "value": 2
+        },
+        {
+          "name": "CUI_WINDOW_BUTTON_CLOSE",
+          "value": 3
+        }
+      ],
+      "header": "cui.h"
+    },
+    "cui_window_state": {
+      "constants": [
+        {
+          "name": "CUI_WINDOW_NORMAL",
+          "value": 0
+        },
+        {
+          "name": "CUI_WINDOW_MAXIMIZED",
+          "value": 1
+        },
+        {
+          "name": "CUI_WINDOW_MINIMIZED",
+          "value": 2
+        }
+      ],
+      "header": "cui_app.h"
+    }
+  },
+  "functions": {
+    "cui_checkbox_ex": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "label",
+          "type": "const char *"
+        },
+        {
+          "name": "value",
+          "type": "bool *"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_check_opts *"
+        }
+      ],
+      "returns": "bool",
+      "variadic": false
+    },
+    "cui_curve_editor_ex": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "keys",
+          "type": "cui_curve_key *"
+        },
+        {
+          "name": "count",
+          "type": "int *"
+        },
+        {
+          "name": "capacity",
+          "type": "int"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_curve_opts *"
+        }
+      ],
+      "returns": "cui_curve_result",
+      "variadic": false
+    },
+    "cui_curve_eval": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "keys",
+          "type": "const cui_curve_key *"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "name": "x",
+          "type": "float"
+        }
+      ],
+      "returns": "float",
+      "variadic": false
+    },
+    "cui_diff_compute": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "old_text",
+          "type": "const char *"
+        },
+        {
+          "name": "old_len",
+          "type": "size_t"
+        },
+        {
+          "name": "new_text",
+          "type": "const char *"
+        },
+        {
+          "name": "new_len",
+          "type": "size_t"
+        },
+        {
+          "name": "flags",
+          "type": "unsigned int"
+        },
+        {
+          "name": "hunks",
+          "type": "cui_diff_hunk *"
+        },
+        {
+          "name": "cap",
+          "type": "int"
+        },
+        {
+          "name": "stats",
+          "type": "cui_diff_stats *"
+        }
+      ],
+      "returns": "int",
+      "variadic": false
+    },
+    "cui_dot_chart_ex": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "series",
+          "type": "const cui_dot_series *"
+        },
+        {
+          "name": "series_count",
+          "type": "int"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_dot_chart_opts *"
+        }
+      ],
+      "returns": "cui_dot_chart_result",
+      "variadic": false
+    },
+    "cui_event_track_ex": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "times",
+          "type": "double *"
+        },
+        {
+          "name": "count",
+          "type": "int *"
+        },
+        {
+          "name": "capacity",
+          "type": "int"
+        },
+        {
+          "name": "min",
+          "type": "double"
+        },
+        {
+          "name": "max",
+          "type": "double"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_event_track_opts *"
+        }
+      ],
+      "returns": "cui_event_track_result",
+      "variadic": false
+    },
+    "cui_kanban_card_begin": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "card_id",
+          "type": "int"
+        }
+      ],
+      "returns": "bool",
+      "variadic": false
+    },
+    "cui_kanban_card_end": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "void",
+      "variadic": false
+    },
+    "cui_line_chart_ex": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "series",
+          "type": "const cui_series *"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_chart_opts *"
+        }
+      ],
+      "returns": "void",
+      "variadic": false
+    },
+    "cui_log_append_text": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "buf",
+          "type": "cui_log_buffer *"
+        },
+        {
+          "name": "level",
+          "type": "cui_log_level"
+        },
+        {
+          "name": "time",
+          "type": "double"
+        },
+        {
+          "name": "text",
+          "type": "const char *"
+        },
+        {
+          "name": "len",
+          "type": "int"
+        }
+      ],
+      "returns": "void",
+      "variadic": false
+    },
+    "cui_log_clear": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "buf",
+          "type": "cui_log_buffer *"
+        }
+      ],
+      "returns": "void",
+      "variadic": false
+    },
+    "cui_log_get": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "buf",
+          "type": "const cui_log_buffer *"
+        },
+        {
+          "name": "i",
+          "type": "int"
+        },
+        {
+          "name": "text",
+          "type": "const char **"
+        }
+      ],
+      "returns": "const cui_log_line *",
+      "variadic": false
+    },
+    "cui_log_init": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "buf",
+          "type": "cui_log_buffer *"
+        },
+        {
+          "name": "lines",
+          "type": "cui_log_line *"
+        },
+        {
+          "name": "line_cap",
+          "type": "int"
+        },
+        {
+          "name": "text",
+          "type": "char *"
+        },
+        {
+          "name": "text_cap",
+          "type": "size_t"
+        }
+      ],
+      "returns": "void",
+      "variadic": false
+    },
+    "cui_log_view_ex": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "buf",
+          "type": "cui_log_buffer *"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_log_view_opts *"
+        }
+      ],
+      "returns": "void",
+      "variadic": false
+    },
+    "cui_prop_vec_ex": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "label",
+          "type": "const char *"
+        },
+        {
+          "name": "value",
+          "type": "float *"
+        },
+        {
+          "name": "components",
+          "type": "int"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_prop_opts *"
+        }
+      ],
+      "returns": "bool",
+      "variadic": false
+    },
+    "cui_tree_sort": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "nodes",
+          "type": "cui_tree_node *"
+        },
+        {
+          "name": "node_count",
+          "type": "int"
+        },
+        {
+          "name": "root",
+          "type": "int"
+        },
+        {
+          "name": "cmp",
+          "type": "int (*)(void *, int, int)"
+        },
+        {
+          "name": "user",
+          "type": "void *"
+        }
+      ],
+      "returns": "int",
+      "variadic": false
+    },
+    "cui_tree_table_begin_ex": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "columns",
+          "type": "const cui_grid_column *"
+        },
+        {
+          "name": "column_count",
+          "type": "int"
+        },
+        {
+          "name": "nodes",
+          "type": "cui_tree_node *"
+        },
+        {
+          "name": "node_count",
+          "type": "int"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_tree_table_opts *"
+        }
+      ],
+      "returns": "void",
+      "variadic": false
+    },
+    "cui_tree_table_end": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "cui_tree_table_events",
+      "variadic": false
+    },
+    "cui_tree_table_row": {
+      "header": "cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "int",
+      "variadic": false
+    }
+  },
+  "opaque": ["cui_app", "cui_app_waker", "cui_ctx", "cui_gl_renderer", "cui_gpu_renderer", "cui_sw_renderer"],
+  "schema": 1,
+  "source": "clang JSON AST of vendor/cui/include/cui/{cui.h,cui_app.h,cui_render.h} (-std=c99, freestanding wasm32-unknown-unknown); tools/abi_dump.py",
+  "structs": {
+    "cui_chart_annotation": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "kind",
+          "type": "cui_annotation_kind"
+        },
+        {
+          "name": "x",
+          "type": "double"
+        },
+        {
+          "name": "y",
+          "type": "double"
+        },
+        {
+          "name": "label",
+          "type": "const char *"
+        },
+        {
+          "name": "detail",
+          "type": "const char *"
+        },
+        {
+          "name": "accent",
+          "type": "bool"
+        },
+        {
+          "name": "color",
+          "type": "cui_color"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_chart_opts": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "_",
+          "type": "int"
+        },
+        {
+          "name": "width",
+          "type": "cui_size"
+        },
+        {
+          "name": "height",
+          "type": "float"
+        },
+        {
+          "name": "labels",
+          "type": "const char *const *"
+        },
+        {
+          "name": "label_count",
+          "type": "int"
+        },
+        {
+          "name": "area",
+          "type": "bool"
+        },
+        {
+          "name": "no_grid",
+          "type": "bool"
+        },
+        {
+          "name": "no_legend",
+          "type": "bool"
+        },
+        {
+          "name": "stacked",
+          "type": "bool"
+        },
+        {
+          "name": "smooth",
+          "type": "bool"
+        },
+        {
+          "name": "format",
+          "type": "const char *"
+        },
+        {
+          "name": "min",
+          "type": "float"
+        },
+        {
+          "name": "max",
+          "type": "float"
+        },
+        {
+          "name": "annotations",
+          "type": "const cui_chart_annotation *"
+        },
+        {
+          "name": "annotation_count",
+          "type": "int"
+        },
+        {
+          "name": "dither",
+          "type": "bool"
+        },
+        {
+          "name": "x_min",
+          "type": "double"
+        },
+        {
+          "name": "x_max",
+          "type": "double"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_check_opts": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "_",
+          "type": "int"
+        },
+        {
+          "name": "description",
+          "type": "const char *"
+        },
+        {
+          "name": "disabled",
+          "type": "bool"
+        },
+        {
+          "name": "indeterminate",
+          "type": "bool"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_color": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "r",
+          "type": "uint8_t"
+        },
+        {
+          "name": "g",
+          "type": "uint8_t"
+        },
+        {
+          "name": "b",
+          "type": "uint8_t"
+        },
+        {
+          "name": "a",
+          "type": "uint8_t"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_curve_key": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "x",
+          "type": "float"
+        },
+        {
+          "name": "y",
+          "type": "float"
+        },
+        {
+          "name": "in_dx",
+          "type": "float"
+        },
+        {
+          "name": "in_dy",
+          "type": "float"
+        },
+        {
+          "name": "out_dx",
+          "type": "float"
+        },
+        {
+          "name": "out_dy",
+          "type": "float"
+        },
+        {
+          "name": "mode",
+          "type": "uint8_t"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_curve_opts": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "_",
+          "type": "int"
+        },
+        {
+          "name": "x_min",
+          "type": "float"
+        },
+        {
+          "name": "x_max",
+          "type": "float"
+        },
+        {
+          "name": "y_min",
+          "type": "float"
+        },
+        {
+          "name": "y_max",
+          "type": "float"
+        },
+        {
+          "name": "width",
+          "type": "cui_size"
+        },
+        {
+          "name": "height",
+          "type": "float"
+        },
+        {
+          "name": "x_format",
+          "type": "const char *"
+        },
+        {
+          "name": "y_format",
+          "type": "const char *"
+        },
+        {
+          "name": "x_label",
+          "type": "const char *"
+        },
+        {
+          "name": "y_label",
+          "type": "const char *"
+        },
+        {
+          "name": "selected",
+          "type": "int *"
+        },
+        {
+          "name": "snap",
+          "type": "bool"
+        },
+        {
+          "name": "show_playhead",
+          "type": "bool"
+        },
+        {
+          "name": "playhead",
+          "type": "float"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_curve_result": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "changed",
+          "type": "bool"
+        },
+        {
+          "name": "added",
+          "type": "int"
+        },
+        {
+          "name": "removed",
+          "type": "int"
+        },
+        {
+          "name": "selected",
+          "type": "int"
+        },
+        {
+          "name": "hovered",
+          "type": "bool"
+        },
+        {
+          "name": "hover_x",
+          "type": "float"
+        },
+        {
+          "name": "hover_y",
+          "type": "float"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_diff_hunk": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "old_start",
+          "type": "int"
+        },
+        {
+          "name": "old_count",
+          "type": "int"
+        },
+        {
+          "name": "new_start",
+          "type": "int"
+        },
+        {
+          "name": "new_count",
+          "type": "int"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_diff_stats": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "added",
+          "type": "int"
+        },
+        {
+          "name": "removed",
+          "type": "int"
+        },
+        {
+          "name": "hunks",
+          "type": "int"
+        },
+        {
+          "name": "old_lines",
+          "type": "int"
+        },
+        {
+          "name": "new_lines",
+          "type": "int"
+        },
+        {
+          "name": "approximate",
+          "type": "bool"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_dot_chart_opts": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "_",
+          "type": "int"
+        },
+        {
+          "name": "width",
+          "type": "cui_size"
+        },
+        {
+          "name": "height",
+          "type": "float"
+        },
+        {
+          "name": "x_min",
+          "type": "double"
+        },
+        {
+          "name": "x_max",
+          "type": "double"
+        },
+        {
+          "name": "x_units",
+          "type": "cui_axis_units"
+        },
+        {
+          "name": "x_format",
+          "type": "const char *"
+        },
+        {
+          "name": "x_step",
+          "type": "double"
+        },
+        {
+          "name": "min",
+          "type": "float"
+        },
+        {
+          "name": "max",
+          "type": "float"
+        },
+        {
+          "name": "format",
+          "type": "const char *"
+        },
+        {
+          "name": "unit",
+          "type": "const char *"
+        },
+        {
+          "name": "pitch",
+          "type": "float"
+        },
+        {
+          "name": "no_grid",
+          "type": "bool"
+        },
+        {
+          "name": "no_axis",
+          "type": "bool"
+        },
+        {
+          "name": "no_readout",
+          "type": "bool"
+        },
+        {
+          "name": "annotations",
+          "type": "const cui_chart_annotation *"
+        },
+        {
+          "name": "annotation_count",
+          "type": "int"
+        },
+        {
+          "name": "x_label",
+          "type": "cui_axis_label_fn"
+        },
+        {
+          "name": "x_label_user",
+          "type": "void *"
+        },
+        {
+          "name": "value_label",
+          "type": "cui_axis_label_fn"
+        },
+        {
+          "name": "value_label_user",
+          "type": "void *"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_dot_chart_result": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "hovered",
+          "type": "int"
+        },
+        {
+          "name": "x",
+          "type": "double"
+        },
+        {
+          "name": "value",
+          "type": "float"
+        },
+        {
+          "name": "clicked",
+          "type": "bool"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_dot_series": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "values",
+          "type": "const float *"
+        },
+        {
+          "name": "name",
+          "type": "const char *"
+        },
+        {
+          "name": "accent",
+          "type": "bool"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_event_track_opts": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "_",
+          "type": "int"
+        },
+        {
+          "name": "width",
+          "type": "cui_size"
+        },
+        {
+          "name": "step",
+          "type": "double"
+        },
+        {
+          "name": "units",
+          "type": "cui_axis_units"
+        },
+        {
+          "name": "format",
+          "type": "const char *"
+        },
+        {
+          "name": "label_step",
+          "type": "double"
+        },
+        {
+          "name": "selected",
+          "type": "int *"
+        },
+        {
+          "name": "no_add",
+          "type": "bool"
+        },
+        {
+          "name": "no_remove",
+          "type": "bool"
+        },
+        {
+          "name": "no_axis",
+          "type": "bool"
+        },
+        {
+          "name": "label",
+          "type": "cui_axis_label_fn"
+        },
+        {
+          "name": "label_user",
+          "type": "void *"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_event_track_result": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "changed",
+          "type": "bool"
+        },
+        {
+          "name": "added",
+          "type": "int"
+        },
+        {
+          "name": "removed",
+          "type": "int"
+        },
+        {
+          "name": "selected",
+          "type": "int"
+        },
+        {
+          "name": "dragging",
+          "type": "bool"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_grid_column": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "title",
+          "type": "const char *"
+        },
+        {
+          "name": "width",
+          "type": "float"
+        },
+        {
+          "name": "align",
+          "type": "cui_text_align"
+        },
+        {
+          "name": "sortable",
+          "type": "bool"
+        },
+        {
+          "name": "fixed",
+          "type": "bool"
+        },
+        {
+          "name": "priority",
+          "type": "int"
+        },
+        {
+          "name": "descending_first",
+          "type": "bool"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_log_buffer": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "now",
+          "type": "double"
+        },
+        {
+          "name": "lines",
+          "type": "cui_log_line *"
+        },
+        {
+          "name": "line_cap",
+          "type": "int"
+        },
+        {
+          "name": "text",
+          "type": "char *"
+        },
+        {
+          "name": "text_cap",
+          "type": "uint32_t"
+        },
+        {
+          "name": "first",
+          "type": "int"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "name": "text_end",
+          "type": "uint32_t"
+        },
+        {
+          "name": "total",
+          "type": "uint64_t"
+        },
+        {
+          "array": [
+            {
+              "spelling": "CUI_LOG_LEVEL_COUNT",
+              "value": 5
+            }
+          ],
+          "name": "level_count",
+          "type": "int"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_log_line": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "offset",
+          "type": "uint32_t"
+        },
+        {
+          "name": "len",
+          "type": "uint32_t"
+        },
+        {
+          "name": "time",
+          "type": "double"
+        },
+        {
+          "name": "level",
+          "type": "uint8_t"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_log_view_opts": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "_",
+          "type": "int"
+        },
+        {
+          "name": "width",
+          "type": "cui_size"
+        },
+        {
+          "name": "height",
+          "type": "float"
+        },
+        {
+          "name": "timestamps",
+          "type": "bool"
+        },
+        {
+          "name": "no_toolbar",
+          "type": "bool"
+        },
+        {
+          "name": "size",
+          "type": "float"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_prop_opts": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "_",
+          "type": "int"
+        },
+        {
+          "name": "min",
+          "type": "float"
+        },
+        {
+          "name": "max",
+          "type": "float"
+        },
+        {
+          "name": "step",
+          "type": "float"
+        },
+        {
+          "name": "format",
+          "type": "const char *"
+        },
+        {
+          "name": "suffix",
+          "type": "const char *"
+        },
+        {
+          "name": "placeholder",
+          "type": "const char *"
+        },
+        {
+          "name": "tooltip",
+          "type": "const char *"
+        },
+        {
+          "name": "disabled",
+          "type": "bool"
+        },
+        {
+          "name": "checkbox",
+          "type": "bool"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_series": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "name",
+          "type": "const char *"
+        },
+        {
+          "name": "values",
+          "type": "const float *"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "name": "color",
+          "type": "cui_color"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_size": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "kind",
+          "type": "cui_size_kind"
+        },
+        {
+          "name": "value",
+          "type": "float"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_table_sort": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "column",
+          "type": "int"
+        },
+        {
+          "name": "descending",
+          "type": "bool"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_tree_node": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "parent",
+          "type": "int"
+        },
+        {
+          "name": "first_child",
+          "type": "int"
+        },
+        {
+          "name": "next_sibling",
+          "type": "int"
+        },
+        {
+          "name": "flags",
+          "type": "uint32_t"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_tree_table_events": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "activated",
+          "type": "int"
+        },
+        {
+          "name": "expanded",
+          "type": "int"
+        },
+        {
+          "name": "collapsed",
+          "type": "int"
+        },
+        {
+          "name": "load",
+          "type": "const int *"
+        },
+        {
+          "name": "load_count",
+          "type": "int"
+        },
+        {
+          "name": "selection_changed",
+          "type": "bool"
+        },
+        {
+          "name": "sort_changed",
+          "type": "bool"
+        },
+        {
+          "name": "dropped",
+          "type": "const int *"
+        },
+        {
+          "name": "drop_count",
+          "type": "int"
+        },
+        {
+          "name": "drop_target",
+          "type": "int"
+        },
+        {
+          "name": "drop_where",
+          "type": "int"
+        }
+      ],
+      "tag": "struct"
+    },
+    "cui_tree_table_opts": {
+      "header": "cui.h",
+      "members": [
+        {
+          "name": "_",
+          "type": "int"
+        },
+        {
+          "name": "width",
+          "type": "cui_size"
+        },
+        {
+          "name": "height",
+          "type": "cui_size"
+        },
+        {
+          "name": "row_height",
+          "type": "float"
+        },
+        {
+          "name": "root",
+          "type": "int"
+        },
+        {
+          "name": "sort",
+          "type": "cui_table_sort *"
+        },
+        {
+          "name": "cursor",
+          "type": "int *"
+        },
+        {
+          "name": "guides",
+          "type": "bool"
+        },
+        {
+          "name": "label",
+          "type": "const char *(*)(void *, int)"
+        },
+        {
+          "name": "user",
+          "type": "void *"
+        },
+        {
+          "name": "draggable",
+          "type": "bool"
+        },
+        {
+          "name": "can_drop",
+          "type": "bool (*)(void *, int, int)"
+        }
+      ],
+      "tag": "struct"
+    }
+  },
+  "typedefs": {
+    "cui_axis_label_fn": {
+      "header": "cui.h",
+      "type": "void (*)(void *, double, char *, size_t)"
+    },
+    "cui_file_list_fn": {
+      "header": "cui.h",
+      "type": "int (*)(void *, const char *, cui_file_entry *, int, char *, size_t, bool)"
+    },
+    "cui_font": {
+      "header": "cui.h",
+      "type": "int"
+    },
+    "cui_gl_loader": {
+      "header": "cui_render.h",
+      "type": "void *(*)(const char *)"
+    },
+    "cui_id": {
+      "header": "cui.h",
+      "type": "uint32_t"
+    },
+    "cui_input_hook_fn": {
+      "header": "cui.h",
+      "type": "bool (*)(cui_ctx *, const cui_input_event *, void *)"
+    },
+    "cui_input_route_fn": {
+      "header": "cui.h",
+      "type": "bool (*)(cui_ctx *, void *, const cui_input_event *)"
+    },
+    "cui_paint_fn": {
+      "header": "cui.h",
+      "type": "void (*)(cui_ctx *, cui_rect, void *)"
+    },
+    "cui_texture": {
+      "header": "cui.h",
+      "type": "uintptr_t"
+    }
+  }
+}

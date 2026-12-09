@@ -1,0 +1,6373 @@
+{
+  "calls": {
+    "cui_checkbox": {
+      "block": false,
+      "category": "selection",
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": "cui_check_opts",
+      "page": "checkbox-switch-and-radio",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "label",
+          "type": "const char *"
+        },
+        {
+          "name": "value",
+          "type": "bool *"
+        }
+      ],
+      "returns": "bool",
+      "section": "Selection controls",
+      "summary": "",
+      "symbols": ["cui_checkbox_ex"],
+      "variadic": false
+    },
+    "cui_curve_editor": {
+      "block": false,
+      "category": "data",
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": "cui_curve_opts",
+      "page": "curve-editor",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "keys",
+          "type": "cui_curve_key *"
+        },
+        {
+          "name": "count",
+          "type": "int *"
+        },
+        {
+          "name": "capacity",
+          "type": "int"
+        }
+      ],
+      "returns": "cui_curve_result",
+      "section": "Curve and gradient editors",
+      "summary": "",
+      "symbols": ["cui_curve_editor_ex"],
+      "variadic": false
+    },
+    "cui_curve_eval": {
+      "block": false,
+      "category": "data",
+      "deprecated": false,
+      "doc": "The curve's value at x: exactly what the editor draws. keys sorted by x.",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": "curve-editor",
+      "params": [
+        {
+          "name": "keys",
+          "type": "const cui_curve_key *"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "name": "x",
+          "type": "float"
+        }
+      ],
+      "returns": "float",
+      "section": "Curve and gradient editors",
+      "summary": "The curve's value at x: exactly what the editor draws. keys sorted by x.",
+      "symbols": ["cui_curve_eval"],
+      "variadic": false
+    },
+    "cui_diff_compute": {
+      "block": false,
+      "category": "data",
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": "diff-viewer",
+      "params": [
+        {
+          "name": "old_text",
+          "type": "const char *"
+        },
+        {
+          "name": "old_len",
+          "type": "size_t"
+        },
+        {
+          "name": "new_text",
+          "type": "const char *"
+        },
+        {
+          "name": "new_len",
+          "type": "size_t"
+        },
+        {
+          "name": "flags",
+          "type": "unsigned"
+        },
+        {
+          "name": "hunks",
+          "type": "cui_diff_hunk *"
+        },
+        {
+          "name": "cap",
+          "type": "int"
+        },
+        {
+          "name": "stats",
+          "type": "cui_diff_stats *"
+        }
+      ],
+      "returns": "int",
+      "section": "Diff viewer",
+      "summary": "",
+      "symbols": ["cui_diff_compute"],
+      "variadic": false
+    },
+    "cui_dot_chart": {
+      "block": false,
+      "category": "instruments",
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": "cui_dot_chart_opts",
+      "page": "dot-matrix-chart",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "series",
+          "type": "const cui_dot_series *"
+        },
+        {
+          "name": "series_count",
+          "type": "int"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        }
+      ],
+      "returns": "cui_dot_chart_result",
+      "section": "Instruments: dot-matrix chart, event track, readout, dot-matrix display",
+      "summary": "",
+      "symbols": ["cui_dot_chart_ex"],
+      "variadic": false
+    },
+    "cui_event_track": {
+      "block": false,
+      "category": "instruments",
+      "deprecated": false,
+      "doc": "Event track: moments on a time axis, as dots you drag along it. A click on an empty\nspot adds an event there and a double-click on one removes it. You own the array: the\ntrack keeps it sorted, edits it in place and never grows it past `capacity`.\n\n    static double cups[8] = { 8, 11, 12.25 };   // hours\n    static int ncups = 3, sel = -1;\n    cui_event_track(ui, \"cups\", cups, &ncups, 8, 6, 30, .step = 0.25,\n                    .units = CUI_AXIS_HOURS, .selected = &sel);\n\nKeys, once it is focused: Left and Right move the selected event a step (Shift: ten),\nUp and Down select the previous and next event, Enter adds one a step after the selected\none, Delete or Backspace removes it, and Esc clears the selection.",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": "cui_event_track_opts",
+      "page": "event-track",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "times",
+          "type": "double *"
+        },
+        {
+          "name": "count",
+          "type": "int *"
+        },
+        {
+          "name": "capacity",
+          "type": "int"
+        },
+        {
+          "name": "min",
+          "type": "double"
+        },
+        {
+          "name": "max",
+          "type": "double"
+        }
+      ],
+      "returns": "cui_event_track_result",
+      "section": "Instruments: dot-matrix chart, event track, readout, dot-matrix display",
+      "summary": "Event track: moments on a time axis, as dots you drag along it.",
+      "symbols": ["cui_event_track_ex"],
+      "variadic": false
+    },
+    "cui_kanban_card_begin": {
+      "block": false,
+      "category": "planning",
+      "deprecated": false,
+      "doc": "true when clicked",
+      "end": "cui_kanban_card_end",
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": "kanban-board",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "card_id",
+          "type": "int"
+        }
+      ],
+      "returns": "bool",
+      "section": "Planning",
+      "summary": "true when clicked",
+      "symbols": ["cui_kanban_card_begin"],
+      "variadic": false
+    },
+    "cui_kanban_card_end": {
+      "block": false,
+      "category": "planning",
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": "kanban-board",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "void",
+      "section": "Planning",
+      "summary": "",
+      "symbols": ["cui_kanban_card_end"],
+      "variadic": false
+    },
+    "cui_line_chart": {
+      "block": false,
+      "category": "instruments",
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": "cui_chart_opts",
+      "page": "chart-annotations",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "series",
+          "type": "const cui_series *"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        }
+      ],
+      "returns": "void",
+      "section": "Data display",
+      "summary": "",
+      "symbols": ["cui_line_chart_ex"],
+      "variadic": false
+    },
+    "cui_log_append_text": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "Appends len bytes (-1: up to the terminator) stamped with time.",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "buf",
+          "type": "cui_log_buffer *"
+        },
+        {
+          "name": "level",
+          "type": "cui_log_level"
+        },
+        {
+          "name": "time",
+          "type": "double"
+        },
+        {
+          "name": "text",
+          "type": "const char *"
+        },
+        {
+          "name": "len",
+          "type": "int"
+        }
+      ],
+      "returns": "void",
+      "section": "Docking",
+      "summary": "Appends len bytes (-1: up to the terminator) stamped with time.",
+      "symbols": ["cui_log_append_text"],
+      "variadic": false
+    },
+    "cui_log_clear": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "buf",
+          "type": "cui_log_buffer *"
+        }
+      ],
+      "returns": "void",
+      "section": "Docking",
+      "summary": "",
+      "symbols": ["cui_log_clear"],
+      "variadic": false
+    },
+    "cui_log_get": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "Line i (0 = oldest), or NULL when out of range. *text is terminated (and len bytes long).",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "buf",
+          "type": "const cui_log_buffer *"
+        },
+        {
+          "name": "i",
+          "type": "int"
+        },
+        {
+          "name": "text",
+          "type": "const char **"
+        }
+      ],
+      "returns": "const cui_log_line *",
+      "section": "Docking",
+      "summary": "Line i (0 = oldest), or NULL when out of range. *text is terminated (and len bytes long).",
+      "symbols": ["cui_log_get"],
+      "variadic": false
+    },
+    "cui_log_init": {
+      "block": false,
+      "category": "data",
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": "log-console",
+      "params": [
+        {
+          "name": "buf",
+          "type": "cui_log_buffer *"
+        },
+        {
+          "name": "lines",
+          "type": "cui_log_line *"
+        },
+        {
+          "name": "line_cap",
+          "type": "int"
+        },
+        {
+          "name": "text",
+          "type": "char *"
+        },
+        {
+          "name": "text_cap",
+          "type": "size_t"
+        }
+      ],
+      "returns": "void",
+      "section": "Docking",
+      "summary": "",
+      "symbols": ["cui_log_init"],
+      "variadic": false
+    },
+    "cui_log_view": {
+      "block": false,
+      "category": "data",
+      "deprecated": false,
+      "doc": "Toolbar: level filters, a search field that filters and highlights,\nFollow (keeps the newest line in view; scrolling up turns it off, reaching\nthe bottom turns it back on), Copy (selected lines, or all shown) and Clear.\nClick a line to select it, Shift+click for a range; with the list focused,\narrows move, Shift+arrows extend, Ctrl+A selects all, Ctrl+C copies, Esc\nclears the selection, End follows again.",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": "cui_log_view_opts",
+      "page": "log-console",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "buf",
+          "type": "cui_log_buffer *"
+        }
+      ],
+      "returns": "void",
+      "section": "Docking",
+      "summary": "Toolbar: level filters, a search field that filters and highlights, Follow (keeps the newest line in view; scrolling up turns it off, reaching the bottom turns it back on), Copy (selected lines, or all shown) and Clear.",
+      "symbols": ["cui_log_view_ex"],
+      "variadic": false
+    },
+    "cui_prop_vec3": {
+      "block": false,
+      "category": "data",
+      "deprecated": false,
+      "doc": "Compact X, Y (Z, W) scrub fields side by side; value holds 2, 3 or 4 floats.",
+      "end": null,
+      "fixed": [
+        {
+          "name": "components",
+          "value": "3"
+        }
+      ],
+      "header": "include/cui/cui.h",
+      "opts_struct": "cui_prop_opts",
+      "page": "property-inspector",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "label",
+          "type": "const char *"
+        },
+        {
+          "name": "value",
+          "type": "float *"
+        }
+      ],
+      "returns": "bool",
+      "section": "Docking",
+      "summary": "Compact X, Y (Z, W) scrub fields side by side; value holds 2, 3 or 4 floats.",
+      "symbols": ["cui_prop_vec_ex"],
+      "variadic": false
+    },
+    "cui_tree_sort": {
+      "block": false,
+      "category": "data",
+      "deprecated": false,
+      "doc": "Sorts every sibling list (stable) by cmp, relinking the nodes. Returns\nthe new first top level node.",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": "tree-table-and-path-bar",
+      "params": [
+        {
+          "name": "nodes",
+          "type": "cui_tree_node *"
+        },
+        {
+          "name": "node_count",
+          "type": "int"
+        },
+        {
+          "name": "root",
+          "type": "int"
+        },
+        {
+          "name": "cmp",
+          "type": "int (*)(void *user, int a, int b)"
+        },
+        {
+          "name": "user",
+          "type": "void *"
+        }
+      ],
+      "returns": "int",
+      "section": "Tree table and path bar",
+      "summary": "Sorts every sibling list (stable) by cmp, relinking the nodes.",
+      "symbols": ["cui_tree_sort"],
+      "variadic": false
+    },
+    "cui_tree_table_begin": {
+      "block": false,
+      "category": "data",
+      "deprecated": false,
+      "doc": "",
+      "end": "cui_tree_table_end",
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": "cui_tree_table_opts",
+      "page": "tree-table-and-path-bar",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "columns",
+          "type": "const cui_grid_column *"
+        },
+        {
+          "name": "column_count",
+          "type": "int"
+        },
+        {
+          "name": "nodes",
+          "type": "cui_tree_node *"
+        },
+        {
+          "name": "node_count",
+          "type": "int"
+        }
+      ],
+      "returns": "void",
+      "section": "Tree table and path bar",
+      "summary": "",
+      "symbols": ["cui_tree_table_begin_ex"],
+      "variadic": false
+    },
+    "cui_tree_table_end": {
+      "block": false,
+      "category": "data",
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": "tree-table-and-path-bar",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "cui_tree_table_events",
+      "section": "Tree table and path bar",
+      "summary": "",
+      "symbols": ["cui_tree_table_end"],
+      "variadic": false
+    },
+    "cui_tree_table_row": {
+      "block": false,
+      "category": "data",
+      "deprecated": false,
+      "doc": "The next row in view: returns its node, or -1 when done. Then build its\ncells: cui_tree_table_name first, then cui_data_grid_cell(_text).",
+      "end": null,
+      "fixed": {},
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": "tree-table-and-path-bar",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "int",
+      "section": "Tree table and path bar",
+      "summary": "The next row in view: returns its node, or -1 when done.",
+      "symbols": ["cui_tree_table_row"],
+      "variadic": false
+    }
+  },
+  "categories": [
+    {
+      "id": "basics",
+      "title": "Basics"
+    },
+    {
+      "id": "actions",
+      "title": "Actions"
+    },
+    {
+      "id": "inputs",
+      "title": "Inputs"
+    },
+    {
+      "id": "selection",
+      "title": "Selection"
+    },
+    {
+      "id": "pickers",
+      "title": "Pickers"
+    },
+    {
+      "id": "navigation",
+      "title": "Navigation"
+    },
+    {
+      "id": "overlays",
+      "title": "Overlays"
+    },
+    {
+      "id": "feedback",
+      "title": "Feedback"
+    },
+    {
+      "id": "data",
+      "title": "Data display"
+    },
+    {
+      "id": "charts",
+      "title": "Charts"
+    },
+    {
+      "id": "planning",
+      "title": "Planning"
+    },
+    {
+      "id": "social",
+      "title": "Conversation and media"
+    },
+    {
+      "id": "motion",
+      "title": "Motion"
+    },
+    {
+      "id": "ai",
+      "title": "AI interfaces"
+    },
+    {
+      "id": "devtools",
+      "title": "Developer tools"
+    },
+    {
+      "id": "instruments",
+      "title": "Instruments"
+    },
+    {
+      "id": "canvas",
+      "title": "Canvas and bars"
+    }
+  ],
+  "colors": [
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_BACKGROUND)",
+      "name": "CUI_COLOR_BACKGROUND",
+      "params": null,
+      "token": "CUI_TOKEN_BACKGROUND"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_SURFACE)",
+      "name": "CUI_COLOR_SURFACE",
+      "params": null,
+      "token": "CUI_TOKEN_SURFACE"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_SURFACE_RAISED)",
+      "name": "CUI_COLOR_SURFACE_RAISED",
+      "params": null,
+      "token": "CUI_TOKEN_SURFACE_RAISED"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_SURFACE_MUTED)",
+      "name": "CUI_COLOR_SURFACE_MUTED",
+      "params": null,
+      "token": "CUI_TOKEN_SURFACE_MUTED"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_FOREGROUND)",
+      "name": "CUI_COLOR_FOREGROUND",
+      "params": null,
+      "token": "CUI_TOKEN_FOREGROUND"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_TEXT_SECONDARY)",
+      "name": "CUI_COLOR_TEXT_SECONDARY",
+      "params": null,
+      "token": "CUI_TOKEN_TEXT_SECONDARY"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_TEXT_MUTED)",
+      "name": "CUI_COLOR_TEXT_MUTED",
+      "params": null,
+      "token": "CUI_TOKEN_TEXT_MUTED"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_BORDER)",
+      "name": "CUI_COLOR_BORDER",
+      "params": null,
+      "token": "CUI_TOKEN_BORDER"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_BORDER_SUBTLE)",
+      "name": "CUI_COLOR_BORDER_SUBTLE",
+      "params": null,
+      "token": "CUI_TOKEN_BORDER_SUBTLE"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_BORDER_STRONG)",
+      "name": "CUI_COLOR_BORDER_STRONG",
+      "params": null,
+      "token": "CUI_TOKEN_BORDER_STRONG"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_ACCENT)",
+      "name": "CUI_COLOR_ACCENT",
+      "params": null,
+      "token": "CUI_TOKEN_ACCENT"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_ACCENT_STRONG)",
+      "name": "CUI_COLOR_ACCENT_STRONG",
+      "params": null,
+      "token": "CUI_TOKEN_ACCENT_STRONG"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_ACCENT_SUBTLE)",
+      "name": "CUI_COLOR_ACCENT_SUBTLE",
+      "params": null,
+      "token": "CUI_TOKEN_ACCENT_SUBTLE"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_ACCENT_FOREGROUND)",
+      "name": "CUI_COLOR_ACCENT_FOREGROUND",
+      "params": null,
+      "token": "CUI_TOKEN_ACCENT_FOREGROUND"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_SUCCESS)",
+      "name": "CUI_COLOR_SUCCESS",
+      "params": null,
+      "token": "CUI_TOKEN_SUCCESS"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_WARNING)",
+      "name": "CUI_COLOR_WARNING",
+      "params": null,
+      "token": "CUI_TOKEN_WARNING"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_DANGER)",
+      "name": "CUI_COLOR_DANGER",
+      "params": null,
+      "token": "CUI_TOKEN_DANGER"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_INFO)",
+      "name": "CUI_COLOR_INFO",
+      "params": null,
+      "token": "CUI_TOKEN_INFO"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_HOVER)",
+      "name": "CUI_COLOR_HOVER",
+      "params": null,
+      "token": "CUI_TOKEN_HOVER"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_SCRIM)",
+      "name": "CUI_COLOR_SCRIM",
+      "params": null,
+      "token": "CUI_TOKEN_SCRIM"
+    },
+    {
+      "definition": "CUI_TOKEN_COLOR(CUI_TOKEN_SERIES_1 + ((n) % 6))",
+      "name": "CUI_COLOR_SERIES",
+      "params": ["n"],
+      "token": null
+    }
+  ],
+  "constants": {
+    "CUI_FLAG_ENVS": {
+      "definition": "8",
+      "header": "include/cui/cui.h",
+      "value": 8
+    },
+    "CUI_REGEX_GROUPS": {
+      "definition": "10",
+      "header": "include/cui/cui.h",
+      "value": 10
+    },
+    "CUI_TOUCH_MAX": {
+      "definition": "10",
+      "header": "include/cui/cui.h",
+      "value": 10
+    },
+    "CUI_VERSION_MAJOR": {
+      "definition": "1",
+      "header": "include/cui/cui.h",
+      "value": 1
+    },
+    "CUI_VERSION_MINOR": {
+      "definition": "5",
+      "header": "include/cui/cui.h",
+      "value": 5
+    },
+    "CUI_VERSION_PATCH": {
+      "definition": "0",
+      "header": "include/cui/cui.h",
+      "value": 0
+    }
+  },
+  "cui_version": "1.5.0",
+  "data_structs": {
+    "cui_chart_annotation": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "One of `CUI_ANNOTATION_X`, `CUI_ANNOTATION_Y` or `CUI_ANNOTATION_POINT`.",
+          "name": "kind",
+          "type": "cui_annotation_kind"
+        },
+        {
+          "default": null,
+          "doc": "in the chart's x units: x_min to x_max, or the point's index in a line or bar chart that sets neither",
+          "name": "x",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "a value, in the chart's value units",
+          "name": "y",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "first line, e.g. \"PEAK 203 MG\"; `NULL` for a line with no label",
+          "name": "label",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "second line, muted, e.g. \"13:06\"; `NULL` for none",
+          "name": "detail",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "the line, dot and label in the accent color",
+          "name": "accent",
+          "type": "bool"
+        },
+        {
+          "default": "`accent` decides",
+          "doc": "the line, dot and label in this color, e.g. CUI_COLOR_SUCCESS; default: `accent` decides",
+          "name": "color",
+          "type": "cui_color"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_color": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "r",
+          "type": "uint8_t"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "g",
+          "type": "uint8_t"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "b",
+          "type": "uint8_t"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "a",
+          "type": "uint8_t"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_curve_key": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "position along the horizontal axis, in curve units (seconds in a timeline track)",
+          "name": "x",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "the curve's value at the key",
+          "name": "y",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "handle toward the previous key, relative to the key (FREE)",
+          "name": "in_dx",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "handle toward the previous key, relative to the key (FREE)",
+          "name": "in_dy",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "handle toward the next key, relative to the key (FREE)",
+          "name": "out_dx",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "handle toward the next key, relative to the key (FREE)",
+          "name": "out_dy",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "cui_curve_mode",
+          "name": "mode",
+          "type": "uint8_t"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_curve_result": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "a key moved, a handle or mode changed, or a key was added or removed",
+          "name": "changed",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "index of the key added this frame, or -1",
+          "name": "added",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "index the removed key had, or -1",
+          "name": "removed",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "the selected key, or -1",
+          "name": "selected",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "the pointer is over the plot:",
+          "name": "hovered",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "the x under it and the curve's value there",
+          "name": "hover_x",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "the x under it and the curve's value there",
+          "name": "hover_y",
+          "type": "float"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_diff_hunk": {
+      "doc": "The same diff without a view. Old lines [old_start, old_start + old_count)\nbecame new lines [new_start, new_start + new_count), 0 based; a pure\ninsertion has old_count 0 and goes before old line old_start. Writes up to\ncap hunks and returns how many there are (-1 when out of memory). Lines end\nat \"\\n\"; a \"\\r\" before it is part of the line ending. Allocates with malloc.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "old_start",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "old_count",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "new_start",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "new_count",
+          "type": "int"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_diff_stats": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "added",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "removed",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "hunks",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "old_lines",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "new_lines",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "approximate",
+          "type": "bool"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_dot_chart_result": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "pointer or keyboard sample, middle on first keyboard activation, else -1",
+          "name": "hovered",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "that sample's x, in x units",
+          "name": "x",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "the stacked value there",
+          "name": "value",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "the plot was clicked, or Enter was pressed on it, this frame: `x` is where",
+          "name": "clicked",
+          "type": "bool"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_dot_series": {
+      "doc": "Dot-matrix chart: values drawn as a grid of dots, lit up to each column's value and dim\nabove it. Several series stack, each in its own band, and an `accent` series is drawn in\nthe accent color: the item being edited, or the part that matters. The pointer, or the\narrow keys once it is focused, show a readout of the value under it, and a click returns\nwhere it landed, so an app can add something there.\n\n    static float caffeine[96];             // one value every 15 minutes, 06:00 to 06:00\n    cui_dot_series s[] = { { caffeine, \"Caffeine\" } };\n    cui_dot_chart_result r = cui_dot_chart(ui, \"mg\", s, 1, 96, .x_min = 6, .x_max = 30,\n                                           .x_units = CUI_AXIS_HOURS, .unit = \"mg\");\n\nSamples are spread evenly from x_min to x_max; a column between two samples uses the\nvalue between them. With a dot chart and an event track of the same width stacked, their\nx positions line up: both keep the same gutter on the right for the value labels.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "`count` values, one per sample; negative values count as 0",
+          "name": "values",
+          "type": "const float *"
+        },
+        {
+          "default": null,
+          "doc": "names the series in the readout when there are several",
+          "name": "name",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "drawn in the accent color",
+          "name": "accent",
+          "type": "bool"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_event_track_result": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "an event was moved, added or removed this frame",
+          "name": "changed",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "index of the event added this frame, or -1",
+          "name": "added",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "index the removed event had, or -1",
+          "name": "removed",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "the selected event after this frame, or -1",
+          "name": "selected",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "an event is being dragged",
+          "name": "dragging",
+          "type": "bool"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_grid_column": {
+      "doc": "A virtualized table for large data: sticky header, resizable and sortable\ncolumns, checkbox selection (click, Ctrl+click, Shift+click, Ctrl+A),\nkeyboard navigation and editable cells. Build only the rows in\n[first, last):\n\n    int first, last;\n    if (cui_data_grid_begin(ui, \"people\", cols, 4, count, &first, &last, .selected = sel)) {\n        for (int r = first; r < last; r++) {\n            cui_data_grid_row(ui, r);\n            cui_data_grid_cell_text(ui, people[r].name);\n            ...\n        }\n        cui_data_grid_end(ui);\n    }",
+      "fields": [
+        {
+          "default": null,
+          "doc": "text of the column's header",
+          "name": "title",
+          "type": "const char *"
+        },
+        {
+          "default": "150",
+          "doc": "initial width in points, default 150",
+          "name": "width",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "One of `CUI_TEXT_START`, `CUI_TEXT_CENTER`, `CUI_TEXT_RIGHT`, `CUI_TEXT_LEFT` or `CUI_TEXT_END`.",
+          "name": "align",
+          "type": "cui_text_align"
+        },
+        {
+          "default": null,
+          "doc": "The column's header can be clicked to sort by it.",
+          "name": "sortable",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "not resizable",
+          "name": "fixed",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "0 always shown; when the grid is too narrow, columns with a priority hide, the highest number first, until the rest fit",
+          "name": "priority",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "the first click sorts high to low, as counts, sizes and dates are read",
+          "name": "descending_first",
+          "type": "bool"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_log_buffer": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "timestamp given to the next appended line (seconds)",
+          "name": "now",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "the line records given to `cui_log_init`",
+          "name": "lines",
+          "type": "cui_log_line *"
+        },
+        {
+          "default": null,
+          "doc": "how many records `lines` has room for",
+          "name": "line_cap",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "the bytes given to `cui_log_init`, holding the text of the lines",
+          "name": "text",
+          "type": "char *"
+        },
+        {
+          "default": null,
+          "doc": "size of `text` in bytes",
+          "name": "text_cap",
+          "type": "uint32_t"
+        },
+        {
+          "default": null,
+          "doc": "ring of lines: oldest record and how many",
+          "name": "first",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "ring of lines: oldest record and how many",
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "where the next line's text goes",
+          "name": "text_end",
+          "type": "uint32_t"
+        },
+        {
+          "default": null,
+          "doc": "lines ever appended; line i of the buffer is number total - count + i",
+          "name": "total",
+          "type": "uint64_t"
+        },
+        {
+          "default": null,
+          "doc": "lines of each level now in the buffer, indexed by `cui_log_level`",
+          "name": "level_count",
+          "type": "int[CUI_LOG_LEVEL_COUNT]"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_log_line": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "where the line's text starts in the buffer's `text`",
+          "name": "offset",
+          "type": "uint32_t"
+        },
+        {
+          "default": null,
+          "doc": "bytes of text, not counting the terminator",
+          "name": "len",
+          "type": "uint32_t"
+        },
+        {
+          "default": null,
+          "doc": "the timestamp it was appended with, in seconds",
+          "name": "time",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "a `cui_log_level`",
+          "name": "level",
+          "type": "uint8_t"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_series": {
+      "doc": "Charts",
+      "fields": [
+        {
+          "default": null,
+          "doc": "shown in the legend and in the hover tooltip",
+          "name": "name",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "the series' data, one value per point",
+          "name": "values",
+          "type": "const float *"
+        },
+        {
+          "default": null,
+          "doc": "number of `values`",
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "default": "series palette",
+          "doc": "default: series palette",
+          "name": "color",
+          "type": "cui_color"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_size": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "One of `CUI_SIZE_FIT`, `CUI_SIZE_GROW`, `CUI_SIZE_FIXED` or `CUI_SIZE_PERCENT`.",
+          "name": "kind",
+          "type": "cui_size_kind"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "value",
+          "type": "float"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_table_sort": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "column",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "descending",
+          "type": "bool"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_tree_node": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "-1 for a top level node",
+          "name": "parent",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "-1 when it has none, or none loaded yet",
+          "name": "first_child",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "-1 for the last one",
+          "name": "next_sibling",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "CUI_TREE_*",
+          "name": "flags",
+          "type": "uint32_t"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_tree_table_events": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "node chosen with Enter or a double click, else -1",
+          "name": "activated",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "a node opened or closed this frame, else -1",
+          "name": "expanded",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "a node opened or closed this frame, else -1",
+          "name": "collapsed",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "nodes to load children for (each now has CUI_TREE_LOADING), valid this frame",
+          "name": "load",
+          "type": "const int *"
+        },
+        {
+          "default": null,
+          "doc": "number of nodes in `load`; at most 64 a frame",
+          "name": "load_count",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "a node's `CUI_TREE_SELECTED` flag changed this frame",
+          "name": "selection_changed",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "re-sort every sibling list by *sort",
+          "name": "sort_changed",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "nodes dropped this frame (.draggable), in tree order, none inside another; valid this frame",
+          "name": "dropped",
+          "type": "const int *"
+        },
+        {
+          "default": null,
+          "doc": "number of nodes in `dropped`, 0 without a drop",
+          "name": "drop_count",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "they go CUI_TREE_DROP_BEFORE, _INSIDE (as the last children) or _AFTER this node, else -1",
+          "name": "drop_target",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "they go CUI_TREE_DROP_BEFORE, _INSIDE (as the last children) or _AFTER this node, else -1",
+          "name": "drop_where",
+          "type": "int"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    }
+  },
+  "enums": {
+    "cui_accent": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_ACCENT_NEUTRAL",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_ACCENT_VIOLET",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_ACCENT_BLUE",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_ACCENT_GREEN",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_ACCENT_AMBER",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_ACCENT_ORANGE",
+          "value": 5
+        },
+        {
+          "doc": "",
+          "name": "CUI_ACCENT_CORAL",
+          "value": 6
+        },
+        {
+          "doc": "",
+          "name": "CUI_ACCENT_ROSE",
+          "value": 7
+        },
+        {
+          "doc": "",
+          "name": "CUI_ACCENT_COUNT",
+          "value": 8
+        }
+      ]
+    },
+    "cui_align": {
+      "doc": "CUI_ALIGN_DEFAULT: columns stretch their children, rows center them.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_ALIGN_DEFAULT",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_ALIGN_START",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_ALIGN_CENTER",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_ALIGN_END",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_ALIGN_STRETCH",
+          "value": 4
+        }
+      ]
+    },
+    "cui_annotation_kind": {
+      "doc": "A line, a threshold or a point drawn over a chart, with a two-line label: the label in\nthe foreground color and a muted detail under it. Line and bar charts take them in\ncui_chart_opts, the dot chart in cui_dot_chart_opts. Labels that would overlap move\nto the other side of their line, then down.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "a vertical line at `x`, labelled at its top",
+          "name": "CUI_ANNOTATION_X",
+          "value": 0
+        },
+        {
+          "doc": "a dashed horizontal line at the value `y`, labelled at its end",
+          "name": "CUI_ANNOTATION_Y",
+          "value": 1
+        },
+        {
+          "doc": "a dot at `x`, `y`, labelled beside it",
+          "name": "CUI_ANNOTATION_POINT",
+          "value": 2
+        }
+      ]
+    },
+    "cui_axis_units": {
+      "doc": "How an axis labels its values.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "numbers, printed with the axis format (default \"%g\")",
+          "name": "CUI_AXIS_NUMBER",
+          "value": 0
+        },
+        {
+          "doc": "hours shown as a time of day: 12.25 is 12:15, and 30 is 06:00 the next day",
+          "name": "CUI_AXIS_HOURS",
+          "value": 1
+        }
+      ]
+    },
+    "cui_board_cap": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_BOARD_CAP_NONE",
+          "value": 0
+        },
+        {
+          "doc": "a filled arrowhead touching the item",
+          "name": "CUI_BOARD_CAP_ARROW",
+          "value": 1
+        },
+        {
+          "doc": "a dot on the item's edge",
+          "name": "CUI_BOARD_CAP_DOT",
+          "value": 2
+        }
+      ]
+    },
+    "cui_board_dash": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_BOARD_SOLID",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_BOARD_DASHED",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_BOARD_DOTTED",
+          "value": 2
+        }
+      ]
+    },
+    "cui_board_path": {
+      "doc": "Board: boxes placed freely on a canvas that pans and zooms, joined by\nlines, for mind maps, concept maps and whiteboards. You own the items (an\nid and a rectangle in canvas points each) and the links; the board moves\nand resizes the rectangles you pass and reports what the user did.\nRead what it reports right after cui_board_begin, so an item you remove is\nnot built in that frame:\n\n    static cui_node_view view;\n    if (cui_board_begin(ui, \"map\", &view, .height = CUI_PX(480))) {\n        int id;\n        while (cui_board_item_deleted(ui, &id)) remove_item(id);\n        while (cui_board_link_removed(ui, &id)) remove_link(id);\n        for (each item it)\n            cui_board_item(ui, it->id, &it->rect, .tone = it->tone) {\n                cui_inline_edit(ui, \"##title\", it->title, sizeof it->title);\n            }\n        for (each link l) cui_board_link(ui, l->id, l->from, l->to);\n        cui_board_end(ui);\n    }\n\nAny component goes inside an item, except another board (boards do not\nnest: cui_board_begin returns false inside one): it is laid out at 100%\nand scaled with the view, and stays interactive at any zoom. Strings and\nother data it shows must live until the end of the frame, as for every\ncomponent.\nMouse: the wheel zooms around the pointer; dragging the empty canvas pans\nit (Shift or Ctrl, Command on macOS, and drag draws a marquee; with .drag_selects the other\nway round), as do the middle button and Space and drag. Drag an item to\nmove it with the rest of the selection, its edges and corners to resize\nit. Click an item or a line to select it, Shift or Ctrl (Command) to add. A\nhovered item shows a handle on each side: drag one onto another item to\njoin them (cui_board_link_created), or onto the empty canvas to ask for\na new item there (cui_board_link_dropped). Double-click an item or the\nempty canvas for cui_board_activated.\nKeyboard: Tab moves between items, arrows move the selection (Shift for\na point), Alt and an arrow go along a line to the item joined that way,\nDelete removes the selection, Ctrl+A (Command+A) selects all, Esc clears, F fits,\n+ - and 0 zoom, Shift+F10 opens the context menu. The view is the node editor's: cui_canvas_controls and\ncui_live_cursors work with it.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "leaves and enters the sides facing each other, in a soft curve",
+          "name": "CUI_BOARD_CURVE",
+          "value": 0
+        },
+        {
+          "doc": "from centre to centre, cut at the edges",
+          "name": "CUI_BOARD_STRAIGHT",
+          "value": 1
+        },
+        {
+          "doc": "between the sides facing each other in right angles, with rounded corners",
+          "name": "CUI_BOARD_ELBOW",
+          "value": 2
+        }
+      ]
+    },
+    "cui_button_variant": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "secondary for buttons, ghost for icon buttons",
+          "name": "CUI_BUTTON_DEFAULT",
+          "value": 0
+        },
+        {
+          "doc": "neutral filled",
+          "name": "CUI_BUTTON_SECONDARY",
+          "value": 1
+        },
+        {
+          "doc": "the one main action",
+          "name": "CUI_BUTTON_PRIMARY",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_BUTTON_OUTLINE",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_BUTTON_GHOST",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_BUTTON_DANGER",
+          "value": 5
+        },
+        {
+          "doc": "",
+          "name": "CUI_BUTTON_LINK",
+          "value": 6
+        }
+      ]
+    },
+    "cui_control_size": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_SIZE_MD",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_SIZE_SM",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_SIZE_LG",
+          "value": 2
+        }
+      ]
+    },
+    "cui_cursor": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_CURSOR_ARROW",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_CURSOR_HAND",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_CURSOR_TEXT",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_CURSOR_RESIZE_EW",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_CURSOR_RESIZE_NS",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_CURSOR_MOVE",
+          "value": 5
+        },
+        {
+          "doc": "",
+          "name": "CUI_CURSOR_NOT_ALLOWED",
+          "value": 6
+        },
+        {
+          "doc": "",
+          "name": "CUI_CURSOR_COUNT",
+          "value": 7
+        }
+      ]
+    },
+    "cui_curve_mode": {
+      "doc": "Curve editor: keyframes on a plot, for easing, animation timing and\nresponse curves. You own the array of keys, sorted by x; the editor edits\nit in place (moves, handles, modes, adds and removes) and reports what it\ndid in the result, so data you keep beside each key can follow:\n\n    static cui_curve_key ease[8] = { { 0, 0 }, { 0.42f, 0.1f }, { 1, 1 } };\n    static int n = 3, sel = -1;\n    cui_curve_result r = cui_curve_editor(ui, \"ease\", ease, &n, 8, .selected = &sel);\n    if (r.added >= 0) insert_my_data(r.added);\n    if (r.removed >= 0) remove_my_data(r.removed);\n    ...\n    float y = cui_curve_eval(ease, n, t);   (the same curve the editor draws)\n\nThe mode of a key shapes the segment that leaves it: SMOOTH and FREE are\ncubic beziers, LINEAR a straight line, STEP holds the key's value until the\nnext key. A SMOOTH key computes its tangents (no overshoot, flat at the\nends and at peaks); a FREE key uses its handles, which are relative to the\nkey in curve units (in_dx <= 0, out_dx >= 0) and are shortened to the\nneighbouring key so the curve never folds back. The incoming segment of a\nLINEAR or STEP key arrives with an automatic tangent. Before the first key\nthe curve holds the first value, after the last key the last value.\n\nDrag a key to move it (x stays between its neighbours, both axes inside the\nrange); drag the handles of the selected key (a SMOOTH key becomes FREE);\nShift or `snap` snaps a drag to the grid. Double click empty space to add\na key (on the curve when the click is near it), Delete or Backspace removes\nthe selected key (never fewer than two). Keys are focusable: Tab moves\nthrough them, the arrows nudge (Shift for fine steps). Hovering shows the\nvalue under the pointer. The row under the plot sets the selected key's\nmode and exact position (its fields stack on a narrow editor).",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "automatic tangents",
+          "name": "CUI_CURVE_SMOOTH",
+          "value": 0
+        },
+        {
+          "doc": "the key's own handles",
+          "name": "CUI_CURVE_FREE",
+          "value": 1
+        },
+        {
+          "doc": "a straight line to the next key",
+          "name": "CUI_CURVE_LINEAR",
+          "value": 2
+        },
+        {
+          "doc": "hold this value until the next key",
+          "name": "CUI_CURVE_STEP",
+          "value": 3
+        }
+      ]
+    },
+    "cui_diff_mode": {
+      "doc": "Diff viewer: compares two versions of a text line by line, side by side or\ninline, with changed words marked inside changed lines. The texts are yours\n(UTF-8, read during the call); the view keeps a copy and diffs again only\nwhen one of them changes, so it is cheap to call every frame.\n\n    static cui_diff_mode mode = CUI_DIFF_SPLIT;\n    static int change = 0;                       (the selected change, -1 none)\n    cui_diff_result r = cui_diff_view(ui, \"diff\", before, after, .mode = mode, .current = &change,\n                                      .language = \"c\", .old_title = \"parser.c (main)\", .new_title = \"parser.c\");\n    if (cui_icon_button(ui, CUI_ICON_ARROW_DOWN, .tooltip = \"Next change\", .shortcut = \"N\"))\n        change = CUI_MIN(change + 1, r.changes - 1);   (or any index: the view scrolls to it)\n    cui_textf(ui, \"+%d -%d\", r.added, r.removed);\n\nThe line diff is Myers' algorithm (the shortest edit script, in linear\nmemory). Very different large texts are capped: past about 16 million search\nsteps the remaining parts are shown as replaced, still a correct diff but\nnot the shortest (r.approximate). Insertions and deletions slide to end on\na blank line where they can, the way an added function reads best. Paired\nchanged lines get word marks when they have enough in common.\n\nSplit shows the old text on the left and the new on the right, rows aligned\nwith a blank filler opposite added or removed lines; narrower than\nsplit_min_width (560 points) it shows inline instead (r.mode says which).\nEach side has its line numbers and a + or - sign. Unchanged stretches keep\n.context lines (3) beside each change; longer ones fold into a \"42 unchanged\nlines\" row that opens on a click. Lines longer than the view scroll\nsideways, both sides together; the first 1024 bytes of a line are drawn.\n\nWith the view focused: N or Alt+Down goes to the next change, P or Alt+Up to\nthe previous one, arrows and Page Up/Down scroll, E opens every fold and\nShift+E folds them again, Esc clears the selected change. A click on a\nchange selects it. Only the rows in sight are built.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_DIFF_SPLIT",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_DIFF_INLINE",
+          "value": 1
+        }
+      ]
+    },
+    "cui_diff_row_kind": {
+      "doc": "The rows the view shows after folding, e.g. to put a comment button beside\na line. Copies rows [first, first + cap) and returns how many there are (0\nbefore the view's first frame). Call it in the same id scope as the view.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_DIFF_ROW_SAME",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_DIFF_ROW_REMOVED",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_DIFF_ROW_ADDED",
+          "value": 2
+        },
+        {
+          "doc": "split: a removed line beside the added line that replaced it",
+          "name": "CUI_DIFF_ROW_CHANGED",
+          "value": 3
+        },
+        {
+          "doc": "hidden unchanged lines, starting at old_line / new_line",
+          "name": "CUI_DIFF_ROW_FOLD",
+          "value": 4
+        }
+      ]
+    },
+    "cui_dir": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_COLUMN",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_ROW",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_STACK",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_GRID",
+          "value": 3
+        }
+      ]
+    },
+    "cui_direction": {
+      "doc": "Zero inherits the parent, or LTR at the context root. With text shaping, AUTO\nuses the first strong character in descendant text, ignoring explicitly\ndirected subtrees. Without text shaping, AUTO resolves to LTR.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_DIRECTION_INHERIT",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_DIRECTION_LTR",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_DIRECTION_RTL",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_DIRECTION_AUTO",
+          "value": 3
+        }
+      ]
+    },
+    "cui_elevation": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_ELEVATION_NONE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_ELEVATION_RESTING",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_ELEVATION_RAISED",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_ELEVATION_FLOATING",
+          "value": 3
+        }
+      ]
+    },
+    "cui_file_dialog_kind": {
+      "doc": "Native file dialogs. Blocking; returns true and writes the chosen path\n(UTF-8) to out when the user confirms. On Linux this uses zenity or\nkdialog when installed. Pass NULL as app to use the current app (handy in\ncui_app_run callbacks). On Windows the folder chooser also works when the\ncalling thread already uses a multithreaded COM apartment.",
+      "header": "include/cui/cui_app.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_FILE_OPEN",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_FILE_SAVE",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_FILE_FOLDER",
+          "value": 2
+        }
+      ]
+    },
+    "cui_format_align": {
+      "doc": "Format bar: a floating bar that edits the format of a text selection. A\ncolor swatch opens a grid of colors; bold and underline toggle; link\nreports a click; the size readout follows the text style, chosen from a\nmenu that shows each style at its own size; alignment and list open small\nflyouts (a corner mark says so); delete asks first, in a small tip with a\nDelete button. You pass one struct with the format and the bar edits it:\n\n    static cui_text_format f = { .style = 0, .size = 44 };\n    int r = cui_format_bar(ui, \"fmt\", &f);\n    if (r & CUI_FORMAT_CHANGED) apply(&f);\n    if (r & CUI_FORMAT_DELETE) delete_selection();\n\nIt is a floating toolbar, so Tab moves through its items and what does not\nfit goes into the toolbar's \"more\" menu.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_FORMAT_ALIGN_LEFT",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_FORMAT_ALIGN_CENTER",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_FORMAT_ALIGN_RIGHT",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_FORMAT_ALIGN_JUSTIFY",
+          "value": 3
+        }
+      ]
+    },
+    "cui_format_list": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_FORMAT_LIST_NONE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_FORMAT_LIST_BULLETS",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_FORMAT_LIST_NUMBERS",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_FORMAT_LIST_CHECKS",
+          "value": 3
+        }
+      ]
+    },
+    "cui_gantt_state": {
+      "doc": "Gantt chart: a task list beside a timeline of bars. Drag a bar to move\nit, its ends to resize it. Bars are colored by state (done, active,\nplanned) with their progress inside, dependencies are soft curves with\nsmall arrowheads, and today is an accent line. Returns the index of a\nclicked task, or -1.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "from the progress and today: 1 is done, more than 0 is active; untouched work is planned when it starts after today, else active",
+          "name": "CUI_GANTT_AUTO",
+          "value": 0
+        },
+        {
+          "doc": "a green bar",
+          "name": "CUI_GANTT_DONE",
+          "value": 1
+        },
+        {
+          "doc": "a bar in the first series color",
+          "name": "CUI_GANTT_ACTIVE",
+          "value": 2
+        },
+        {
+          "doc": "a dashed, lightly tinted bar",
+          "name": "CUI_GANTT_PLANNED",
+          "value": 3
+        }
+      ]
+    },
+    "cui_gauge_style": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "segments with `bands`, the arc without",
+          "name": "CUI_GAUGE_AUTO",
+          "value": 0
+        },
+        {
+          "doc": "a track and a value arc with round caps, min and max at its ends",
+          "name": "CUI_GAUGE_ARC",
+          "value": 1
+        },
+        {
+          "doc": "short segments lit up to the value, in the band colors",
+          "name": "CUI_GAUGE_SEGMENTS",
+          "value": 2
+        },
+        {
+          "doc": "a slim full ring starting at the top",
+          "name": "CUI_GAUGE_RING",
+          "value": 3
+        }
+      ]
+    },
+    "cui_gradient_track": {
+      "doc": "Gradient slider: a slider whose track is the value itself (a hue wheel, a white balance\ntemperature, an opacity over a checkerboard, or your own stops), with a thumb filled with\nthe color under it. An optional tool button after the track (an eyedropper) reports\nclicks. Keys as for the slider. Returns CUI_WELL_* flags.\n\n    cui_gradient_slider(ui, \"Hue\", &hue, 0, 360, .swatch = true);\n    cui_gradient_slider(ui, \"Opacity\", &alpha, 0, 1, .track = CUI_GRADIENT_OPACITY, .color = brush);",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_GRADIENT_HUE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_GRADIENT_TEMPERATURE",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_GRADIENT_OPACITY",
+          "value": 2
+        }
+      ]
+    },
+    "cui_http_method": {
+      "doc": "The method, the URL and Send, as in an API client. Enter in the URL sends;\nwhile `loading` the button cancels. cui_response_status shows a response's\nstatus, time and size in one line. cui_url_params and cui_url_set_params\nmove a URL's query to and from key-value pairs, decoding and encoding it,\nso a parameters table can stay in step with the URL.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_HTTP_GET",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_HTTP_POST",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_HTTP_PUT",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_HTTP_PATCH",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_HTTP_DELETE",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_HTTP_HEAD",
+          "value": 5
+        },
+        {
+          "doc": "",
+          "name": "CUI_HTTP_OPTIONS",
+          "value": 6
+        }
+      ]
+    },
+    "cui_input_event_kind": {
+      "doc": "Optional application-owned input capture, before legacy aggregation.\nRuns synchronously on the UI thread. Event and text storage are borrowed\nonly during the callback. true consumes the event; false preserves the\nexisting widget behavior. No UI construction or input injection is allowed\ninside the callback. Copy retained text. Unregister before freeing user.\nTo replay captured input, unregister, call the existing cui_input_* entry\npoints, then register again. Legacy replay retains existing text-size limits.\nThe caller owns queue limits and error policy.\nKey events preserve each call, including repeated down and modifier-only\nCUI_KEY_NONE events. Touch events (cui_input_touch and cui_input_touch_move)\nalso pass through this interface as CUI_INPUT_TOUCH and CUI_INPUT_TOUCH_MOVE.\nFile drops are not intercepted by this interface.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_INPUT_MOUSE_MOVE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_INPUT_MOUSE_BUTTON",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_INPUT_MOUSE_LEAVE",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_INPUT_SCROLL",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_INPUT_KEY",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_INPUT_TEXT",
+          "value": 5
+        },
+        {
+          "doc": "",
+          "name": "CUI_INPUT_FOCUS",
+          "value": 6
+        },
+        {
+          "doc": "",
+          "name": "CUI_INPUT_TOUCH",
+          "value": 7
+        },
+        {
+          "doc": "",
+          "name": "CUI_INPUT_TOUCH_MOVE",
+          "value": 8
+        }
+      ]
+    },
+    "cui_job_status": {
+      "doc": "A CI/CD run: stages left to right, each a column of jobs with their status\nand duration. A stage's header sums up its jobs (failed, running, passed).\nRunning jobs spin. Click a job to get its index (open its log). Below 560\npoints the stages stack top to bottom.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_JOB_PENDING",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_JOB_RUNNING",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_JOB_PASSED",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_JOB_FAILED",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_JOB_SKIPPED",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_JOB_CANCELED",
+          "value": 5
+        }
+      ]
+    },
+    "cui_justify": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_JUSTIFY_START",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_JUSTIFY_CENTER",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_JUSTIFY_END",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_JUSTIFY_BETWEEN",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_JUSTIFY_AROUND",
+          "value": 4
+        }
+      ]
+    },
+    "cui_key": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_KEY_NONE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_TAB",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_ENTER",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_ESCAPE",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_BACKSPACE",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_DELETE",
+          "value": 5
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_SPACE",
+          "value": 6
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_LEFT",
+          "value": 7
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_RIGHT",
+          "value": 8
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_UP",
+          "value": 9
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_DOWN",
+          "value": 10
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_HOME",
+          "value": 11
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_END",
+          "value": 12
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_PAGE_UP",
+          "value": 13
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_PAGE_DOWN",
+          "value": 14
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_A",
+          "value": 15
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_B",
+          "value": 16
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_C",
+          "value": 17
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_D",
+          "value": 18
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_E",
+          "value": 19
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F",
+          "value": 20
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_G",
+          "value": 21
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_H",
+          "value": 22
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_I",
+          "value": 23
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_J",
+          "value": 24
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_K",
+          "value": 25
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_L",
+          "value": 26
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_M",
+          "value": 27
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_N",
+          "value": 28
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_O",
+          "value": 29
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_P",
+          "value": 30
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_Q",
+          "value": 31
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_R",
+          "value": 32
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_S",
+          "value": 33
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_T",
+          "value": 34
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_U",
+          "value": 35
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_V",
+          "value": 36
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_W",
+          "value": 37
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_X",
+          "value": 38
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_Y",
+          "value": 39
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_Z",
+          "value": 40
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_0",
+          "value": 41
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_1",
+          "value": 42
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_2",
+          "value": 43
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_3",
+          "value": 44
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_4",
+          "value": 45
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_5",
+          "value": 46
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_6",
+          "value": 47
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_7",
+          "value": 48
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_8",
+          "value": 49
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_9",
+          "value": 50
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_MINUS",
+          "value": 51
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_EQUAL",
+          "value": 52
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_COMMA",
+          "value": 53
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_PERIOD",
+          "value": 54
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_SLASH",
+          "value": 55
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F1",
+          "value": 56
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F2",
+          "value": 57
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F3",
+          "value": 58
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F4",
+          "value": 59
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F5",
+          "value": 60
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F6",
+          "value": 61
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F7",
+          "value": 62
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F8",
+          "value": 63
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F9",
+          "value": 64
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F10",
+          "value": 65
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F11",
+          "value": 66
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_F12",
+          "value": 67
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_LEFT_BRACKET",
+          "value": 68
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_RIGHT_BRACKET",
+          "value": 69
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_SEMICOLON",
+          "value": 70
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_APOSTROPHE",
+          "value": 71
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_BACKSLASH",
+          "value": 72
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_GRAVE",
+          "value": 73
+        },
+        {
+          "doc": "",
+          "name": "CUI_KEY_COUNT",
+          "value": 74
+        }
+      ]
+    },
+    "cui_loader_style": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_LOADER_DOTS",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_LOADER_BARS",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_LOADER_PULSE",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_LOADER_ORBIT",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_LOADER_GRID",
+          "value": 4
+        }
+      ]
+    },
+    "cui_log_level": {
+      "doc": "Log console. The app owns the storage: give cui_log_init an array of line\nrecords and a byte buffer for the text. Appending never allocates; when\neither is full the oldest lines are dropped (a ring buffer). Lines longer\nthan the text buffer are cut to fit.\n\n    static cui_log_line lines[4096];\n    static char text[256 * 1024];\n    static cui_log_buffer log;\n    cui_log_init(&log, lines, 4096, text, sizeof text);\n    log.now = seconds_since_start();             // optional timestamp source\n    cui_log_append(&log, CUI_LOG_WARN, \"Shader %s took %d ms\", name, ms);\n    ...\n    cui_log_view(ui, \"log\", &log, .height = 320, .timestamps = true);\n\nEach append is one line: a trailing newline is dropped and other control\ncharacters show as spaces. The view keeps its own filter, search, follow\nand selection state (a small index of the matching lines, at most one entry\nper line slot, freed with the context).",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_LOG_TRACE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_LOG_DEBUG",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_LOG_INFO",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_LOG_WARN",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_LOG_ERROR",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_LOG_LEVEL_COUNT",
+          "value": 5
+        }
+      ]
+    },
+    "cui_mod": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_MOD_SHIFT",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_MOD_CTRL",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_MOD_ALT",
+          "value": 4
+        },
+        {
+          "doc": "Command on macOS, Windows key elsewhere",
+          "name": "CUI_MOD_SUPER",
+          "value": 8
+        }
+      ]
+    },
+    "cui_mouse_button": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_MOUSE_LEFT",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_MOUSE_RIGHT",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_MOUSE_MIDDLE",
+          "value": 2
+        }
+      ]
+    },
+    "cui_placement": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_PLACE_BOTTOM_START",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLACE_BOTTOM",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLACE_BOTTOM_END",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLACE_TOP_START",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLACE_TOP",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLACE_TOP_END",
+          "value": 5
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLACE_RIGHT_START",
+          "value": 6
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLACE_LEFT_START",
+          "value": 7
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLACE_RIGHT",
+          "value": 8
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLACE_LEFT",
+          "value": 9
+        }
+      ]
+    },
+    "cui_query_type": {
+      "doc": "Conditions joined by \"all\" or \"any\", in groups you can nest: the filter of\nan issue tracker, a log search or a database view. You own the nodes, in\norder, each with its depth: node 0 is the outer group (made for you when\ncount is 0). A rule picks a field, an operator for the field's type and a\nvalue; a group picks all or any. Returns true when anything changed.\ncui_query_text writes the query as a sentence, cui_query_match tests a\nrecord against it.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_QUERY_TEXT",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_QUERY_NUMBER",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_QUERY_CHOICE",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_QUERY_BOOL",
+          "value": 3
+        }
+      ]
+    },
+    "cui_renderer_kind": {
+      "doc": "",
+      "header": "include/cui/cui_app.h",
+      "values": [
+        {
+          "doc": "OpenGL, or software when there is no GPU (CPU-drawn OpenGL, X11 and Win32)",
+          "name": "CUI_RENDERER_AUTO",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_RENDERER_OPENGL",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_RENDERER_SOFTWARE",
+          "value": 2
+        },
+        {
+          "doc": "the platform's GPU renderer, in builds that have it: Direct3D 12 on Windows (CUI_D3D12), Vulkan on Linux (CUI_VULKAN), Metal on macOS (CUI_METAL). Also CUI_RENDERER=gpu, or its name",
+          "name": "CUI_RENDERER_GPU",
+          "value": 3
+        }
+      ]
+    },
+    "cui_severity": {
+      "doc": "Compiler and linter diagnostics, grouped by file: errors, warnings, notes\nand hints with their position, source and code. Toggles above filter by\nseverity (with counts) and a field filters by text. A file's header folds\nits group. Up and Down move the selection, Left and Right fold and unfold,\nEnter or a double-click reports `activated` (open the file there). Only the\nrows in view are built, so thousands of diagnostics stay fast. The array\nneeds to be valid only during the call.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_SEVERITY_ERROR",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_SEVERITY_WARNING",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_SEVERITY_INFO",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_SEVERITY_HINT",
+          "value": 3
+        }
+      ]
+    },
+    "cui_side": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_SIDE_RIGHT",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_SIDE_LEFT",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_SIDE_BOTTOM",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_SIDE_TOP",
+          "value": 3
+        }
+      ]
+    },
+    "cui_size_kind": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_SIZE_FIT",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_SIZE_GROW",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_SIZE_FIXED",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_SIZE_PERCENT",
+          "value": 3
+        }
+      ]
+    },
+    "cui_spinner_style": {
+      "doc": "Spinner: says that something is happening, for as long as you call it. `size` is its\nheight in points (20 when 0). The default style is a ring with a sweeping arc\nthat holds still with reduced motion. The other styles\nare drawn in dots on an 8x8 ordered dither, one point a dot below 32 points tall and two\nfrom there, and each fits a kind of wait:\n\n    cui_spinner(ui, 20);                                        the ring\n    cui_spinner(ui, 14, .style = CUI_SPINNER_COMET);            inline, in a button or a chip\n    cui_spinner(ui, 56, .style = CUI_SPINNER_RADAR);            searching a network\n    cui_spinner(ui, 32, .style = CUI_SPINNER_UPLOAD, .color = CUI_COLOR_ACCENT);\n\nA dither spinner asks for a frame only when its dots move (12 to 30 times a second by\nstyle) and only while it is on screen; reduced motion holds each style on a still frame.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "a ring with an arc sweeping round it",
+          "name": "CUI_SPINNER_ARC",
+          "value": 0
+        },
+        {
+          "doc": "a ring of dots with a head and a tail that thins out dot by dot",
+          "name": "CUI_SPINNER_COMET",
+          "value": 1
+        },
+        {
+          "doc": "a 5x5 grid of dots with a wave running through it, for dense layouts",
+          "name": "CUI_SPINNER_DOT_MATRIX",
+          "value": 2
+        },
+        {
+          "doc": "a tile that fills from the bottom, then dissolves: a step of a job",
+          "name": "CUI_SPINNER_FILL_DRAIN",
+          "value": 3
+        },
+        {
+          "doc": "a sweep round a dial; points light up as it passes: searching, scanning",
+          "name": "CUI_SPINNER_RADAR",
+          "value": 4
+        },
+        {
+          "doc": "rings spreading from a dot: connecting, pairing, waiting for the other side",
+          "name": "CUI_SPINNER_RIPPLE",
+          "value": 5
+        },
+        {
+          "doc": "chevrons streaming up: sending",
+          "name": "CUI_SPINNER_UPLOAD",
+          "value": 6
+        },
+        {
+          "doc": "chevrons streaming down: receiving",
+          "name": "CUI_SPINNER_DOWNLOAD",
+          "value": 7
+        },
+        {
+          "doc": "both, side by side: syncing both ways",
+          "name": "CUI_SPINNER_TRANSFER",
+          "value": 8
+        },
+        {
+          "doc": "two dots circling, their trails dissolving: syncing",
+          "name": "CUI_SPINNER_ORBIT",
+          "value": 9
+        },
+        {
+          "doc": "three bouncing dots with short trails: typing, a chat reply",
+          "name": "CUI_SPINNER_BOUNCE",
+          "value": 10
+        },
+        {
+          "doc": "a scan line reading a page: indexing, importing",
+          "name": "CUI_SPINNER_SCAN",
+          "value": 11
+        },
+        {
+          "doc": "a soft disc breathing in density: recording, live",
+          "name": "CUI_SPINNER_PULSE",
+          "value": 12
+        },
+        {
+          "doc": "three arms turning: a long, calm background wait",
+          "name": "CUI_SPINNER_SPIRAL",
+          "value": 13
+        },
+        {
+          "doc": "slow moving noise in a tile: generating an image or audio",
+          "name": "CUI_SPINNER_PLASMA",
+          "value": 14
+        }
+      ]
+    },
+    "cui_status": {
+      "doc": "Button that shows the result of the work it started: idle, a spinner while\nbusy, then a check (or an error) that settles back. Width morphs smoothly\nbetween the states. Returns true when clicked while idle.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_STATUS_IDLE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_STATUS_BUSY",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_STATUS_SUCCESS",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_STATUS_ERROR",
+          "value": 3
+        }
+      ]
+    },
+    "cui_sw_format": {
+      "doc": "",
+      "header": "include/cui/cui_render.h",
+      "values": [
+        {
+          "doc": "bytes R, G, B, A in memory",
+          "name": "CUI_SW_RGBA",
+          "value": 0
+        },
+        {
+          "doc": "bytes B, G, R, A in memory (Win32 DIBs, X11, Cairo)",
+          "name": "CUI_SW_BGRA",
+          "value": 1
+        }
+      ]
+    },
+    "cui_tabs_variant": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_TABS_UNDERLINE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_TABS_PILL",
+          "value": 1
+        }
+      ]
+    },
+    "cui_tag_status": {
+      "doc": "Status tag: an icon, a label and a fill tinted by the state, for a table cell, a card\nheader or a group of tags. \"In progress\" turns its dashed ring slowly (it holds still with\nreduced motion). A NULL label shows the state's English name.\n\n    cui_status_tag(ui, \"Failed\", CUI_TAG_FAILED);\n    if (cui_status_tag(ui, name, CUI_TAG_CUSTOM, .icon = CUI_ICON_TAG, .tone = CUI_TONE_TEAL, .removable = true)) remove(name);",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_TAG_PENDING",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_TAG_IN_PROGRESS",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_TAG_SUBMITTED",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_TAG_IN_REVIEW",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_TAG_SUCCESS",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_TAG_FAILED",
+          "value": 5
+        },
+        {
+          "doc": "",
+          "name": "CUI_TAG_EXPIRED",
+          "value": 6
+        },
+        {
+          "doc": "your `icon` and `tone` only",
+          "name": "CUI_TAG_CUSTOM",
+          "value": 7
+        }
+      ]
+    },
+    "cui_task_status": {
+      "doc": "Tool call: a compact row with the tool, a detail and its status; opens to\nshow the input and the output (shown as JSON when they parse).",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_TASK_PENDING",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_TASK_RUNNING",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_TASK_DONE",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_TASK_FAILED",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_TASK_SKIPPED",
+          "value": 4
+        }
+      ]
+    },
+    "cui_text_align": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_TEXT_START",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_TEXT_CENTER",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_TEXT_RIGHT",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_TEXT_LEFT",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_TEXT_END",
+          "value": 4
+        }
+      ]
+    },
+    "cui_texture_format": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_TEXTURE_R8",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_TEXTURE_RGBA8",
+          "value": 4
+        }
+      ]
+    },
+    "cui_theme_mode": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_THEME_LIGHT",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_THEME_DARK",
+          "value": 1
+        }
+      ]
+    },
+    "cui_timeline_ruler": {
+      "doc": "Timeline editor (dope sheet): a track list on the left, a time ruler on\ntop and a row per track with its keys (and clips, for video and audio\ntracks). You own the tracks, their keys and clips, the playhead time and\nthe selection; the editor edits them in place and reports what it did:\n\n    static cui_curve_key rot[32] = { { 0, 0 }, { 1, 30 }, { 2, 0 } };\n    static bool rot_sel[32];                   (parallel to the keys)\n    static cui_timeline_track tracks[] = {\n        { \"Hero\", CUI_ICON_USER, 0 },\n        { \"Rotation\", NULL, 1, .keys = rot, .key_count = 3, .key_capacity = 32, .key_selected = rot_sel },\n    };\n    static float t;\n    cui_timeline_editor_result r = cui_timeline_editor(ui, \"anim\", tracks, 2, &t, .end = 4, .fps = 24);\n    if (r.play_toggled) playing = !playing;    (you advance t while playing)\n    float angle = cui_curve_eval(rot, tracks[1].key_count, t);\n\nKeys are curve keys (x is the time in seconds, y the value), so a track's\narray goes straight into cui_curve_editor and cui_curve_eval; the mode sets\nthe mark: a diamond for SMOOTH and FREE, a circle for LINEAR, a square for\nSTEP. Keys stay sorted by time and inside start..end. A track whose next\ntracks are deeper is a group: a chevron collapses it and its row shows\nits tracks' keys as small marks. Only the rows in view are visited and\nonly the keys in view are searched (binary searches), so thousands of\ntracks stay fast.\n\nMouse: click the ruler or drag in it to scrub (snapped to frames); click a\nkey to select it, Shift+click adds, Ctrl+click toggles; drag in empty\nspace for a box selection (Shift or Ctrl adds to the selection); drag\nselected keys to move them, by whole frames (hold Shift to move freely);\ndouble-click a row to add a key there (on the curve, so the motion is\nkept); drag a clip to move it, its ends to trim it; click a track name to\nselect its keys. Wheel scrolls the track list or overflowing rows. On the\ntime ruler or when all rows fit in the plot, it zooms at the pointer.\nCtrl/Cmd+vertical wheel zooms anywhere, Shift+wheel or sideways scroll pans time, and\na middle-button drag pans both ways. Hovering a key shows its time and\nvalue.\nKeys when focused: Left/Right step the playhead a frame (Shift: 10),\nAlt+Left/Right move the selected keys a frame (Shift: 10), Up/Down jump to\nthe previous/next key, Home/End to the start/end, Space reports a play\nrequest, Delete or Backspace removes the selected keys and clips, Ctrl+A\nselects every key on the visible tracks, Esc clears the selection, F fits\nthe whole sequence (animated, snaps with reduced motion), + and - zoom\naround the playhead. The view follows the playhead when it leaves the\nview.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "frame numbers",
+          "name": "CUI_TIMELINE_FRAMES",
+          "value": 0
+        },
+        {
+          "doc": "1.5 s",
+          "name": "CUI_TIMELINE_SECONDS",
+          "value": 1
+        },
+        {
+          "doc": "minutes:seconds:frames (hours too past an hour)",
+          "name": "CUI_TIMELINE_TIMECODE",
+          "value": 2
+        }
+      ]
+    },
+    "cui_title_bar_hit": {
+      "doc": "For a platform layer whose window_frame hook returns true: what the last frame's cui_title_bar\nhas at x, y (window points). CUI_TITLE_BAR_CAPTION moves the window: the bar's empty space and\nits title. CUI_TITLE_BAR_MAXIMIZE is the maximize button, where Windows 11 offers its snap\nlayouts. CUI_TITLE_BAR_NONE is everything else: the controls, a popup or a dialog over the bar,\nany point while a control is being dragged, and every point of a frame without a title bar.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_TITLE_BAR_NONE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_TITLE_BAR_CAPTION",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_TITLE_BAR_MAXIMIZE",
+          "value": 2
+        }
+      ]
+    },
+    "cui_token": {
+      "doc": "Semantic colors. Use these instead of raw colors so your UI follows the\ntheme (light/dark) and the accent. They can go anywhere a cui_color goes.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_NONE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_BACKGROUND",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_SURFACE",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_SURFACE_RAISED",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_SURFACE_MUTED",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_FOREGROUND",
+          "value": 5
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_TEXT_SECONDARY",
+          "value": 6
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_TEXT_MUTED",
+          "value": 7
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_BORDER",
+          "value": 8
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_BORDER_SUBTLE",
+          "value": 9
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_BORDER_STRONG",
+          "value": 10
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_ACCENT",
+          "value": 11
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_ACCENT_STRONG",
+          "value": 12
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_ACCENT_SUBTLE",
+          "value": 13
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_ACCENT_FOREGROUND",
+          "value": 14
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_SUCCESS",
+          "value": 15
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_WARNING",
+          "value": 16
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_DANGER",
+          "value": 17
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_INFO",
+          "value": 18
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_CONTROL_ON",
+          "value": 19
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_CONTROL_GLYPH",
+          "value": 20
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_CONTROL_TRACK",
+          "value": 21
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_CONTROL_TRACK_HOVER",
+          "value": 22
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_CONTROL_THUMB",
+          "value": 23
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_CONTROL_THUMB_ON",
+          "value": 24
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_HOVER",
+          "value": 25
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_ACTIVE",
+          "value": 26
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_SCRIM",
+          "value": 27
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_FOCUS_RING",
+          "value": 28
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_SERIES_1",
+          "value": 29
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_SERIES_2",
+          "value": 30
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_SERIES_3",
+          "value": 31
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_SERIES_4",
+          "value": 32
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_SERIES_5",
+          "value": 33
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_SERIES_6",
+          "value": 34
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOKEN_COUNT",
+          "value": 35
+        }
+      ]
+    },
+    "cui_tone": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_TONE_NEUTRAL",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_TONE_INFO",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_TONE_SUCCESS",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_TONE_WARNING",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_TONE_DANGER",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_TONE_VIOLET",
+          "value": 5
+        },
+        {
+          "doc": "",
+          "name": "CUI_TONE_TEAL",
+          "value": 6
+        },
+        {
+          "doc": "",
+          "name": "CUI_TONE_ROSE",
+          "value": 7
+        },
+        {
+          "doc": "",
+          "name": "CUI_TONE_ACCENT",
+          "value": 8
+        }
+      ]
+    },
+    "cui_toolbar_style": {
+      "doc": "Toolbar: a row of compact icon buttons, toggles, separators and small text\nbuttons. Icon only buttons show their tooltip as their name. Items that do\nnot fit collapse, from the end, into a \"more\" menu; an item chosen there\nreturns true on the next frame. Tab moves through the items.\n\nThe grouped style puts groups of items on raised wells inside one muted\npill, with an optional inset radio set and a filled primary action at the\nend; the floating style is one bordered pill for bars that sit over\ncontent (a format bar, the actions under an image). Both are as wide as\ntheir items and measure the room their parent gives them for the overflow.\n\n    cui_toolbar(ui, \"edit\", .style = CUI_TOOLBAR_GROUPED) {\n        cui_toolbar_group(ui) { cui_toolbar_button(ui, CUI_ICON_UNDO_2, .tooltip = \"Undo\"); ... }\n        cui_toolbar_group(ui) { ...; cui_toolbar_radio(ui, \"mode\", icons, 3, &mode, .labels = names); }\n        if (cui_toolbar_primary(ui, CUI_ICON_SPARKLES, .tooltip = \"Generate\")) generate();\n    }",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "a strip as wide as its parent, with a hairline under it",
+          "name": "CUI_TOOLBAR_PLAIN",
+          "value": 0
+        },
+        {
+          "doc": "raised groups inside one muted pill",
+          "name": "CUI_TOOLBAR_GROUPED",
+          "value": 1
+        },
+        {
+          "doc": "one bordered surface pill",
+          "name": "CUI_TOOLBAR_FLOATING",
+          "value": 2
+        }
+      ]
+    },
+    "cui_voice_owner": {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_VOICE_YOU",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_VOICE_REPLY",
+          "value": 1
+        }
+      ]
+    },
+    "cui_voice_state": {
+      "doc": "What a voice conversation is doing, for the voice session's label (and the\nvoice orb, which shows the first four).",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_VOICE_IDLE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_VOICE_LISTENING",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_VOICE_THINKING",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_VOICE_SPEAKING",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_VOICE_MUTED",
+          "value": 4
+        }
+      ]
+    },
+    "cui_window_backdrop": {
+      "doc": "The material behind the window. A backend maps these roles to its native\nmaterial: a window, sidebar or popover material, a blur behind the window, or\na translucent background. A backend that cannot provide one leaves the window\nopaque. The background is transparent where the material shows; the components\nstay opaque. On Win32, the software composition path keeps the native frame.\nOn the layered fallback, translucency and always-on blur have no system\ntitle bar, border or shadow. Set custom_title_bar and draw cui_title_bar\nfor a title bar there.",
+      "header": "include/cui/cui_app.h",
+      "values": [
+        {
+          "doc": "an opaque window, the default",
+          "name": "CUI_BACKDROP_NONE",
+          "value": 0
+        },
+        {
+          "doc": "the desktop shows through the background; cui_app_set_backdrop_opacity sets how much",
+          "name": "CUI_BACKDROP_TRANSLUCENT",
+          "value": 1
+        },
+        {
+          "doc": "a blur behind the window, following window focus",
+          "name": "CUI_BACKDROP_BLUR",
+          "value": 2
+        },
+        {
+          "doc": "a blur that stays when the window is not focused",
+          "name": "CUI_BACKDROP_BLUR_ALWAYS",
+          "value": 3
+        },
+        {
+          "doc": "the window material: Mica, or window vibrancy",
+          "name": "CUI_BACKDROP_WINDOW",
+          "value": 4
+        },
+        {
+          "doc": "the sidebar or tabbed variant: Mica Alt, or sidebar vibrancy",
+          "name": "CUI_BACKDROP_SIDEBAR",
+          "value": 5
+        },
+        {
+          "doc": "the transient variant: desktop Acrylic, or popover vibrancy",
+          "name": "CUI_BACKDROP_POPOVER",
+          "value": 6
+        }
+      ]
+    },
+    "cui_window_button": {
+      "doc": "The window buttons of cui_title_bar, as cui_platform_iface.window_button receives them.",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_WINDOW_BUTTON_MINIMIZE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_WINDOW_BUTTON_MAXIMIZE",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_WINDOW_BUTTON_RESTORE",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_WINDOW_BUTTON_CLOSE",
+          "value": 3
+        }
+      ]
+    },
+    "cui_window_state": {
+      "doc": "How the window is shown.",
+      "header": "include/cui/cui_app.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_WINDOW_NORMAL",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_WINDOW_MAXIMIZED",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_WINDOW_MINIMIZED",
+          "value": 2
+        }
+      ]
+    }
+  },
+  "functions": {
+    "cui_checkbox_ex": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "label",
+          "type": "const char *"
+        },
+        {
+          "name": "value",
+          "type": "bool *"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_check_opts *"
+        }
+      ],
+      "returns": "bool",
+      "section": "Selection controls",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_curve_editor_ex": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "keys",
+          "type": "cui_curve_key *"
+        },
+        {
+          "name": "count",
+          "type": "int *"
+        },
+        {
+          "name": "capacity",
+          "type": "int"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_curve_opts *"
+        }
+      ],
+      "returns": "cui_curve_result",
+      "section": "Curve and gradient editors",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_curve_eval": {
+      "deprecated": false,
+      "doc": "The curve's value at x: exactly what the editor draws. keys sorted by x.",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "keys",
+          "type": "const cui_curve_key *"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "name": "x",
+          "type": "float"
+        }
+      ],
+      "returns": "float",
+      "section": "Curve and gradient editors",
+      "summary": "The curve's value at x: exactly what the editor draws. keys sorted by x.",
+      "variadic": false
+    },
+    "cui_diff_compute": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "old_text",
+          "type": "const char *"
+        },
+        {
+          "name": "old_len",
+          "type": "size_t"
+        },
+        {
+          "name": "new_text",
+          "type": "const char *"
+        },
+        {
+          "name": "new_len",
+          "type": "size_t"
+        },
+        {
+          "name": "flags",
+          "type": "unsigned"
+        },
+        {
+          "name": "hunks",
+          "type": "cui_diff_hunk *"
+        },
+        {
+          "name": "cap",
+          "type": "int"
+        },
+        {
+          "name": "stats",
+          "type": "cui_diff_stats *"
+        }
+      ],
+      "returns": "int",
+      "section": "Diff viewer",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_dot_chart_ex": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "series",
+          "type": "const cui_dot_series *"
+        },
+        {
+          "name": "series_count",
+          "type": "int"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_dot_chart_opts *"
+        }
+      ],
+      "returns": "cui_dot_chart_result",
+      "section": "Instruments: dot-matrix chart, event track, readout, dot-matrix display",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_event_track_ex": {
+      "deprecated": false,
+      "doc": "Event track: moments on a time axis, as dots you drag along it. A click on an empty\nspot adds an event there and a double-click on one removes it. You own the array: the\ntrack keeps it sorted, edits it in place and never grows it past `capacity`.\n\n    static double cups[8] = { 8, 11, 12.25 };   // hours\n    static int ncups = 3, sel = -1;\n    cui_event_track(ui, \"cups\", cups, &ncups, 8, 6, 30, .step = 0.25,\n                    .units = CUI_AXIS_HOURS, .selected = &sel);\n\nKeys, once it is focused: Left and Right move the selected event a step (Shift: ten),\nUp and Down select the previous and next event, Enter adds one a step after the selected\none, Delete or Backspace removes it, and Esc clears the selection.",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "times",
+          "type": "double *"
+        },
+        {
+          "name": "count",
+          "type": "int *"
+        },
+        {
+          "name": "capacity",
+          "type": "int"
+        },
+        {
+          "name": "min",
+          "type": "double"
+        },
+        {
+          "name": "max",
+          "type": "double"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_event_track_opts *"
+        }
+      ],
+      "returns": "cui_event_track_result",
+      "section": "Instruments: dot-matrix chart, event track, readout, dot-matrix display",
+      "summary": "Event track: moments on a time axis, as dots you drag along it.",
+      "variadic": false
+    },
+    "cui_kanban_card_begin": {
+      "deprecated": false,
+      "doc": "true when clicked",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "card_id",
+          "type": "int"
+        }
+      ],
+      "returns": "bool",
+      "section": "Planning",
+      "summary": "true when clicked",
+      "variadic": false
+    },
+    "cui_kanban_card_end": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "void",
+      "section": "Planning",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_line_chart_ex": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "series",
+          "type": "const cui_series *"
+        },
+        {
+          "name": "count",
+          "type": "int"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_chart_opts *"
+        }
+      ],
+      "returns": "void",
+      "section": "Data display",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_log_append_text": {
+      "deprecated": false,
+      "doc": "Appends len bytes (-1: up to the terminator) stamped with time.",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "buf",
+          "type": "cui_log_buffer *"
+        },
+        {
+          "name": "level",
+          "type": "cui_log_level"
+        },
+        {
+          "name": "time",
+          "type": "double"
+        },
+        {
+          "name": "text",
+          "type": "const char *"
+        },
+        {
+          "name": "len",
+          "type": "int"
+        }
+      ],
+      "returns": "void",
+      "section": "Docking",
+      "summary": "Appends len bytes (-1: up to the terminator) stamped with time.",
+      "variadic": false
+    },
+    "cui_log_clear": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "buf",
+          "type": "cui_log_buffer *"
+        }
+      ],
+      "returns": "void",
+      "section": "Docking",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_log_get": {
+      "deprecated": false,
+      "doc": "Line i (0 = oldest), or NULL when out of range. *text is terminated (and len bytes long).",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "buf",
+          "type": "const cui_log_buffer *"
+        },
+        {
+          "name": "i",
+          "type": "int"
+        },
+        {
+          "name": "text",
+          "type": "const char **"
+        }
+      ],
+      "returns": "const cui_log_line *",
+      "section": "Docking",
+      "summary": "Line i (0 = oldest), or NULL when out of range. *text is terminated (and len bytes long).",
+      "variadic": false
+    },
+    "cui_log_init": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "buf",
+          "type": "cui_log_buffer *"
+        },
+        {
+          "name": "lines",
+          "type": "cui_log_line *"
+        },
+        {
+          "name": "line_cap",
+          "type": "int"
+        },
+        {
+          "name": "text",
+          "type": "char *"
+        },
+        {
+          "name": "text_cap",
+          "type": "size_t"
+        }
+      ],
+      "returns": "void",
+      "section": "Docking",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_log_view_ex": {
+      "deprecated": false,
+      "doc": "Toolbar: level filters, a search field that filters and highlights,\nFollow (keeps the newest line in view; scrolling up turns it off, reaching\nthe bottom turns it back on), Copy (selected lines, or all shown) and Clear.\nClick a line to select it, Shift+click for a range; with the list focused,\narrows move, Shift+arrows extend, Ctrl+A selects all, Ctrl+C copies, Esc\nclears the selection, End follows again.",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "buf",
+          "type": "cui_log_buffer *"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_log_view_opts *"
+        }
+      ],
+      "returns": "void",
+      "section": "Docking",
+      "summary": "Toolbar: level filters, a search field that filters and highlights, Follow (keeps the newest line in view; scrolling up turns it off, reaching the bottom turns it back on), Copy (selected lines, or all shown) and Clear.",
+      "variadic": false
+    },
+    "cui_prop_vec_ex": {
+      "deprecated": false,
+      "doc": "Compact X, Y (Z, W) scrub fields side by side; value holds 2, 3 or 4 floats.",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "label",
+          "type": "const char *"
+        },
+        {
+          "name": "value",
+          "type": "float *"
+        },
+        {
+          "name": "components",
+          "type": "int"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_prop_opts *"
+        }
+      ],
+      "returns": "bool",
+      "section": "Docking",
+      "summary": "Compact X, Y (Z, W) scrub fields side by side; value holds 2, 3 or 4 floats.",
+      "variadic": false
+    },
+    "cui_tree_sort": {
+      "deprecated": false,
+      "doc": "Sorts every sibling list (stable) by cmp, relinking the nodes. Returns\nthe new first top level node.",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "nodes",
+          "type": "cui_tree_node *"
+        },
+        {
+          "name": "node_count",
+          "type": "int"
+        },
+        {
+          "name": "root",
+          "type": "int"
+        },
+        {
+          "name": "cmp",
+          "type": "int (*)(void *user, int a, int b)"
+        },
+        {
+          "name": "user",
+          "type": "void *"
+        }
+      ],
+      "returns": "int",
+      "section": "Tree table and path bar",
+      "summary": "Sorts every sibling list (stable) by cmp, relinking the nodes.",
+      "variadic": false
+    },
+    "cui_tree_table_begin_ex": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "id",
+          "type": "const char *"
+        },
+        {
+          "name": "columns",
+          "type": "const cui_grid_column *"
+        },
+        {
+          "name": "column_count",
+          "type": "int"
+        },
+        {
+          "name": "nodes",
+          "type": "cui_tree_node *"
+        },
+        {
+          "name": "node_count",
+          "type": "int"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_tree_table_opts *"
+        }
+      ],
+      "returns": "void",
+      "section": "Tree table and path bar",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_tree_table_end": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "cui_tree_table_events",
+      "section": "Tree table and path bar",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_tree_table_row": {
+      "deprecated": false,
+      "doc": "The next row in view: returns its node, or -1 when done. Then build its\ncells: cui_tree_table_name first, then cui_data_grid_cell(_text).",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "int",
+      "section": "Tree table and path bar",
+      "summary": "The next row in view: returns its node, or -1 when done.",
+      "variadic": false
+    }
+  },
+  "headers": ["include/cui/cui.h", "include/cui/cui_app.h", "include/cui/cui_render.h", "include/cui/cui_icons.h"],
+  "icons": [
+    {
+      "codepoint": 57452,
+      "lucide": "check",
+      "name": "CUI_ICON_CHECK"
+    },
+    {
+      "codepoint": 57778,
+      "lucide": "x",
+      "name": "CUI_ICON_X"
+    },
+    {
+      "codepoint": 57661,
+      "lucide": "plus",
+      "name": "CUI_ICON_PLUS"
+    },
+    {
+      "codepoint": 57628,
+      "lucide": "minus",
+      "name": "CUI_ICON_MINUS"
+    },
+    {
+      "codepoint": 57453,
+      "lucide": "chevron-down",
+      "name": "CUI_ICON_CHEVRON_DOWN"
+    },
+    {
+      "codepoint": 57456,
+      "lucide": "chevron-up",
+      "name": "CUI_ICON_CHEVRON_UP"
+    },
+    {
+      "codepoint": 57454,
+      "lucide": "chevron-left",
+      "name": "CUI_ICON_CHEVRON_LEFT"
+    },
+    {
+      "codepoint": 57455,
+      "lucide": "chevron-right",
+      "name": "CUI_ICON_CHEVRON_RIGHT"
+    },
+    {
+      "codepoint": 57873,
+      "lucide": "chevrons-up-down",
+      "name": "CUI_ICON_CHEVRONS_UP_DOWN"
+    },
+    {
+      "codepoint": 57458,
+      "lucide": "chevrons-left",
+      "name": "CUI_ICON_CHEVRONS_LEFT"
+    },
+    {
+      "codepoint": 57459,
+      "lucide": "chevrons-right",
+      "name": "CUI_ICON_CHEVRONS_RIGHT"
+    },
+    {
+      "codepoint": 57681,
+      "lucide": "search",
+      "name": "CUI_ICON_SEARCH"
+    },
+    {
+      "codepoint": 57684,
+      "lucide": "settings",
+      "name": "CUI_ICON_SETTINGS"
+    },
+    {
+      "codepoint": 57759,
+      "lucide": "user",
+      "name": "CUI_ICON_USER"
+    },
+    {
+      "codepoint": 57764,
+      "lucide": "users",
+      "name": "CUI_ICON_USERS"
+    },
+    {
+      "codepoint": 57589,
+      "lucide": "house",
+      "name": "CUI_ICON_HOUSE"
+    },
+    {
+      "codepoint": 57433,
+      "lucide": "bell",
+      "name": "CUI_ICON_BELL"
+    },
+    {
+      "codepoint": 57615,
+      "lucide": "mail",
+      "name": "CUI_ICON_MAIL"
+    },
+    {
+      "codepoint": 57443,
+      "lucide": "calendar",
+      "name": "CUI_ICON_CALENDAR"
+    },
+    {
+      "codepoint": 57479,
+      "lucide": "clock",
+      "name": "CUI_ICON_CLOCK"
+    },
+    {
+      "codepoint": 57742,
+      "lucide": "trash-2",
+      "name": "CUI_ICON_TRASH_2"
+    },
+    {
+      "codepoint": 57849,
+      "lucide": "pencil",
+      "name": "CUI_ICON_PENCIL"
+    },
+    {
+      "codepoint": 57502,
+      "lucide": "copy",
+      "name": "CUI_ICON_COPY"
+    },
+    {
+      "codepoint": 58254,
+      "lucide": "check-check",
+      "name": "CUI_ICON_CHECK_CHECK"
+    },
+    {
+      "codepoint": 57530,
+      "lucide": "eye",
+      "name": "CUI_ICON_EYE"
+    },
+    {
+      "codepoint": 57531,
+      "lucide": "eye-off",
+      "name": "CUI_ICON_EYE_OFF"
+    },
+    {
+      "codepoint": 57611,
+      "lucide": "lock",
+      "name": "CUI_ICON_LOCK"
+    },
+    {
+      "codepoint": 57612,
+      "lucide": "unlock",
+      "name": "CUI_ICON_UNLOCK"
+    },
+    {
+      "codepoint": 57718,
+      "lucide": "star",
+      "name": "CUI_ICON_STAR"
+    },
+    {
+      "codepoint": 57586,
+      "lucide": "heart",
+      "name": "CUI_ICON_HEART"
+    },
+    {
+      "codepoint": 57593,
+      "lucide": "info",
+      "name": "CUI_ICON_INFO"
+    },
+    {
+      "codepoint": 57463,
+      "lucide": "circle-alert",
+      "name": "CUI_ICON_CIRCLE_ALERT"
+    },
+    {
+      "codepoint": 57747,
+      "lucide": "triangle-alert",
+      "name": "CUI_ICON_TRIANGLE_ALERT"
+    },
+    {
+      "codepoint": 57894,
+      "lucide": "circle-check",
+      "name": "CUI_ICON_CIRCLE_CHECK"
+    },
+    {
+      "codepoint": 57476,
+      "lucide": "circle-x",
+      "name": "CUI_ICON_CIRCLE_X"
+    },
+    {
+      "codepoint": 57474,
+      "lucide": "circle-help",
+      "name": "CUI_ICON_CIRCLE_HELP"
+    },
+    {
+      "codepoint": 57526,
+      "lucide": "ellipsis",
+      "name": "CUI_ICON_ELLIPSIS"
+    },
+    {
+      "codepoint": 57527,
+      "lucide": "ellipsis-vertical",
+      "name": "CUI_ICON_ELLIPSIS_VERTICAL"
+    },
+    {
+      "codepoint": 57621,
+      "lucide": "menu",
+      "name": "CUI_ICON_MENU"
+    },
+    {
+      "codepoint": 57642,
+      "lucide": "panel-left",
+      "name": "CUI_ICON_PANEL_LEFT"
+    },
+    {
+      "codepoint": 57720,
+      "lucide": "sun",
+      "name": "CUI_ICON_SUN"
+    },
+    {
+      "codepoint": 57630,
+      "lucide": "moon",
+      "name": "CUI_ICON_MOON"
+    },
+    {
+      "codepoint": 57629,
+      "lucide": "monitor",
+      "name": "CUI_ICON_MONITOR"
+    },
+    {
+      "codepoint": 57522,
+      "lucide": "download",
+      "name": "CUI_ICON_DOWNLOAD"
+    },
+    {
+      "codepoint": 57758,
+      "lucide": "upload",
+      "name": "CUI_ICON_UPLOAD"
+    },
+    {
+      "codepoint": 57536,
+      "lucide": "file",
+      "name": "CUI_ICON_FILE"
+    },
+    {
+      "codepoint": 57559,
+      "lucide": "folder",
+      "name": "CUI_ICON_FOLDER"
+    },
+    {
+      "codepoint": 57927,
+      "lucide": "folder-open",
+      "name": "CUI_ICON_FOLDER_OPEN"
+    },
+    {
+      "codepoint": 57590,
+      "lucide": "image",
+      "name": "CUI_ICON_IMAGE"
+    },
+    {
+      "codepoint": 57602,
+      "lucide": "link",
+      "name": "CUI_ICON_LINK"
+    },
+    {
+      "codepoint": 57529,
+      "lucide": "external-link",
+      "name": "CUI_ICON_EXTERNAL_LINK"
+    },
+    {
+      "codepoint": 57614,
+      "lucide": "log-out",
+      "name": "CUI_ICON_LOG_OUT"
+    },
+    {
+      "codepoint": 57613,
+      "lucide": "log-in",
+      "name": "CUI_ICON_LOG_IN"
+    },
+    {
+      "codepoint": 57417,
+      "lucide": "arrow-right",
+      "name": "CUI_ICON_ARROW_RIGHT"
+    },
+    {
+      "codepoint": 57416,
+      "lucide": "arrow-left",
+      "name": "CUI_ICON_ARROW_LEFT"
+    },
+    {
+      "codepoint": 57418,
+      "lucide": "arrow-up",
+      "name": "CUI_ICON_ARROW_UP"
+    },
+    {
+      "codepoint": 57410,
+      "lucide": "arrow-down",
+      "name": "CUI_ICON_ARROW_DOWN"
+    },
+    {
+      "codepoint": 57421,
+      "lucide": "arrow-up-right",
+      "name": "CUI_ICON_ARROW_UP_RIGHT"
+    },
+    {
+      "codepoint": 57669,
+      "lucide": "refresh-cw",
+      "name": "CUI_ICON_REFRESH_CW"
+    },
+    {
+      "codepoint": 57672,
+      "lucide": "rotate-ccw",
+      "name": "CUI_ICON_ROTATE_CCW"
+    },
+    {
+      "codepoint": 57564,
+      "lucide": "filter",
+      "name": "CUI_ICON_FILTER"
+    },
+    {
+      "codepoint": 58010,
+      "lucide": "sliders-horizontal",
+      "name": "CUI_ICON_SLIDERS_HORIZONTAL"
+    },
+    {
+      "codepoint": 57579,
+      "lucide": "grip-vertical",
+      "name": "CUI_ICON_GRIP_VERTICAL"
+    },
+    {
+      "codepoint": 57793,
+      "lucide": "layout-dashboard",
+      "name": "CUI_ICON_LAYOUT_DASHBOARD"
+    },
+    {
+      "codepoint": 58018,
+      "lucide": "chart-bar",
+      "name": "CUI_ICON_CHART_BAR"
+    },
+    {
+      "codepoint": 58021,
+      "lucide": "chart-line",
+      "name": "CUI_ICON_CHART_LINE"
+    },
+    {
+      "codepoint": 57451,
+      "lucide": "chart-pie",
+      "name": "CUI_ICON_CHART_PIE"
+    },
+    {
+      "codepoint": 57591,
+      "lucide": "inbox",
+      "name": "CUI_ICON_INBOX"
+    },
+    {
+      "codepoint": 57682,
+      "lucide": "send",
+      "name": "CUI_ICON_SEND"
+    },
+    {
+      "codepoint": 57623,
+      "lucide": "message-square",
+      "name": "CUI_ICON_MESSAGE_SQUARE"
+    },
+    {
+      "codepoint": 57440,
+      "lucide": "bookmark",
+      "name": "CUI_ICON_BOOKMARK"
+    },
+    {
+      "codepoint": 57727,
+      "lucide": "tag",
+      "name": "CUI_ICON_TAG"
+    },
+    {
+      "codepoint": 57780,
+      "lucide": "zap",
+      "name": "CUI_ICON_ZAP"
+    },
+    {
+      "codepoint": 58386,
+      "lucide": "sparkles",
+      "name": "CUI_ICON_SPARKLES"
+    },
+    {
+      "codepoint": 57688,
+      "lucide": "shield",
+      "name": "CUI_ICON_SHIELD"
+    },
+    {
+      "codepoint": 57514,
+      "lucide": "credit-card",
+      "name": "CUI_ICON_CREDIT_CARD"
+    },
+    {
+      "codepoint": 57576,
+      "lucide": "globe",
+      "name": "CUI_ICON_GLOBE"
+    },
+    {
+      "codepoint": 57617,
+      "lucide": "map-pin",
+      "name": "CUI_ICON_MAP_PIN"
+    },
+    {
+      "codepoint": 57651,
+      "lucide": "phone",
+      "name": "CUI_ICON_PHONE"
+    },
+    {
+      "codepoint": 57660,
+      "lucide": "play",
+      "name": "CUI_ICON_PLAY"
+    },
+    {
+      "codepoint": 57646,
+      "lucide": "pause",
+      "name": "CUI_ICON_PAUSE"
+    },
+    {
+      "codepoint": 57866,
+      "lucide": "square-terminal",
+      "name": "CUI_ICON_SQUARE_TERMINAL"
+    },
+    {
+      "codepoint": 57491,
+      "lucide": "code",
+      "name": "CUI_ICON_CODE"
+    },
+    {
+      "codepoint": 57729,
+      "lucide": "terminal",
+      "name": "CUI_ICON_TERMINAL"
+    },
+    {
+      "codepoint": 57498,
+      "lucide": "command",
+      "name": "CUI_ICON_COMMAND"
+    },
+    {
+      "codepoint": 57988,
+      "lucide": "keyboard",
+      "name": "CUI_ICON_KEYBOARD"
+    },
+    {
+      "codepoint": 57677,
+      "lucide": "save",
+      "name": "CUI_ICON_SAVE"
+    },
+    {
+      "codepoint": 57686,
+      "lucide": "share-2",
+      "name": "CUI_ICON_SHARE_2"
+    },
+    {
+      "codepoint": 57480,
+      "lucide": "cloud",
+      "name": "CUI_ICON_CLOUD"
+    },
+    {
+      "codepoint": 57517,
+      "lucide": "database",
+      "name": "CUI_ICON_DATABASE"
+    },
+    {
+      "codepoint": 57683,
+      "lucide": "server",
+      "name": "CUI_ICON_SERVER"
+    },
+    {
+      "codepoint": 57513,
+      "lucide": "cpu",
+      "name": "CUI_ICON_CPU"
+    },
+    {
+      "codepoint": 57774,
+      "lucide": "wifi",
+      "name": "CUI_ICON_WIFI"
+    },
+    {
+      "codepoint": 57427,
+      "lucide": "battery",
+      "name": "CUI_ICON_BATTERY"
+    },
+    {
+      "codepoint": 57771,
+      "lucide": "volume-2",
+      "name": "CUI_ICON_VOLUME_2"
+    },
+    {
+      "codepoint": 57772,
+      "lucide": "volume-x",
+      "name": "CUI_ICON_VOLUME_X"
+    },
+    {
+      "codepoint": 57624,
+      "lucide": "mic",
+      "name": "CUI_ICON_MIC"
+    },
+    {
+      "codepoint": 57444,
+      "lucide": "camera",
+      "name": "CUI_ICON_CAMERA"
+    },
+    {
+      "codepoint": 57765,
+      "lucide": "video",
+      "name": "CUI_ICON_VIDEO"
+    },
+    {
+      "codepoint": 57634,
+      "lucide": "music",
+      "name": "CUI_ICON_MUSIC"
+    },
+    {
+      "codepoint": 57821,
+      "lucide": "palette",
+      "name": "CUI_ICON_PALETTE"
+    },
+    {
+      "codepoint": 57752,
+      "lucide": "type",
+      "name": "CUI_ICON_TYPE"
+    },
+    {
+      "codepoint": 57437,
+      "lucide": "bold",
+      "name": "CUI_ICON_BOLD"
+    },
+    {
+      "codepoint": 57595,
+      "lucide": "italic",
+      "name": "CUI_ICON_ITALIC"
+    },
+    {
+      "codepoint": 57754,
+      "lucide": "underline",
+      "name": "CUI_ICON_UNDERLINE"
+    },
+    {
+      "codepoint": 57733,
+      "lucide": "align-left",
+      "name": "CUI_ICON_ALIGN_LEFT"
+    },
+    {
+      "codepoint": 57606,
+      "lucide": "list",
+      "name": "CUI_ICON_LIST"
+    },
+    {
+      "codepoint": 57808,
+      "lucide": "list-checks",
+      "name": "CUI_ICON_LIST_CHECKS"
+    },
+    {
+      "codepoint": 57577,
+      "lucide": "grid-3x3",
+      "name": "CUI_ICON_GRID_3X3"
+    },
+    {
+      "codepoint": 57619,
+      "lucide": "maximize-2",
+      "name": "CUI_ICON_MAXIMIZE_2"
+    },
+    {
+      "codepoint": 57627,
+      "lucide": "minimize-2",
+      "name": "CUI_ICON_MINIMIZE_2"
+    },
+    {
+      "codepoint": 57633,
+      "lucide": "move",
+      "name": "CUI_ICON_MOVE"
+    },
+    {
+      "codepoint": 57782,
+      "lucide": "zoom-in",
+      "name": "CUI_ICON_ZOOM_IN"
+    },
+    {
+      "codepoint": 57783,
+      "lucide": "zoom-out",
+      "name": "CUI_ICON_ZOOM_OUT"
+    },
+    {
+      "codepoint": 58017,
+      "lucide": "undo-2",
+      "name": "CUI_ICON_UNDO_2"
+    },
+    {
+      "codepoint": 58016,
+      "lucide": "redo-2",
+      "name": "CUI_ICON_REDO_2"
+    },
+    {
+      "codepoint": 57610,
+      "lucide": "loader-circle",
+      "name": "CUI_ICON_LOADER_CIRCLE"
+    },
+    {
+      "codepoint": 58181,
+      "lucide": "circle-dot",
+      "name": "CUI_ICON_CIRCLE_DOT"
+    },
+    {
+      "codepoint": 58447,
+      "lucide": "dot",
+      "name": "CUI_ICON_DOT"
+    },
+    {
+      "codepoint": 57473,
+      "lucide": "plus-circle",
+      "name": "CUI_ICON_PLUS_CIRCLE"
+    },
+    {
+      "codepoint": 57641,
+      "lucide": "package",
+      "name": "CUI_ICON_PACKAGE"
+    },
+    {
+      "codepoint": 57441,
+      "lucide": "box",
+      "name": "CUI_ICON_BOX"
+    },
+    {
+      "codepoint": 58665,
+      "lucide": "layers",
+      "name": "CUI_ICON_LAYERS"
+    },
+    {
+      "codepoint": 57570,
+      "lucide": "git-branch",
+      "name": "CUI_ICON_GIT_BRANCH"
+    },
+    {
+      "codepoint": 57400,
+      "lucide": "activity",
+      "name": "CUI_ICON_ACTIVITY"
+    },
+    {
+      "codepoint": 57745,
+      "lucide": "trending-up",
+      "name": "CUI_ICON_TRENDING_UP"
+    },
+    {
+      "codepoint": 57744,
+      "lucide": "trending-down",
+      "name": "CUI_ICON_TRENDING_DOWN"
+    },
+    {
+      "codepoint": 57521,
+      "lucide": "dollar-sign",
+      "name": "CUI_ICON_DOLLAR_SIGN"
+    },
+    {
+      "codepoint": 57692,
+      "lucide": "shopping-cart",
+      "name": "CUI_ICON_SHOPPING_CART"
+    },
+    {
+      "codepoint": 57860,
+      "lucide": "wallet",
+      "name": "CUI_ICON_WALLET"
+    },
+    {
+      "codepoint": 57442,
+      "lucide": "briefcase",
+      "name": "CUI_ICON_BRIEFCASE"
+    },
+    {
+      "codepoint": 58000,
+      "lucide": "building-2",
+      "name": "CUI_ICON_BUILDING_2"
+    },
+    {
+      "codepoint": 57553,
+      "lucide": "flag",
+      "name": "CUI_ICON_FLAG"
+    },
+    {
+      "codepoint": 57569,
+      "lucide": "gift",
+      "name": "CUI_ICON_GIFT"
+    },
+    {
+      "codepoint": 57423,
+      "lucide": "award",
+      "name": "CUI_ICON_AWARD"
+    },
+    {
+      "codepoint": 57738,
+      "lucide": "thumbs-up",
+      "name": "CUI_ICON_THUMBS_UP"
+    },
+    {
+      "codepoint": 57737,
+      "lucide": "thumbs-down",
+      "name": "CUI_ICON_THUMBS_DOWN"
+    },
+    {
+      "codepoint": 57700,
+      "lucide": "smile",
+      "name": "CUI_ICON_SMILE"
+    },
+    {
+      "codepoint": 57422,
+      "lucide": "at-sign",
+      "name": "CUI_ICON_AT_SIGN"
+    },
+    {
+      "codepoint": 57583,
+      "lucide": "hash",
+      "name": "CUI_ICON_HASH"
+    },
+    {
+      "codepoint": 57650,
+      "lucide": "percent",
+      "name": "CUI_ICON_PERCENT"
+    },
+    {
+      "codepoint": 57645,
+      "lucide": "paperclip",
+      "name": "CUI_ICON_PAPERCLIP"
+    },
+    {
+      "codepoint": 57665,
+      "lucide": "printer",
+      "name": "CUI_ICON_PRINTER"
+    },
+    {
+      "codepoint": 57678,
+      "lucide": "scissors",
+      "name": "CUI_ICON_SCISSORS"
+    },
+    {
+      "codepoint": 57477,
+      "lucide": "clipboard",
+      "name": "CUI_ICON_CLIPBOARD"
+    },
+    {
+      "codepoint": 57548,
+      "lucide": "file-text",
+      "name": "CUI_ICON_FILE_TEXT"
+    },
+    {
+      "codepoint": 58774,
+      "lucide": "notebook-pen",
+      "name": "CUI_ICON_NOTEBOOK_PEN"
+    },
+    {
+      "codepoint": 57714,
+      "lucide": "square-pen",
+      "name": "CUI_ICON_SQUARE_PEN"
+    },
+    {
+      "codepoint": 57921,
+      "lucide": "badge-check",
+      "name": "CUI_ICON_BADGE_CHECK"
+    },
+    {
+      "codepoint": 58465,
+      "lucide": "circle-user",
+      "name": "CUI_ICON_CIRCLE_USER"
+    },
+    {
+      "codepoint": 57762,
+      "lucide": "user-plus",
+      "name": "CUI_ICON_USER_PLUS"
+    },
+    {
+      "codepoint": 58531,
+      "lucide": "key-round",
+      "name": "CUI_ICON_KEY_ROUND"
+    },
+    {
+      "codepoint": 58059,
+      "lucide": "fingerprint",
+      "name": "CUI_ICON_FINGERPRINT"
+    },
+    {
+      "codepoint": 57868,
+      "lucide": "bug",
+      "name": "CUI_ICON_BUG"
+    },
+    {
+      "codepoint": 57990,
+      "lucide": "rocket",
+      "name": "CUI_ICON_ROCKET"
+    },
+    {
+      "codepoint": 57728,
+      "lucide": "target",
+      "name": "CUI_ICON_TARGET"
+    },
+    {
+      "codepoint": 57499,
+      "lucide": "compass",
+      "name": "CUI_ICON_COMPASS"
+    },
+    {
+      "codepoint": 57845,
+      "lucide": "history",
+      "name": "CUI_ICON_HISTORY"
+    },
+    {
+      "codepoint": 57409,
+      "lucide": "archive",
+      "name": "CUI_ICON_ARCHIVE"
+    },
+    {
+      "codepoint": 57462,
+      "lucide": "circle",
+      "name": "CUI_ICON_CIRCLE"
+    },
+    {
+      "codepoint": 58713,
+      "lucide": "square-check",
+      "name": "CUI_ICON_SQUARE_CHECK"
+    },
+    {
+      "codepoint": 57703,
+      "lucide": "square",
+      "name": "CUI_ICON_SQUARE"
+    },
+    {
+      "codepoint": 57695,
+      "lucide": "skip-back",
+      "name": "CUI_ICON_SKIP_BACK"
+    },
+    {
+      "codepoint": 57696,
+      "lucide": "skip-forward",
+      "name": "CUI_ICON_SKIP_FORWARD"
+    },
+    {
+      "codepoint": 57694,
+      "lucide": "shuffle",
+      "name": "CUI_ICON_SHUFFLE"
+    },
+    {
+      "codepoint": 57670,
+      "lucide": "repeat",
+      "name": "CUI_ICON_REPEAT"
+    },
+    {
+      "codepoint": 57666,
+      "lucide": "radio",
+      "name": "CUI_ICON_RADIO"
+    },
+    {
+      "codepoint": 58714,
+      "lucide": "audio-lines",
+      "name": "CUI_ICON_AUDIO_LINES"
+    }
+  ],
+  "opts_structs": {
+    "cui_chart_opts": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "Width: `CUI_FILL`, `CUI_FIT`, `CUI_PX(n)` or `CUI_PCT(n)`; unset uses the component's own.",
+          "name": "width",
+          "type": "cui_size"
+        },
+        {
+          "default": "220",
+          "doc": "default 220",
+          "name": "height",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "x axis labels",
+          "name": "labels",
+          "type": "const char *const *"
+        },
+        {
+          "default": null,
+          "doc": "number of `labels`; 0 means one per data point",
+          "name": "label_count",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "fill under lines",
+          "name": "area",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "Hides the grid lines.",
+          "name": "no_grid",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "Hides the legend.",
+          "name": "no_legend",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "bars stack in one column; lines stack on the series before them",
+          "name": "stacked",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "curved lines",
+          "name": "smooth",
+          "type": "bool"
+        },
+        {
+          "default": "\"%.0f\"",
+          "doc": "value format for axis and tooltip, default \"%.0f\"",
+          "name": "format",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "fixed y range when min != max",
+          "name": "min",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "fixed y range when min != max",
+          "name": "max",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "lines and points drawn over the chart (line and bar charts)",
+          "name": "annotations",
+          "type": "const cui_chart_annotation *"
+        },
+        {
+          "default": null,
+          "doc": "number of `annotations`",
+          "name": "annotation_count",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "line chart: every series filled with dots that thin out from its line to the bottom of its band (implies `area`); with `stacked`, bands never mix colors",
+          "name": "dither",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "line and bar charts: what the first and last point stand for, in annotation x units; equal: annotation x is the point's index",
+          "name": "x_min",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "line and bar charts: what the first and last point stand for, in annotation x units; equal: annotation x is the point's index",
+          "name": "x_max",
+          "type": "double"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_check_opts": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "A second line of smaller text.",
+          "name": "description",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "Greyed out, and takes no input.",
+          "name": "disabled",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "An animation with no amount, for work of unknown length.",
+          "name": "indeterminate",
+          "type": "bool"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_curve_opts": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "plotted range; both 0 = 0..1. Keys stay inside it",
+          "name": "x_min",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "plotted range; both 0 = 0..1. Keys stay inside it",
+          "name": "x_max",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "both 0 = 0..1; leave room above and below for overshoot",
+          "name": "y_min",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "both 0 = 0..1; leave room above and below for overshoot",
+          "name": "y_max",
+          "type": "float"
+        },
+        {
+          "default": "fill",
+          "doc": "default fill",
+          "name": "width",
+          "type": "cui_size"
+        },
+        {
+          "default": "220",
+          "doc": "plot height, default 220",
+          "name": "height",
+          "type": "float"
+        },
+        {
+          "default": "from the grid step",
+          "doc": "printf formats for labels and readouts, default from the grid step",
+          "name": "x_format",
+          "type": "const char *"
+        },
+        {
+          "default": "from the grid step",
+          "doc": "printf formats for labels and readouts, default from the grid step",
+          "name": "y_format",
+          "type": "const char *"
+        },
+        {
+          "default": "\"X\" and \"Y\" (e.g. \"Time\", \"Value\")",
+          "doc": "readout names, default \"X\" and \"Y\" (e.g. \"Time\", \"Value\")",
+          "name": "x_label",
+          "type": "const char *"
+        },
+        {
+          "default": "\"X\" and \"Y\" (e.g. \"Time\", \"Value\")",
+          "doc": "readout names, default \"X\" and \"Y\" (e.g. \"Time\", \"Value\")",
+          "name": "y_label",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "the selected key or -1, kept by you; NULL keeps it in the editor",
+          "name": "selected",
+          "type": "int *"
+        },
+        {
+          "default": null,
+          "doc": "drags always snap to the grid (otherwise hold Shift)",
+          "name": "snap",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "a marker at x = playhead",
+          "name": "show_playhead",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "x of the playhead marker, drawn when `show_playhead` is set",
+          "name": "playhead",
+          "type": "float"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_dot_chart_opts": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "Width: `CUI_FILL`, `CUI_FIT`, `CUI_PX(n)` or `CUI_PCT(n)`; unset uses the component's own.",
+          "name": "width",
+          "type": "cui_size"
+        },
+        {
+          "default": "200",
+          "doc": "the plot and its labels, default 200",
+          "name": "height",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "what the first and last sample stand for; equal: 0 to count - 1",
+          "name": "x_min",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "what the first and last sample stand for; equal: 0 to count - 1",
+          "name": "x_max",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "One of `CUI_AXIS_NUMBER` or `CUI_AXIS_HOURS`.",
+          "name": "x_units",
+          "type": "cui_axis_units"
+        },
+        {
+          "default": "\"%g\"",
+          "doc": "x labels with CUI_AXIS_NUMBER, default \"%g\"",
+          "name": "x_format",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "spacing of the x labels in x units; 0 picks one that fits",
+          "name": "x_step",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "value range when min != max; otherwise 0 to the largest stacked value",
+          "name": "min",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "value range when min != max; otherwise 0 to the largest stacked value",
+          "name": "max",
+          "type": "float"
+        },
+        {
+          "default": "\"%.0f\"",
+          "doc": "values in the readout, default \"%.0f\"",
+          "name": "format",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "after values in the readout, e.g. \"MG\"",
+          "name": "unit",
+          "type": "const char *"
+        },
+        {
+          "default": "6",
+          "doc": "distance between dot centers in points, default 6",
+          "name": "pitch",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "hides the dim dots of the empty grid",
+          "name": "no_grid",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "hides the x labels, e.g. when an event track under the chart has them",
+          "name": "no_axis",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "no value label under the pointer",
+          "name": "no_readout",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "lines and points drawn over the dots",
+          "name": "annotations",
+          "type": "const cui_chart_annotation *"
+        },
+        {
+          "default": null,
+          "doc": "number of `annotations`",
+          "name": "annotation_count",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "writes the x labels and the readout's x in place of x_units and x_format; x_units still picks the spacing",
+          "name": "x_label",
+          "type": "cui_axis_label_fn"
+        },
+        {
+          "default": null,
+          "doc": "passed to `x_label` as its first argument",
+          "name": "x_label_user",
+          "type": "void *"
+        },
+        {
+          "default": null,
+          "doc": "writes the readout's value in place of `format`; `unit` still follows it",
+          "name": "value_label",
+          "type": "cui_axis_label_fn"
+        },
+        {
+          "default": null,
+          "doc": "passed to `value_label` as its first argument",
+          "name": "value_label_user",
+          "type": "void *"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_event_track_opts": {
+      "doc": "Event track: moments on a time axis, as dots you drag along it. A click on an empty\nspot adds an event there and a double-click on one removes it. You own the array: the\ntrack keeps it sorted, edits it in place and never grows it past `capacity`.\n\n    static double cups[8] = { 8, 11, 12.25 };   // hours\n    static int ncups = 3, sel = -1;\n    cui_event_track(ui, \"cups\", cups, &ncups, 8, 6, 30, .step = 0.25,\n                    .units = CUI_AXIS_HOURS, .selected = &sel);\n\nKeys, once it is focused: Left and Right move the selected event a step (Shift: ten),\nUp and Down select the previous and next event, Enter adds one a step after the selected\none, Delete or Backspace removes it, and Esc clears the selection.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "Width: `CUI_FILL`, `CUI_FIT`, `CUI_PX(n)` or `CUI_PCT(n)`; unset uses the component's own.",
+          "name": "width",
+          "type": "cui_size"
+        },
+        {
+          "default": null,
+          "doc": "events snap to multiples of this from `min`; 0 does not snap",
+          "name": "step",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "One of `CUI_AXIS_NUMBER` or `CUI_AXIS_HOURS`.",
+          "name": "units",
+          "type": "cui_axis_units"
+        },
+        {
+          "default": "\"%g\"",
+          "doc": "labels with CUI_AXIS_NUMBER, default \"%g\"",
+          "name": "format",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "spacing of the axis labels; 0 picks one that fits",
+          "name": "label_step",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "the selected event or -1, kept by you; `NULL` keeps it in the track",
+          "name": "selected",
+          "type": "int *"
+        },
+        {
+          "default": null,
+          "doc": "clicks and Enter do not add events",
+          "name": "no_add",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "double-clicks and Delete do not remove events",
+          "name": "no_remove",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "hides the axis labels under the dots",
+          "name": "no_axis",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "writes the axis labels and the selected event's time in place of units and format; units still picks the spacing",
+          "name": "label",
+          "type": "cui_axis_label_fn"
+        },
+        {
+          "default": null,
+          "doc": "passed to `label` as its first argument",
+          "name": "label_user",
+          "type": "void *"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_log_view_opts": {
+      "doc": "",
+      "fields": [
+        {
+          "default": "fill",
+          "doc": "default fill",
+          "name": "width",
+          "type": "cui_size"
+        },
+        {
+          "default": "320",
+          "doc": "default 320; negative fills the space",
+          "name": "height",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "show each line's time as HH:MM:SS.mmm",
+          "name": "timestamps",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "just the lines",
+          "name": "no_toolbar",
+          "type": "bool"
+        },
+        {
+          "default": "12",
+          "doc": "font size, default 12",
+          "name": "size",
+          "type": "float"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_prop_opts": {
+      "doc": "",
+      "fields": [
+        {
+          "default": null,
+          "doc": "number and vector rows; both 0 = unbounded",
+          "name": "min",
+          "type": "float"
+        },
+        {
+          "default": null,
+          "doc": "number and vector rows; both 0 = unbounded",
+          "name": "max",
+          "type": "float"
+        },
+        {
+          "default": "1/100 of the range (0.1 unbounded)",
+          "doc": "drag and arrow step, default 1/100 of the range (0.1 unbounded)",
+          "name": "step",
+          "type": "float"
+        },
+        {
+          "default": "from the step (\"%.2f\" for 0.01)",
+          "doc": "printf format, default from the step (\"%.2f\" for 0.01)",
+          "name": "format",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "unit after the value, e.g. \"px\" or \"deg\"",
+          "name": "suffix",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "text rows",
+          "name": "placeholder",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "shown on the label",
+          "name": "tooltip",
+          "type": "const char *"
+        },
+        {
+          "default": null,
+          "doc": "Greyed out, and takes no input.",
+          "name": "disabled",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "bool rows: a checkbox instead of a switch",
+          "name": "checkbox",
+          "type": "bool"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
+    "cui_tree_table_opts": {
+      "doc": "",
+      "fields": [
+        {
+          "default": "fill",
+          "doc": "default fill",
+          "name": "width",
+          "type": "cui_size"
+        },
+        {
+          "default": "fill",
+          "doc": "default fill",
+          "name": "height",
+          "type": "cui_size"
+        },
+        {
+          "default": "32",
+          "doc": "default 32",
+          "name": "row_height",
+          "type": "float"
+        },
+        {
+          "default": "0",
+          "doc": "the first top level node, default 0",
+          "name": "root",
+          "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "sortable headers set it; sort each level yourself (cui_tree_sort)",
+          "name": "sort",
+          "type": "cui_table_sort *"
+        },
+        {
+          "default": null,
+          "doc": "the keyboard node, optional (in and out)",
+          "name": "cursor",
+          "type": "int *"
+        },
+        {
+          "default": null,
+          "doc": "quiet vertical lines for each indentation level",
+          "name": "guides",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "names for type-ahead, optional",
+          "name": "label",
+          "type": "const char * (*)(void *user, int node)"
+        },
+        {
+          "default": null,
+          "doc": "passed to `label` and `can_drop` as their first argument",
+          "name": "user",
+          "type": "void *"
+        },
+        {
+          "default": null,
+          "doc": "rows drag to move nodes; the drop arrives in cui_tree_table_events",
+          "name": "draggable",
+          "type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "optional: false refuses a drop of the dragged (selected) nodes there",
+          "name": "can_drop",
+          "type": "bool (*)(void *user, int target, int where)"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    }
+  },
+  "pages": {
+    "chart-annotations": {
+      "category": "instruments",
+      "summary": "Lines, thresholds and points drawn over a chart, each with a two-line label that moves out of the way of the others.",
+      "title": "Chart annotations",
+      "url": "https://yappologistic.github.io/CUI/#/c/chart-annotations"
+    },
+    "checkbox-switch-and-radio": {
+      "category": "selection",
+      "summary": "The three basic choices: a checkbox for an option, a switch for a setting that applies at once, and radio buttons for one of several.",
+      "title": "Checkbox, switch and radio",
+      "url": "https://yappologistic.github.io/CUI/#/c/checkbox-switch-and-radio"
+    },
+    "curve-editor": {
+      "category": "data",
+      "summary": "Keyframes on a plot, for easing, animation timing and response curves.",
+      "title": "Curve editor",
+      "url": "https://yappologistic.github.io/CUI/#/c/curve-editor"
+    },
+    "diff-viewer": {
+      "category": "data",
+      "summary": "Compares two versions of a text line by line.",
+      "title": "Diff viewer",
+      "url": "https://yappologistic.github.io/CUI/#/c/diff-viewer"
+    },
+    "dot-matrix-chart": {
+      "category": "instruments",
+      "summary": "A chart that draws values as a grid of dots, lit up to each column's value and dim above it, with a readout under the pointer.",
+      "title": "Dot-matrix chart",
+      "url": "https://yappologistic.github.io/CUI/#/c/dot-matrix-chart"
+    },
+    "event-track": {
+      "category": "instruments",
+      "summary": "A time axis with moments on it as dots, which people drag, add with a click and remove with a double-click.",
+      "title": "Event track",
+      "url": "https://yappologistic.github.io/CUI/#/c/event-track"
+    },
+    "kanban-board": {
+      "category": "planning",
+      "summary": "Columns of cards the user drags between stages.",
+      "title": "Kanban board",
+      "url": "https://yappologistic.github.io/CUI/#/c/kanban-board"
+    },
+    "log-console": {
+      "category": "data",
+      "summary": "A log view for many thousands of lines, with level filters, search, follow and copy.",
+      "title": "Log console",
+      "url": "https://yappologistic.github.io/CUI/#/c/log-console"
+    },
+    "property-inspector": {
+      "category": "data",
+      "summary": "A panel of named properties in folding groups, each edited with the control that fits its type.",
+      "title": "Property inspector",
+      "url": "https://yappologistic.github.io/CUI/#/c/property-inspector"
+    },
+    "tree-table-and-path-bar": {
+      "category": "data",
+      "summary": "A tree with columns, as in a file explorer or a debugger's variables, and a path bar for moving up through folders.",
+      "title": "Tree table and path bar",
+      "url": "https://yappologistic.github.io/CUI/#/c/tree-table-and-path-bar"
+    }
+  },
+  "schema_version": 1,
+  "typedefs": {
+    "cui_app": {
+      "declaration": "typedef struct cui_app cui_app;",
+      "doc": "",
+      "header": "include/cui/cui_app.h",
+      "kind": "opaque",
+      "type": "struct cui_app"
+    },
+    "cui_app_waker": {
+      "declaration": "typedef struct cui_app_waker cui_app_waker;",
+      "doc": "Waking the app from another thread, e.g. when a worker has news for the UI: a wait in\ncui_app_frame or cui_app_frame_wait ends and the next frame begins. (A host waiting in its own\nloop wakes that loop.) X11, Wayland, headless and Win32 have wakers; elsewhere\ncui_app_waker_acquire returns NULL.",
+      "header": "include/cui/cui_app.h",
+      "kind": "opaque",
+      "type": "struct cui_app_waker"
+    },
+    "cui_axis_label_fn": {
+      "declaration": "typedef void (*cui_axis_label_fn)(void *user, double value, char *out, size_t capacity);",
+      "doc": "Writes the label for `value` into `out`, for an axis or a readout that a format string\ncannot describe: month names, dates, a locale's decimal comma. At most `capacity` bytes,\nthe terminating zero included (`capacity` is at least 64); longer text is cut. Called while\nthe frame ends, so `user` must stay valid until cui_end_frame. A value from the axis can\ncarry rounding error from the label step: round it before using it as an index.\n\n    static void month_name(void *user, double value, char *out, size_t capacity) {\n        static const char *const names[] = { \"Jan\", \"Feb\", \"Mar\", \"Apr\", \"May\", \"Jun\",\n                                             \"Jul\", \"Aug\", \"Sep\", \"Oct\", \"Nov\", \"Dec\" };\n        long m = lround(value);\n        (void)user;\n        snprintf(out, capacity, \"%s\", m >= 1 && m <= 12 ? names[m - 1] : \"\");\n    }",
+      "header": "include/cui/cui.h",
+      "kind": "function_pointer",
+      "params": [
+        {
+          "name": "user",
+          "type": "void *"
+        },
+        {
+          "name": "value",
+          "type": "double"
+        },
+        {
+          "name": "out",
+          "type": "char *"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t"
+        }
+      ],
+      "returns": "void",
+      "type": "void (*)(void *user, double value, char *out, size_t capacity)",
+      "variadic": false
+    },
+    "cui_ctx": {
+      "declaration": "typedef struct cui_ctx cui_ctx;",
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "kind": "opaque",
+      "type": "struct cui_ctx"
+    },
+    "cui_file_list_fn": {
+      "declaration": "typedef int (*cui_file_list_fn)(void *user, const char *path, cui_file_entry *out, int cap, char *names, size_t names_cap, bool hidden);",
+      "doc": "Lists a folder into out (names copied into names). Returns the number of\nentries, or -1 when the folder cannot be read. Without hidden, names\nstarting with a dot (and hidden files on Windows) are left out.",
+      "header": "include/cui/cui.h",
+      "kind": "function_pointer",
+      "params": [
+        {
+          "name": "user",
+          "type": "void *"
+        },
+        {
+          "name": "path",
+          "type": "const char *"
+        },
+        {
+          "name": "out",
+          "type": "cui_file_entry *"
+        },
+        {
+          "name": "cap",
+          "type": "int"
+        },
+        {
+          "name": "names",
+          "type": "char *"
+        },
+        {
+          "name": "names_cap",
+          "type": "size_t"
+        },
+        {
+          "name": "hidden",
+          "type": "bool"
+        }
+      ],
+      "returns": "int",
+      "type": "int (*)(void *user, const char *path, cui_file_entry *out, int cap, char *names, size_t names_cap, bool hidden)",
+      "variadic": false
+    },
+    "cui_font": {
+      "declaration": "typedef int cui_font;",
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "kind": "alias",
+      "type": "int"
+    },
+    "cui_gl_loader": {
+      "declaration": "typedef void *(*cui_gl_loader)(const char *name);",
+      "doc": "",
+      "header": "include/cui/cui_render.h",
+      "kind": "function_pointer",
+      "params": [
+        {
+          "name": "name",
+          "type": "const char *"
+        }
+      ],
+      "returns": "void *",
+      "type": "void * (*)(const char *name)",
+      "variadic": false
+    },
+    "cui_gl_renderer": {
+      "declaration": "typedef struct cui_gl_renderer cui_gl_renderer;",
+      "doc": "",
+      "header": "include/cui/cui_render.h",
+      "kind": "opaque",
+      "type": "struct cui_gl_renderer"
+    },
+    "cui_gpu_renderer": {
+      "declaration": "typedef struct cui_gpu_renderer cui_gpu_renderer;",
+      "doc": "The platform's GPU renderer: the draw data the OpenGL renderer takes (vertices, indices,\ncommands), drawn the same way with the same shader, into the window's own swapchain or\nlayer. One per platform: Direct3D 12 on Windows, Vulkan on Linux (X11, Wayland), Metal on\nmacOS.",
+      "header": "include/cui/cui_render.h",
+      "kind": "opaque",
+      "type": "struct cui_gpu_renderer"
+    },
+    "cui_id": {
+      "declaration": "typedef uint32_t cui_id;",
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "kind": "alias",
+      "type": "uint32_t"
+    },
+    "cui_input_hook_fn": {
+      "declaration": "typedef bool (*cui_input_hook_fn)(cui_ctx *ui, const cui_input_event *event, void *user);",
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "kind": "function_pointer",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "event",
+          "type": "const cui_input_event *"
+        },
+        {
+          "name": "user",
+          "type": "void *"
+        }
+      ],
+      "returns": "bool",
+      "type": "bool (*)(cui_ctx *ui, const cui_input_event *event, void *user)",
+      "variadic": false
+    },
+    "cui_input_route_fn": {
+      "declaration": "typedef bool (*cui_input_route_fn)(cui_ctx *ui, void *user, const cui_input_event *event);",
+      "doc": "Dispatch one captured KEY, TEXT or FOCUS event after begin_frame and before\ncomponent submission. Unregister capture while dispatching. Physical key and\nmodifier state updates before route; true stops actions, not bookkeeping.\nFalse permits CUI defaults, including Tab traversal after refusal. A handled\ndown cannot drive default held actions until release. Inactive input updates\nphysical state only; FOCUS still calls route for lifecycle notification.\nRoute and text are borrowed synchronously. Do not construct UI, recurse,\ninject input, or change the hook inside route. The host owns command types,\nkey maps, fallback scopes, queueing and any required reconciliation passes.\nA handled key does not suppress separately delivered committed text.\nExisting input entry points keep their legacy behavior for opt-out callers.",
+      "header": "include/cui/cui.h",
+      "kind": "function_pointer",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "user",
+          "type": "void *"
+        },
+        {
+          "name": "event",
+          "type": "const cui_input_event *"
+        }
+      ],
+      "returns": "bool",
+      "type": "bool (*)(cui_ctx *ui, void *user, const cui_input_event *event)",
+      "variadic": false
+    },
+    "cui_paint_fn": {
+      "declaration": "typedef void (*cui_paint_fn)(cui_ctx *ui, cui_rect rect, void *user);",
+      "doc": "Canvas: a box of the given size that you paint yourself. The callback\nruns after layout (during cui_end_frame), with the final rectangle; inside\na disabled scope (cui_push_disabled) it sees cui_is_disabled return true.\n`user` is shallow-copied into frame memory (`user_size` bytes); any pointer\nfields inside `user` must stay valid until cui_end_frame; use\ncui_frame_alloc / cui_frame_strdup for temporary strings or slices.\nReturns interaction info.",
+      "header": "include/cui/cui.h",
+      "kind": "function_pointer",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "rect",
+          "type": "cui_rect"
+        },
+        {
+          "name": "user",
+          "type": "void *"
+        }
+      ],
+      "returns": "void",
+      "type": "void (*)(cui_ctx *ui, cui_rect rect, void *user)",
+      "variadic": false
+    },
+    "cui_sw_renderer": {
+      "declaration": "typedef struct cui_sw_renderer cui_sw_renderer;",
+      "doc": "",
+      "header": "include/cui/cui_render.h",
+      "kind": "opaque",
+      "type": "struct cui_sw_renderer"
+    },
+    "cui_texture": {
+      "declaration": "typedef uintptr_t cui_texture;",
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "kind": "alias",
+      "type": "uintptr_t"
+    }
+  },
+  "unnamed_enums": [
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "Inter Regular",
+          "name": "CUI_FONT_BODY",
+          "value": 0
+        },
+        {
+          "doc": "Inter Medium",
+          "name": "CUI_FONT_MEDIUM",
+          "value": 1
+        },
+        {
+          "doc": "Geist Medium, for headings 28pt and up",
+          "name": "CUI_FONT_DISPLAY",
+          "value": 2
+        },
+        {
+          "doc": "Geist Mono",
+          "name": "CUI_FONT_MONO",
+          "value": 3
+        },
+        {
+          "doc": "Lucide icons",
+          "name": "CUI_FONT_ICONS",
+          "value": 4
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_CHANGED",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_SUBMITTED",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_FOCUSED",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_BLURRED",
+          "value": 8
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_TOUR_NONE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOUR_NEXT",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOUR_BACK",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOUR_DONE",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_TOUR_SKIPPED",
+          "value": 4
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "shows a chevron before its children are loaded",
+          "name": "CUI_TREE_HAS_CHILDREN",
+          "value": 1
+        },
+        {
+          "doc": "expanded (the table toggles it)",
+          "name": "CUI_TREE_OPEN",
+          "value": 2
+        },
+        {
+          "doc": "the table sets and clears it",
+          "name": "CUI_TREE_SELECTED",
+          "value": 4
+        },
+        {
+          "doc": "children pending: an open node shows a spinner row; clear it when loaded",
+          "name": "CUI_TREE_LOADING",
+          "value": 8
+        }
+      ]
+    },
+    {
+      "doc": "where dropped nodes go, next to a target node",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_TREE_DROP_BEFORE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_TREE_DROP_INSIDE",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_TREE_DROP_AFTER",
+          "value": 2
+        }
+      ]
+    },
+    {
+      "doc": "flags",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_DIFF_IGNORE_EOL",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_COMMENT_LIKE",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_COMMENT_REPLY",
+          "value": 2
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_PLAYER_TOGGLE",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLAYER_PREV",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLAYER_NEXT",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLAYER_SEEK",
+          "value": 8
+        },
+        {
+          "doc": "",
+          "name": "CUI_PLAYER_SPEED",
+          "value": 16
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_RESPONSE_COPY",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_RESPONSE_REGENERATE",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_RESPONSE_UP",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_RESPONSE_DOWN",
+          "value": 8
+        },
+        {
+          "doc": "",
+          "name": "CUI_RESPONSE_SHARE",
+          "value": 16
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_COMPOSER_SEND",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_COMPOSER_STOP",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_COMPOSER_ATTACH",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "CUI_COMPOSER_REMOVE",
+          "value": 8
+        },
+        {
+          "doc": "",
+          "name": "CUI_COMPOSER_MODEL",
+          "value": 16
+        },
+        {
+          "doc": "",
+          "name": "CUI_COMPOSER_RECORD",
+          "value": 32
+        },
+        {
+          "doc": "",
+          "name": "CUI_COMPOSER_CANCEL",
+          "value": 64
+        },
+        {
+          "doc": "",
+          "name": "CUI_COMPOSER_VOICE",
+          "value": 128
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_VOICE_SESSION_MUTE",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_VOICE_SESSION_END",
+          "value": 2
+        }
+      ]
+    },
+    {
+      "doc": "the value changed; the action button was pressed",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_WELL_CHANGED",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_WELL_ACTION",
+          "value": 2
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_REGEX_ICASE",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_REGEX_MULTILINE",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_REGEX_DOTALL",
+          "value": 4
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "a field of the format changed",
+          "name": "CUI_FORMAT_CHANGED",
+          "value": 1
+        },
+        {
+          "doc": "the link button was clicked",
+          "name": "CUI_FORMAT_LINK",
+          "value": 2
+        },
+        {
+          "doc": "delete was confirmed",
+          "name": "CUI_FORMAT_DELETE",
+          "value": 4
+        },
+        {
+          "doc": "the \"...\" button was clicked",
+          "name": "CUI_FORMAT_MORE",
+          "value": 8
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "the zoom changed (in, out, reset or fit)",
+          "name": "CUI_CANVAS_ZOOMED",
+          "value": 1
+        },
+        {
+          "doc": "fit was clicked",
+          "name": "CUI_CANVAS_FIT",
+          "value": 2
+        },
+        {
+          "doc": "a toggle flipped",
+          "name": "CUI_CANVAS_TOGGLED",
+          "value": 4
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_SELECTION_NONE",
+          "value": -1
+        },
+        {
+          "doc": "",
+          "name": "CUI_SELECTION_CLEARED",
+          "value": -2
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_SHADE_TEXT",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_SHADE_RRECT",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_SHADE_SHADOW",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "CUI_SHADE_IMAGE",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "CUI_SHADE_SOLID",
+          "value": 4
+        },
+        {
+          "doc": "ordered dither: dots of border_color where border <= threshold(u, v) < color.a",
+          "name": "CUI_SHADE_DITHER",
+          "value": 5
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui_app.h",
+      "values": [
+        {
+          "doc": "cui_app_poll.events, and what fired for cui_app_poll_dispatch: CUI's bits, not poll(2)'s",
+          "name": "CUI_APP_POLL_READABLE",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_APP_POLL_WRITABLE",
+          "value": 2
+        },
+        {
+          "doc": "the descriptor reported an error or a hangup: the connection is gone. Dispatch ends the wait, answers CUI_APP_POLL_STOPPED and cui_app_last_error says why; the app's window calls then do nothing, and cui_app_destroy releases it without the connection",
+          "name": "CUI_APP_POLL_ERROR",
+          "value": 4
+        }
+      ]
+    },
+    {
+      "doc": "",
+      "header": "include/cui/cui_app.h",
+      "values": [
+        {
+          "doc": "the window was closed, cui_app_quit was called or the connection is gone",
+          "name": "CUI_APP_POLL_STOPPED",
+          "value": -1
+        },
+        {
+          "doc": "prepare: dispatch now with nothing fired; dispatch: begin the frame",
+          "name": "CUI_APP_POLL_BEGIN",
+          "value": 0
+        },
+        {
+          "doc": "prepare: wait as told, then dispatch; dispatch: prepare again",
+          "name": "CUI_APP_POLL_WAIT",
+          "value": 1
+        }
+      ]
+    }
+  ]
+}
