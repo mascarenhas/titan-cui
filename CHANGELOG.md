@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-09)
 
 First release of titan-cui: Titan bindings to [CUI](https://github.com/yappologistic/CUI)
 1.5.0, an immediate-mode C99 GUI library.
