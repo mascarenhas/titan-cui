@@ -159,23 +159,23 @@ export async function exampleCases({ run, h, deployed, shots, sleep, assert, col
     const b = await page.screenshot(join(shots, "ex-workbench-studio-diff.png"));
     const changed = diff(a, b);
     assert(changed > 5000, `the Diff tab did not open (${changed} pixels)`);
-    // Drag main.titan (row 2 of the file tree) onto the tests folder (row 5): the rows
-    // between them are redrawn in their new order; README.md (row 7) stays put.
+    // Drag main.titan (row 3 of the file tree) onto the tests folder (row 6): the rows
+    // between them are redrawn in their new order; README.md (row 1) stays put.
     const row = k => 87 + 32 * (k - 1);
-    await page.mouse("mouseMoved", 110, row(2), "none", 0, 0);
+    await page.mouse("mouseMoved", 110, row(3), "none", 0, 0);
     await sleep(50);
-    await page.mouse("mousePressed", 110, row(2), "left", 1, 1);
+    await page.mouse("mousePressed", 110, row(3), "left", 1, 1);
     for (let k = 1; k <= 12; k++) {
       await sleep(30);
-      await page.mouse("mouseMoved", 110 - 20 * k / 12, row(2) + (row(5) - row(2)) * k / 12, "left", 0, 1);
+      await page.mouse("mouseMoved", 110 - 20 * k / 12, row(3) + (row(6) - row(3)) * k / 12, "left", 0, 1);
     }
     await sleep(100);
-    await page.mouse("mouseReleased", 90, row(5), "left", 1, 0);
+    await page.mouse("mouseReleased", 90, row(6), "left", 1, 0);
     await sleep(600);
     const c = await page.screenshot(join(shots, "ex-workbench-studio-moved.png"));
     let moved = 0, kept = 0;
-    for (let y = row(2) - 12; y < row(6) + 12; y++) for (let x = 40; x < 200; x++) if (!near(pixel(b, x, y), pixel(c, x, y), 24)) moved++;
-    for (let y = row(7) - 12; y < row(7) + 12; y++) for (let x = 40; x < 200; x++) if (!near(pixel(b, x, y), pixel(c, x, y), 24)) kept++;
+    for (let y = row(3) - 12; y < row(7) + 12; y++) for (let x = 40; x < 200; x++) if (!near(pixel(b, x, y), pixel(c, x, y), 24)) moved++;
+    for (let y = row(1) - 12; y < row(1) + 12; y++) for (let x = 40; x < 200; x++) if (!near(pixel(b, x, y), pixel(c, x, y), 24)) kept++;
     assert(moved > 300, `the tree did not change after the drag (${moved} pixels)`);
     assert(kept === 0, `README.md moved (${kept} pixels)`);
     return `keyword pixels ${kw}, finished ${idle} rAF in 2 s, Diff tab changed ${changed} pixels; tree drag redrew ${moved} pixels, README.md row unchanged`;

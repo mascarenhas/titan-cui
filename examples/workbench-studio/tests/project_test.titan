@@ -9,22 +9,38 @@ local project = import "project"
 local function names(p: project.Project, parent: integer): string
   local out = ""
   const kids = p:children(parent)
-  for i = 1, #kids do out = out .. project.NAMES[kids[i]] .. ";" end
+  for i = 1, #kids do out = out .. p.nodes[kids[i]]:name() .. ";" end
   return out
 end
 
 function test_tree_order(_: test.Context)
   const p = project.Project()
-  test.assert(names(p, 0) == "src;tests;README.md;", "top level: " .. names(p, 0))
-  test.assert(names(p, project.SRC) == "main.titan;view.titan;plugin.lua;", "src: " .. names(p, project.SRC))
-  test.assert(p:is_folder(project.TESTS) and not p:is_folder(project.MAIN), "folders and files")
+  const src = p:find("src")
+  const tests = p:find("tests")
+  const main_n = p:find("main.titan")
+  test.assert(names(p, 0) == "README.md;src;tests;", "top level: " .. names(p, 0))
+  test.assert(names(p, src) == "main.titan;plugin.lua;view.titan;", "src: " .. names(p, src))
+  test.assert(names(p, tests) == "view_test.titan;", "tests: " .. names(p, tests))
+  test.assert(p:is_folder(tests) and not p:is_folder(main_n), "folders and files")
+  test.assert(p.tree_nodes[tests].next_sibling == 0, "last folder has no stray next_sibling")
 end
 
-function test_tree_move_into_a_folder(_: test.Context)
+function test_tree_move_into_folder_and_repeated_top_level_reorders(_: test.Context)
   const p = project.Project()
-  data.tree_move(p.nodes, 1, { project.MAIN }, project.TESTS, cui.TREE_DROP_INSIDE)
-  test.assert(names(p, project.SRC) == "view.titan;plugin.lua;", "src without main: " .. names(p, project.SRC))
-  test.assert(names(p, project.TESTS) == "view_test.titan;main.titan;", "tests: " .. names(p, project.TESTS))
+  const readme = p:find("README.md")
+  const src = p:find("src")
+  const tests = p:find("tests")
+  const main_n = p:find("main.titan")
+  p:move_nodes({ main_n }, tests, cui.TREE_DROP_INSIDE)
+  test.assert(names(p, src) == "plugin.lua;view.titan;", "src without main: " .. names(p, src))
+  test.assert(names(p, tests) == "view_test.titan;main.titan;", "tests: " .. names(p, tests))
+  -- Repeated top-level moves that change `p.root` must preserve every top-level node.
+  p:move_nodes({ readme }, tests, cui.TREE_DROP_AFTER)
+  test.assert(p.root == src and names(p, 0) == "src;tests;README.md;", "after move 1: " .. names(p, 0))
+  p:move_nodes({ src }, readme, cui.TREE_DROP_AFTER)
+  test.assert(p.root == tests and names(p, 0) == "tests;README.md;src;", "after move 2: " .. names(p, 0))
+  p:move_nodes({ readme }, tests, cui.TREE_DROP_BEFORE)
+  test.assert(p.root == readme and names(p, 0) == "README.md;tests;src;", "after move 3: " .. names(p, 0))
 end
 
 local function titles(p: project.Project, column: integer): string
