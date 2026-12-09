@@ -4,30 +4,36 @@
 
 `App` and offscreen `Context` own native resources. Close them with `defer`:
 
-```titan
+```titan fragment
 const window = app.create { title = "Notes" }
 defer window:close()
 ```
 
-`close()` is idempotent. A garbage-collection finalizer is only a backstop for programs that forget; it goes through the same teardown as `close()`.
+`close()` is idempotent. Finalization is a backstop with target-specific limits (for example, a browser `Hud` finalizer does not issue GL delete calls); always close explicitly with `close()`.
 
 Only one `App` can be open at a time: `app.create` raises `app.active` until the previous window is closed. An `App` you drop without closing keeps its window, and blocks the next `create`, until the collector finalizes it, so always close windows explicitly. Offscreen contexts have no such limit.
 
 ## Borrowed contexts
 
-`window:ui()` lends the window's `Context`. It keeps its `App` alive while you hold it, but you cannot close it or frame it yourself: `Context:close`, `begin_frame`, `end_frame`, `set_viewport` and `render_rgba` raise `context.borrowed` on a borrowed context. After `window:close()`, every use of the old context raises `context.closed`, and every `App` method except `close` and `is_closed` raises `app.closed`.
+`window:ui()` lends the window's `Context`. It keeps its `App` alive while you hold it, but borrowed Contexts cannot be closed or framed directly: `Context:close`, `begin_frame`, `end_frame`, `set_viewport`, and `render_rgba` raise `context.borrowed` while live (use the `App` or `Hud` methods instead). After `window:close()`, `Context:is_closed()` stays callable, while live queries and widget calls raise `context.closed`, and every `App` method except `close` and `is_closed` raises `app.closed`.
 
 ## Closure scopes
 
-Closure containers (`layout.column { body = ... }`, `layout.split`, `ui:id_scope`, `overlay.dialog`, …) run your body between CUI's begin and end calls. While a body runs, the frame it belongs to cannot end or change: `frame()`, `screenshot()`, `close()`, `Context:end_frame()` and `Context:close()` raise `frame.scope`. This keeps every pointer CUI holds for the open container valid until its end call. With the `begin_*`/`end_*` pairs, keep each pair inside one frame yourself.
+Closure containers (`layout.column { body = ... }`, `layout.split`, `ui:id_scope`, `overlay.dialog`, …) run your body between CUI's begin and end calls. While a body runs, the frame it belongs to cannot end or change: `frame()`, `screenshot()`, `close()`, `Context:end_frame()`, and `Context:close()` raise `frame.scope` once state and ownership prerequisites pass (a borrowed Context reports `context.borrowed` first). This keeps every pointer CUI holds for the open container valid until its end call. With the `begin_*`/`end_*` pairs, keep each pair inside one frame yourself.
+
+## Scope stack
+
+Each `Context` keeps a stack of its open `begin_*` scopes. An `end_*` that does not match the innermost open scope (or comes with no scope open) raises `scope.mismatch` and changes nothing; `Context:end_frame()`, `Context:close()` and the App's frame transitions raise `scope.unbalanced` while a pair scope is still open; more than 64 nested scopes raise `scope.depth`. A conditional scope whose `begin_*` returned false is not on the stack: skip its body and its `end_*`. Scopes whose `begin_*` returns false but stay open (a node or a kanban card that is not hovered, for example) always need their `end_*`.
+
+A scope that takes an array CUI writes back into at `end_*` (a tree table's nodes, for example) borrows that array until its end: the same array cannot be borrowed by another open scope of that Context, and if your body replaces an element or changes the array's length, `end_*` skips the write-back and raises. Change fields of the elements instead; they are overwritten by what CUI holds when the scope ends.
 
 ## Per-frame memory
 
-Strings, item arrays and drawing commands you pass to CUI are copied into CUI's frame memory, which lives until the next frame begins. It covers CUI reading them at the end of the frame, during a screenshot, or while closing the window, so temporary strings such as `"Add " .. n` are safe everywhere.
+Generated NUL-terminated string parameters marshaled through `cstr` reject embedded NUL; counted byte strings can preserve it. Frame-scoped arguments (strings, item arrays, and drawing commands that need to outlive a call) are copied into CUI's per-frame memory, which lives until the next frame begins; retained cells, buffers, and native descriptor strings are rooted for the lifetime their C pointer needs.
 
 ## Cells and text buffers
 
-`cui.Bool`, `cui.Int`, `cui.Float`, `cui.Double` and `cui.TextBuffer` hold C memory managed by the garbage collector: no `close`. A `TextBuffer` grows (up to its `max_capacity`) when text fills more than half of it; CUI copies the text during each call, so growing between frames is safe.
+`cui.Bool`, `cui.Int`, `cui.Float`, `cui.Double`, and `cui.TextBuffer` hold C memory managed by the garbage collector: no `close`. CUI can write directly into a `TextBuffer`'s C storage during calls; editing normally reuses the buffer, growing (up to its `max_capacity`) when an edit fills more than half of it.
 
 ## Images
 
@@ -39,4 +45,4 @@ The `DrawList` a paint function receives is valid only during that call. Keeping
 
 ## Callbacks
 
-Paint functions, input hooks and routes are kept only as long as CUI may call them: a paint function for the frame that registered it, an input hook until you replace it or close the context. CUI never receives a pointer into Titan memory that outlives the call it was given to; text passed to a callback (`InputEvent.text`) is a copy. See [callbacks](callbacks.md).
+Paint functions, input hooks, and routes are kept only as long as CUI may call them: a paint function for the frame that registered it, an input hook until you replace it or close the context. Retained cells, buffers, and native descriptor strings are rooted for the lifetime their C pointer needs; text passed to a callback (`InputEvent.text`) is a copy. See [callbacks](callbacks.md).

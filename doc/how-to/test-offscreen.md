@@ -2,7 +2,7 @@
 
 Most UI behavior can be tested without a window: `cui.Context.offscreen` renders with CUI's software renderer into memory.
 
-```titan
+```titan module
 local cui = import "cui"
 local controls = import "cui.controls"
 local test = import "test"
@@ -42,4 +42,4 @@ Offscreen contexts are deterministic (one rendering thread). For pixel assertion
 
 ## Visual proof
 
-Every example accepts `CUI_SCREENSHOT=<file>.png`: CUI renders `CUI_SCREENSHOT_FRAMES` frames (default 90), writes the PNG, and the app exits normally. `make screenshot` does this for all examples.
+A native program run with `CUI_SCREENSHOT=<file>.png` tries to write that PNG after `CUI_SCREENSHOT_FRAMES` presented frames (default 90) and then leaves its frame loop; on Linux without a display add `CUI_BACKEND=headless`. `make screenshot` runs every example that way (20 frames, software renderer) and checks that each PNG was written. In the browser, use `App:screenshot()` instead.

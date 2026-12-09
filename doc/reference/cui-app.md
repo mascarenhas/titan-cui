@@ -2,7 +2,7 @@
 
 Windows and the frame loop. The browser target (`titan-cui-browser`) implements the same signatures; parameters without meaning on a target are accepted and ignored. See [frame loop and async](../explanation/frame-loop-and-async.md) and [callbacks](../explanation/callbacks.md).
 
-```titan
+```titan signature
 local app = import "cui.app"
 ```
 
@@ -10,7 +10,7 @@ local app = import "cui.app"
 
 ### `Screenshot`
 
-```titan
+```titan signature
 record Screenshot
   const width: integer
   const height: integer
@@ -22,7 +22,7 @@ Pixels captured from an App: straight RGBA, `width * height * 4` bytes, stride `
 
 ### `Screenshot:checksum`
 
-```titan
+```titan signature
 function Screenshot:checksum(): integer
 ```
 
@@ -32,7 +32,7 @@ Returns: Hash.
 
 ### `App`
 
-```titan
+```titan signature
 record App
 end
 ```
@@ -41,7 +41,7 @@ A window and its UI context.
 
 ### `create`
 
-```titan
+```titan signature
 function create(title: string?, width: integer?, height: integer?, min_width: integer?, min_height: integer?,
                 fixed_size: boolean, continuous: boolean, no_vsync: boolean, hidden: boolean,
                 renderer: RendererKind?, theme: cui.ThemeMode?, accent: cui.Accent?, follow_system_theme: boolean,
@@ -73,23 +73,23 @@ Open a window. Only one App can be open at a time in a process: while one is ope
 - `overlay`: Browser transparent HUD mode (ignored natively).
 - `async_poll_ms`: Wake cap while Titan async work is pending (default 16, > 0); only where `wake_mode()` is `"n1"`.
 - `async_idle_ms`: Wake cap otherwise (default 100, > 0); only where `wake_mode()` is `"n1"`.
-- `backend`: Window backend by name: `"auto"` (default; `CUI_BACKEND` then chooses on Linux), `"wayland"`, `"x11"`, or `"headless"`. A backend the build or the system does not have makes `create` raise `app.create` naming the reason. Ignored in the browser.
+- `backend`: Window backend selector on Linux-style multi-backend builds: `"auto"` (default; `CUI_BACKEND` then chooses), `"wayland"`, `"x11"`, or `"headless"`. A named backend the build or system does not have makes `create` raise `app.create` naming the reason. Ignored in the browser and on non-Linux native platforms.
 
 Returns: App; close it with `defer a:close()`. Out-of-range sizes or `backdrop_opacity` raise `app.create` before a window is created; a window that cannot be created raises `app.create` with CUI's reason.
 
 ### `App:frame`
 
-```titan
+```titan signature
 function App:frame(): boolean
 ```
 
-Present the previous frame (paint functions run here), wait until the next frame is due, and begin it. Call it only from the Task that created the App (other Tasks raise `app.owner`). On X11, Wayland and headless the wait happens inside the async scheduler, so other Tasks run meanwhile; it ends on input, a deadline, or another Task's `request_redraw`, `request_wakeup` (on `app:ui()` too), `quit` or `close`. A paint function's error is raised right after the present, before any wait, with the frame ended; an input hook's error after the wait, before the next frame begins. A failure to watch the display raises `app.wait`. Inside a callback it raises `callback.reentry`.
+Present the previous frame (paint functions run here), wait until the next frame is due, and begin it. For an App created in a Task, call it only from that Task (other callers raise `app.owner`). On X11, Wayland and headless the wait happens inside the async scheduler, so other Tasks run meanwhile; it ends on input, a deadline, or another Task's `request_redraw`, `request_wakeup` (on `app:ui()` too), `quit` or `close`. A paint function's error is raised right after the present, before any wait, with the frame ended; an input hook's error after the wait, before the next frame begins. A failure to watch the display raises `app.wait`. Inside a callback it raises `callback.reentry`.
 
 Returns: False once the window was closed or `quit` was called.
 
 ### `App:run`
 
-```titan
+```titan signature
 function App:run(body: function(cui.Context))
 ```
 
@@ -99,7 +99,7 @@ Call `body(ui)` for every frame until the window closes (does not close the App)
 
 ### `App:ui`
 
-```titan
+```titan signature
 function App:ui(): cui.Context
 ```
 
@@ -107,7 +107,7 @@ The window's UI context (valid until `close`).
 
 ### `App:request_redraw`
 
-```titan
+```titan signature
 function App:request_redraw()
 ```
 
@@ -115,7 +115,7 @@ Ask for another frame soon. Callable from any Task on the UI thread and inside c
 
 ### `App:quit`
 
-```titan
+```titan signature
 function App:quit()
 ```
 
@@ -123,7 +123,7 @@ End the loop after the current frame. From another Task, a `frame()` waiting for
 
 ### `App:close`
 
-```titan
+```titan signature
 function App:close()
 ```
 
@@ -131,7 +131,7 @@ Close the window (idempotent). From another Task while the owner waits in `frame
 
 ### `App:is_closed`
 
-```titan
+```titan signature
 function App:is_closed(): boolean
 ```
 
@@ -139,17 +139,17 @@ Whether `close` ran.
 
 ### `App:screenshot`
 
-```titan
+```titan signature
 function App:screenshot(): Screenshot?
 ```
 
-Capture the current frame as straight (not premultiplied) RGBA. Call it last in a frame body, outside closure scope bodies (inside one it raises `frame.scope`) and callbacks (`callback.reentry`): on success it ends the frame; paint functions run during the capture and their errors are raised from here.
+Capture the current frame as straight (not premultiplied) RGBA. Call it last in a frame body, outside closure scope bodies (inside one it raises `frame.scope`) and callbacks (`callback.reentry`): paint functions run during the capture and their errors are raised from here. On the browser target, `screenshot` ends the frame even if no image comes back (`nil`); on native targets, it ends the frame when capture reaches frame completion (including when a size mismatch returns `nil`) and leaves the frame open only when capture did not reach frame completion.
 
-Returns: Screenshot, or nil when unavailable, for example on the first frame after a resize, when the previous frame no longer fits (the frame then stays open).
+Returns: Screenshot, or nil when unavailable.
 
 ### `App:size`
 
-```titan
+```titan signature
 function App:size(): cui.Vec2
 ```
 
@@ -157,23 +157,23 @@ Window size in logical points.
 
 ### `App:set_size`
 
-```titan
+```titan signature
 function App:set_size(width: integer, height: integer)
 ```
 
-Resize the window (logical points, 1..16384 each; other values raise `app.set_size`).
+Resize the window (logical points, 1..16384 each; other values raise `app.set_size`). In the browser, updates only the fallback CSS size when the page does not size the canvas.
 
 ### `App:set_title`
 
-```titan
+```titan signature
 function App:set_title(title: string)
 ```
 
-Change the window title.
+Change the window title (ignored in the browser).
 
 ### `App:is_software`
 
-```titan
+```titan signature
 function App:is_software(): boolean
 ```
 
@@ -181,7 +181,7 @@ True when the software renderer draws.
 
 ### `App:backend`
 
-```titan
+```titan signature
 function App:backend(): string
 ```
 
@@ -189,15 +189,15 @@ Active backend: "x11", "wayland", "cocoa", "win32", or "headless" (in the browse
 
 ### `App:wake_mode`
 
-```titan
+```titan signature
 function App:wake_mode(): string
 ```
 
-How `frame()` waits when called from the owner Task: `"embedded"` (inside the async scheduler: X11, Wayland, headless), `"n1"` (bounded platform waits: Windows, macOS, or any platform with `CUI_TEST_FORCE_N1=1`), `"blocking"` (an App created outside any Task), or `"browser"`.
+How `frame()` waits when called from the owner Task: `"embedded"` (inside the async scheduler: X11, Wayland, headless), `"n1"` (bounded platform waits: Windows, macOS, or any native backend with `CUI_TEST_FORCE_N1=1`), `"blocking"` (an App created outside any Task), or `"browser"`.
 
 ### `App:maximize`
 
-```titan
+```titan signature
 function App:maximize()
 ```
 
@@ -205,7 +205,7 @@ Maximize the window.
 
 ### `App:minimize`
 
-```titan
+```titan signature
 function App:minimize()
 ```
 
@@ -213,7 +213,7 @@ Minimize the window.
 
 ### `App:restore`
 
-```titan
+```titan signature
 function App:restore()
 ```
 
@@ -221,7 +221,7 @@ Undo a maximize or minimize.
 
 ### `App:window_state`
 
-```titan
+```titan signature
 function App:window_state(): WindowState
 ```
 
@@ -229,7 +229,7 @@ function App:window_state(): WindowState
 
 ### `App:follow_system_theme`
 
-```titan
+```titan signature
 function App:follow_system_theme(follow: boolean)
 ```
 
@@ -237,7 +237,7 @@ Start or stop following the OS light/dark setting.
 
 ### `App:set_backdrop`
 
-```titan
+```titan signature
 function App:set_backdrop(backdrop: WindowBackdrop): boolean
 ```
 
@@ -245,14 +245,87 @@ Switch the window material.
 
 Returns: True when the requested material is in use.
 
+### `App:backdrop`
+
+```titan signature
+function App:backdrop(): WindowBackdrop
+```
+
+The window material in use after any platform fallback (`app.BACKDROP_*`). Always `app.BACKDROP_NONE` in the browser.
+
+### `App:backdrop_opacity`
+
+```titan signature
+function App:backdrop_opacity(): integer
+```
+
+Opacity of the `app.BACKDROP_TRANSLUCENT` background, 0 (transparent) to 255 (opaque). Always 0 in the browser.
+
+### `App:set_backdrop_opacity`
+
+```titan signature
+function App:set_backdrop_opacity(opacity: integer)
+```
+
+Set the opacity of the translucent background (not of the controls); it also applies to a later switch to `app.BACKDROP_TRANSLUCENT`. A value outside 0..255 raises `app.set_backdrop_opacity`. Validated, then ignored, in the browser.
+
+### `App:custom_title_bar`
+
+```titan signature
+function App:custom_title_bar(): boolean
+```
+
+Whether the app draws its own title bar (`create{custom_title_bar = true}`). Always false in the browser.
+
+### `App:set_custom_title_bar`
+
+```titan signature
+function App:set_custom_title_bar(custom: boolean): boolean
+```
+
+Switch between the system's and a custom title bar on the existing window.
+
+Returns: True on success; false where unsupported (everywhere but Windows, and in the browser).
+
+### `App:set_position`
+
+```titan signature
+function App:set_position(x: integer, y: integer)
+```
+
+Move the window so its content's top-left corner is at (x, y) in desktop coordinates. Nothing happens where windows cannot place themselves (Wayland) and in the browser. On native targets, coordinates that do not fit a signed C `int` raise `app.set_position`.
+
+### `App:placement`
+
+```titan signature
+function App:placement(): Placement
+```
+
+The window's normal size and place, also while it is maximized or minimized: save it when the app closes and restore it with `create{width, height}` and `set_position`. In the browser: the canvas box, at 0, 0 with `has_position` false and its size rounded down.
+
+### `Placement`
+
+```titan signature
+record Placement
+  const x: integer
+  const y: integer
+  const width: integer
+  const height: integer
+  const state: WindowState
+  const has_position: boolean
+end
+```
+
+What `App:placement` returns. `x`, `y`: the content's top-left corner in desktop coordinates (0 when `has_position` is false). `width`, `height`: the normal size in logical points. `state`: `app.WINDOW_MAXIMIZED` when the window is, or comes back, maximized; otherwise `app.WINDOW_NORMAL` (or `app.WINDOW_MINIMIZED`). `has_position`: false where the system picks the place (Wayland, the browser).
+
 ### `App:file_dialog`
 
-```titan
+```titan signature
 function App:file_dialog(kind: FileDialogKind?, title: string?, filter_name: string?, filter: string?,
                          default_name: string?): string?
 ```
 
-Native file dialog (blocks until the user answers).
+Native file dialog (blocks until the user answers). Always returns `nil` in the browser.
 
 - `kind`: `app.FILE_OPEN` (default), `app.FILE_SAVE`, or `app.FILE_FOLDER`.
 - `title`: Dialog title.
@@ -264,11 +337,11 @@ Returns: The chosen UTF-8 path, or nil when cancelled.
 
 ### `open_url`
 
-```titan
+```titan signature
 function open_url(url: string): boolean
 ```
 
-Open a URL or file with the system's default handler.
+Open a URL or file with the system's default handler. Always returns `false` in the browser.
 
 Returns: True when handed to the system.
 
@@ -283,5 +356,3 @@ Generated from the vendored headers by `tools/gen_cui_bindings.lua`; values come
 | `app.RendererKind` | `app.RENDERER_AUTO`, `app.RENDERER_OPENGL`, `app.RENDERER_SOFTWARE`, `app.RENDERER_GPU` |
 | `app.WindowBackdrop` | `app.BACKDROP_NONE`, `app.BACKDROP_TRANSLUCENT`, `app.BACKDROP_BLUR`, `app.BACKDROP_BLUR_ALWAYS`, `app.BACKDROP_WINDOW`, `app.BACKDROP_SIDEBAR`, `app.BACKDROP_POPOVER` |
 | `app.WindowState` | `app.WINDOW_NORMAL`, `app.WINDOW_MAXIMIZED`, `app.WINDOW_MINIMIZED` |
-
-Other constants (unnamed enums, color tokens, macros): .

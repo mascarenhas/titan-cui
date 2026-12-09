@@ -2,22 +2,35 @@
 
 Browser only (rock `titan-cui-browser`). A CUI overlay drawn into a WebGL2 context the page owns: a HUD over a game, a map or a 3D scene. Everything else in the browser goes through the target-neutral [`cui.app`](cui-app.md); see [build and host a browser app](../how-to/browser.md) and [the browser presenter](../explanation/browser-presenter.md).
 
-```titan
+```titan signature
 local web = import "cui.web"
 ```
 
 The page drives the HUD: it owns the canvas, its events, and the frame timing. The `Hud` registers no listeners and requests no animation frames. Forward input with the `input_*` methods of `hud:ui()` between frames.
 
-```titan
-local hud = web.attach_hud(gl)          -- gl: the page's WebGL2RenderingContext, as a browser handle
-defer hud:close()
--- every page frame:
-hud:begin_frame(css_width, css_height, dpr, dt)
-local ui = hud:ui()
-controls.button(ui, "Pause")
-hud:end_frame()
--- after every scene redraw, until the next begin_frame:
-hud:render(0, 0, width_px, height_px)
+```titan module target=browser
+local browser = import "browser"
+local controls = import "cui.controls"
+local web = import "cui.web"
+
+-- `hudgl`: the page's WebGL2RenderingContext, lent as a custom binding.
+function start(): web.Hud?
+  const gl? = browser.binding("hudgl")
+  if gl == nil then return nil end
+  return web.attach_hud(gl)   -- close it with hud:close() when the HUD goes away
+end
+
+-- Every page frame (sizes in CSS pixels, dt in seconds):
+function frame(hud: web.Hud, css_width: float, css_height: float, dpr: float, dt: float)
+  hud:begin_frame(css_width, css_height, dpr, dt)
+  controls.button(hud:ui(), "Pause")
+  hud:end_frame()
+end
+
+-- After every scene redraw, until the next begin_frame (device pixels):
+function draw(hud: web.Hud, width_px: integer, height_px: integer)
+  hud:render(0, 0, width_px, height_px)
+end
 ```
 
 The page grants the context's methods by composing `cui-webgl.bindings.mjs` (its `WebGL2RenderingContext` members) with the base `cui.bindings.mjs`, and passes the context itself as a custom binding, for example `bindings.hudgl = gl`, read with `browser.binding("hudgl")`. Sharing a host WebGL2 context is a **same-trust boundary** for that GL context: `cui-webgl.bindings.mjs` grants `WebGL2RenderingContext.getParameter` (polymorphic across WebGL query parameters, used by the presenter to read `MAX_TEXTURE_SIZE`) along with the drawing calls on that handle, so an app holding the host context can issue any granted WebGL2 call or `getParameter` query on it.
@@ -26,7 +39,7 @@ The page grants the context's methods by composing `cui-webgl.bindings.mjs` (its
 
 ### `Hud`
 
-```titan
+```titan signature
 record Hud
 end
 ```
@@ -35,7 +48,7 @@ A CUI context drawing into a host WebGL2 context.
 
 ### `attach_hud`
 
-```titan
+```titan signature
 function attach_hud(gl: browser.BrowserHandle, theme: cui.ThemeMode?, accent: cui.Accent?): Hud
 ```
 
@@ -49,7 +62,7 @@ Raises: `cui.Error` `hud.create` when the WebGL2 setup or the CUI context fails;
 
 ### `Hud:ui`
 
-```titan
+```titan signature
 function Hud:ui(): cui.Context
 ```
 
@@ -57,7 +70,7 @@ The Hud's UI context: widgets between `begin_frame` and `end_frame`, input betwe
 
 ### `Hud:begin_frame`
 
-```titan
+```titan signature
 function Hud:begin_frame(css_width: float, css_height: float, dpr: float, dt: float)
 ```
 
@@ -67,7 +80,7 @@ Raises: `hud.begin_frame` when a side is outside 1..16384 points or its physical
 
 ### `Hud:end_frame`
 
-```titan
+```titan signature
 function Hud:end_frame()
 ```
 
@@ -77,7 +90,7 @@ Raises: `frame.closed` without an open frame; `frame.scope` inside a closure sco
 
 ### `Hud:render`
 
-```titan
+```titan signature
 function Hud:render(x: integer, y: integer, w: integer, h: integer)
 ```
 
@@ -87,33 +100,43 @@ Raises: `frame.none` before the first `end_frame` or while a frame is open; `hud
 
 ### `Hud:object_count`
 
-```titan
+```titan signature
 function Hud:object_count(): integer
 ```
 
-GL objects the Hud currently owns: its program, vertex array, two buffers, and one texture per live CUI texture. After `close` it counts the objects whose delete call failed (normally 0).
+Before `close`, counts the presenter's tracked GL objects: its program, vertex array, two buffers, and one texture per live CUI texture. After `close`, returns 0 regardless of browser delete failures.
 
 ### `Hud:close`
 
-```titan
+```titan signature
 function Hud:close()
 ```
 
-Close the Hud (idempotent). Destroys the queued textures, then the CUI context, then deletes exactly the GL objects the Hud created, each once, continuing past any delete that fails. Host objects are never touched.
+Close the Hud (idempotent). Destroys the queued textures, then the CUI context, then attempts to delete each GL object the Hud created, once, continuing past delete failures. Host objects are never touched.
 
 Raises: `frame.scope` inside a closure scope body; `callback.reentry` inside a CUI callback.
 
 ### `Hud:is_closed`
 
-```titan
+```titan signature
 function Hud:is_closed(): boolean
 ```
 
 Whether `close` ran.
 
+### `hud_target`
+
+```titan signature
+function hud_target(): browser.BrowserHandle?
+```
+
+The HUD's own DOM hit target, when the page composed `cui-hud.bindings.mjs` and passed the element as its root `roots.hudtarget`: the element the page placed exactly over the region a Hud renders into. That manifest observes events delivered to this element alone (including captured pointer events that can continue outside its rectangle), nothing else of the page. Forward its events with `browser.listen_dom_events` to `hud:ui():input_*`; uncaptured events outside it stay on the page and keep the page's own default actions.
+
+Returns: The hit target, or nil when the page did not lend one.
+
 ## GL state contract
 
-`render` reads no host state. On entry it sets everything it uses:
+`render` reads no host state. On entry it establishes its documented bindings and state:
 
 - the default draw framebuffer (`bindFramebuffer(DRAW_FRAMEBUFFER, null)`);
 - viewport and scissor box on the given rectangle;

@@ -1,6 +1,6 @@
 # The browser presenter
 
-On the browser target, `cui.app` is the same API as natively, implemented in Titan over `titan.browser`. CUI itself, the C library with its layout, widgets and renderers, is compiled to WebAssembly unchanged. There is no handwritten JavaScript and no custom WebAssembly import: the page lends DOM objects through generated bindings, and everything the app does with them is a reflected call those bindings authorize. This page explains how frames reach the screen, how the loop sleeps, how input arrives, and what the page grants.
+On the browser target, `cui.app` is the same API as natively, implemented in Titan over `titan.browser`. CUI itself, the C library with its layout, widgets and renderers, is compiled to WebAssembly unchanged. The presenter adds no handwritten binding shim or custom WebAssembly imports; the host page still writes its own HTML and JavaScript composition to lend DOM objects through generated bindings, and everything the app does with them is a reflected call those bindings authorize. This page explains how frames reach the screen, how the loop sleeps, how input arrives, and what the page grants.
 
 ## Presenters
 
@@ -10,9 +10,9 @@ On the browser target, `cui.app` is the same API as natively, implemented in Tit
 
 **Canvas 2D** (fallback, or `CUI_RENDERER=software`). CUI's software renderer, with one thread so pixels are deterministic, draws into a buffer in linear memory. The presenter puts the damaged rectangle on the canvas with `canvas_put_image_data_u8` (the full `4 * W * H` buffer, with a dirty rectangle). Opaque frames are put as they are; overlay frames go through a straight-alpha staging buffer, converted only over the damaged rectangle.
 
-Either way the presenter picks the clear colour: CUI's theme background made opaque, or, in overlay mode, transparent so the page shows through.
+Either way the presenter picks the clear color: CUI's theme background made opaque, or, in overlay mode, transparent so the page shows through.
 
-Both presenters are Titan. The only C the browser build adds besides CUI is a header declaring the two structs CUI reaches through `void *user` pointers and the vertex layout checks; command, scissor and pixel arithmetic, the clear colour and the platform hooks are typed Titan, and every value is checked in Titan's 64-bit integers before it narrows to a GL integer.
+Both presenters are Titan. The only C the browser build adds besides CUI is a header declaring the two structs CUI reaches through `void *user` pointers and the vertex layout checks; command, scissor and pixel arithmetic, the clear color and the platform hooks are typed Titan, and every value is checked in Titan's 64-bit integers before it narrows to a GL integer.
 
 ### Textures
 
@@ -24,7 +24,7 @@ Every operation that makes GL objects (the program and buffers, a texture, the r
 
 ### The host's context
 
-`cui.web.attach_hud` draws into a WebGL2 context the page owns. The presenter never reads or clears the host's error state there (it checks textures against `MAX_TEXTURE_SIZE` instead), and it sets every piece of state its draw depends on: framebuffer, viewport and scissor, blending, depth, stencil, culling, rasterizer discard and both sample-coverage modes off, texture unit 0 with no sampler object, the unpack state. [The `cui.web` reference](../reference/cui-web.md#gl-state-contract) lists what it leaves behind.
+`cui.web.attach_hud` draws into a WebGL2 context the page owns. The presenter never reads or clears the host's error state there (it checks textures against `MAX_TEXTURE_SIZE` instead), and it sets the GL state listed below (the host keeps the draw buffer `BACK` and transform feedback inactive): framebuffer, viewport and scissor, blending, depth, stencil, culling, rasterizer discard and both sample-coverage modes off, texture unit 0 with no sampler object, the unpack state. [The `cui.web` reference](../reference/cui-web.md#gl-state-contract) lists what it leaves behind.
 
 ## The frame loop
 
@@ -38,7 +38,7 @@ When nothing is due the owner Task suspends in the scheduler. Wakes come from th
 
 The frame body must not wait: `frame()` is the only suspension point, as natively. CUI callbacks (paint functions, input hooks, labels) must not wait either; on the browser even printing may wait, so collect what a callback wants to report and print it from the frame loop.
 
-`quit` and `close` make `frame()` return false. A terminal host failure (a listener the browser aborted, a closing instance) is the one other way out: `frame()` raises `cui.Error` `app.abort` once and closes the App, and later calls raise `app.closed`. `wake_mode()` returns `"browser"`.
+`quit` and `close` make `frame()` return false. A terminal host failure (a listener the browser aborted, a closing instance) raises `cui.Error` `app.abort` once and closes the App, and later calls raise `app.closed`; ordinary frame, host, owner, and callback errors (`app.present`, `app.owner`, callback errors) may also raise from `frame()`. `wake_mode()` returns `"browser"`.
 
 ## Input
 
@@ -62,7 +62,7 @@ The image can reach only what the page composes into `create({ bindings, reflect
 - `cui-page.bindings.mjs` is the trusted alternative: the app creates its own elements in a container, which needs `createElement` and `appendChild` on the document.
 - Readback (`cui-capture.bindings.mjs`) and the system clipboard (`cui-clipboard.bindings.mjs`) are separate opt-ins.
 
-A member outside the composition raises a capability error in the app; the browser enforces this, not titan-cui.
+A member outside the composition raises a capability error in the app; Titan's browser reflection bridge enforces the grants, not titan-cui.
 
 ## Lifetimes
 

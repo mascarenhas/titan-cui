@@ -1,10 +1,10 @@
 # `cui.icons` reference
 
-```titan
+```titan signature
 local icons = import "cui.icons"
 ```
 
-The 168 Lucide icons bundled with CUI (ISC license), generated from `vendor/cui/include/cui/cui_icons.h`. Each constant is a UTF-8 string for the icon font, usable on its own (`controls.icon(ui, icons.CHECK, 16.0, cui.COLOR_SUCCESS)`, `icon = icons.PLUS` options) or inside labels (`icons.PLUS .. " New project"`). The module imports nothing, so it costs no code beyond the strings.
+The 168 Lucide icons bundled with CUI (ISC license), generated from `vendor/cui/include/cui/cui_icons.h`. Each constant is a UTF-8 string for the icon font, usable on its own (`controls.icon(ui, icons.CHECK, 16.0, cui.COLOR_SUCCESS)`, `icon = icons.PLUS` options) or inside labels (`icons.PLUS .. " New project"`). The module has no imports and exports 168 icon-string constants.
 
 ## Names
 

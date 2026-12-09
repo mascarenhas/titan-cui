@@ -4,13 +4,13 @@
 
 ## The rule: the frame body never waits
 
-`titan.sqlite3` runs every statement on a worker thread and suspends the calling Task. A frame body that waits would stall the interface (and, in the browser, the page). So the view never touches the database: it updates its model at once and hands an immutable intent to a writer service.
+`titan.sqlite3` suspends the calling Task while a native libuv worker (or, in the browser, the storage worker) runs each operation. A frame body that waits would stall the interface (and, in the browser, the page). So the view never touches the database: it hands an immutable intent to a writer service without waiting, and updates its model only when the writer accepted the intent.
 
 ## The writer service
 
 `examples/todo-cui/writer.titan`:
 
-```titan
+```titan nocheck reason="declarations excerpted from examples/todo-cui/writer.titan"
 union Op
   insert(id: integer, title: string)
   set_done(id: integer, done: boolean)
@@ -28,12 +28,12 @@ function Writer:stop(): async.TaskStatus<|integer, value|>
 
 - `submit` appends to an in-memory queue and wakes the writer Task with a `ResumeToken` when it is parked. It never suspends, so it is safe inside a frame body.
 - The writer Task applies intents in order. The first SQLite error is latched in `failure()`; later intents are skipped and later submissions refused, and the view shows an alert. `on_failure` tells the UI when that happens, so an idle window repaints to show the alert at once instead of on the next input.
-- A full queue is a different condition: `submit` returns `false` and `dropped()` counts the refusal, but intents already accepted still reach the disk.
+- A full queue is a different condition: `submit` returns `false` and `dropped()` counts the refusal, and the view leaves its model unchanged. Intents already accepted are still applied in order, unless the writer has failed.
 - `stop()` waits for the writer with a terminal listener and `async.await_cleanup`, which is not interrupted by cancellation. Call it from a `defer`, so the database is closed only after the writer has retired, even when the owning Task is being cancelled.
 
 ## Wiring it into `main`
 
-```titan
+```titan nocheck reason="excerpt of examples/todo-cui/main.titan"
 function main(args: {string}): integer
   const db = store.open(db_path(args))  -- main is a Task: waiting is fine here
   defer db:close()                      -- runs last

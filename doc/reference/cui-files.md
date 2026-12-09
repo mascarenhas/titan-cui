@@ -1,8 +1,8 @@
 # `cui.files` reference
 
-Path-based helpers (native targets in this release). Every other module works on bytes, so programs that do not import `cui.files` link no filesystem code. Upstream CUI still writes `CUI_SCREENSHOT` PNGs with C stdio inside the native app layer.
+`cui.files` is native-only and offers standalone image and font loading from paths and PNG saving. For portable assets, use `draw.create_image` or `theme.load_font` with bytes; other native APIs (such as `App:file_dialog`, `open_url`, `CUI_SCREENSHOT`, and file/system emoji helpers) can also touch the filesystem.
 
-```titan
+```titan signature
 local files = import "cui.files"
 ```
 
@@ -10,7 +10,7 @@ local files = import "cui.files"
 
 ### `load_image`
 
-```titan
+```titan signature
 function load_image(ui: cui.Context, path: string): draw.Image?
 ```
 
@@ -22,7 +22,7 @@ Returns: Image, or nil when the file cannot be read or decoded.
 
 ### `load_font`
 
-```titan
+```titan signature
 function load_font(ui: cui.Context, path: string): integer?
 ```
 
@@ -34,7 +34,7 @@ Returns: Font id (see `theme.set_font_role`), or nil on failure.
 
 ### `save_png`
 
-```titan
+```titan signature
 function save_png(path: string, rgba: string, width: integer, height: integer): boolean
 ```
 

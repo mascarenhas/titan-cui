@@ -8,9 +8,11 @@ A callback runs synchronously, inside the titan-cui call that triggers it:
 
 | Callback | Runs inside |
 |---|---|
-| `draw.canvas` paint | the end of the frame: `Context:end_frame()` / `Context:frame()`, `app:frame()` (present), `app:screenshot()` |
+| `draw.canvas` paint | the end of the frame: `Context:end_frame()` / `Context:frame()`, `app:frame()` (present), `app:screenshot()`, `Hud:end_frame()` |
 | input hook | `Context:input_*`, and `app:frame()` while it delivers window input |
 | `dispatch_input` route | `Context:dispatch_input` |
+| component callbacks (axis labels, tree-table labels and drop checks, file lists) | the call that builds the component, its `end_*` call, or the end of the frame when CUI paints it |
+| helper comparison (for example a tree sort's `cmp`) | the helper call itself |
 
 Paint functions run after layout, so the `DrawList` and the size they receive describe the canvas's final rectangle in that same frame, including the first frame and the frame after a resize.
 
@@ -30,9 +32,17 @@ Window methods that do not frame (`set_title`, `request_redraw`, `quit`) work in
 
 A paint function may frame a *different* offscreen `Context` (for example to render a thumbnail); callbacks of that context go to that context, and callbacks of the outer one keep going to the outer one.
 
+Callbacks that receive an index get it 1-based, for these node positions: a tree table's `label(node)` and `can_drop(target, where)`, and a tree sort's `cmp(a, b)`, see node 1 for C's node 0. Touch fingers are 1-based too.
+
+## Helper callbacks
+
+Helpers are CUI functions that take no `Context` (a tree sort, for example). Their callbacks are stricter, because no frame owns them: inside one, widget calls, frame transitions, and nested helper calls raise `callback.reentry`, and input delivery (`input_*`) raises `input.reentry`, on *any* `Context` the closure captured. Queries still work. The helper's C call completes, its results are copied back, then the first error is raised with its original value and traceback.
+
 ## Errors
 
-If a callback raises, CUI's call still completes: the frame ends, the input is consumed or not, the window presents. The error is then raised from the titan-cui call that ran the callback, with its original value and traceback (`raise nil` arrives as `"<no error object>"`, `raise false` as `false`). If several callbacks fail during one call, the first error is raised. A paint function that raises leaves what it drew before the error; any clip rectangles it pushed are popped.
+If a callback raises, CUI's call still completes: the frame ends, the input is consumed or not, the window presents. The error is then raised from the titan-cui call that ran the callback, with its original value and traceback (`raise nil` arrives as `"<no error object>"`, `raise false` as `false`). After the first failure, later callbacks of the same call are refused with a neutral answer, so no more of your code runs before the error reaches you; the next call runs callbacks normally. A paint function that raises leaves what it drew before the error; any clip rectangles it pushed are popped.
+
+For a scoped component (`begin_*`/`end_*`, or its closure form), a callback that fails inside `begin_*` makes titan-cui call CUI's end itself, exactly once, and raise from `begin_*`: do not call `end_*` then. A callback that fails inside `end_*` is raised after CUI's end and after the component's results (cells, flags of borrowed arrays) were written back. With the closure form, an error from the body prevents a deferred binding callback error from replacing the body error.
 
 ## Refused callbacks
 
@@ -40,4 +50,4 @@ A callback can be refused instead of run: when the C library calls it at a time 
 
 ## Cost
 
-Without an input hook, `input_*` calls are plain C calls: no extra work and no allocation. With a hook, each event allocates one `cui.InputEvent` (its `text` is a copy that stays valid). A paint function costs one closure registration per canvas per frame.
+Without an input hook, the wrapper allocates no `cui.InputEvent` record. With a hook, each event allocates one `cui.InputEvent` (its `text` is a copy that stays valid). A paint function costs one closure registration per canvas per frame.

@@ -1,10 +1,10 @@
 # Linux window backends
 
-On Linux and the BSDs, titan-cui's `cui` provider holds three window backends, Wayland, X11 and headless, and a program chooses one when it opens its window. A program built once, even `--static`, therefore runs on a Wayland desktop, on an X11 one and on a machine with no display at all. It links none of the window systems' libraries, so it also starts where they are not installed. This page explains how that works and what it costs. [Install and build](../how-to/install-and-build.md) covers the knobs.
+On Linux and the BSDs, titan-cui's default `linux` provider always includes the headless backend and can include Wayland and X11 when their build prerequisites are available, choosing one when the window opens. A compatible Unix static executable can therefore open on each included backend without linking the window systems' libraries, loading them on demand instead, so it also starts where they are not installed. This page explains how that works and what it costs. [Install and build](../how-to/install-and-build.md) covers the knobs.
 
 ## Why not one backend per build
 
-CUI upstream builds one backend per library: `-DCUI_PLATFORM=x11` links `libX11`, `-DCUI_PLATFORM=wayland` links `libwayland-client` and friends. That suits applications that ship separate packages per desktop. A Titan program is often one executable, sometimes fully static, so the choice belongs at run time. A program linked against `libwayland-client.so.0` also fails to start on a server without Wayland libraries, even when it only wants the headless backend for screenshots. titan-cui follows the pattern of SDL and GLFW instead: all backends compiled in, the window systems' libraries opened with `dlopen` when a backend is tried.
+CUI upstream builds one backend per library: `-DCUI_PLATFORM=x11` links `libX11`, `-DCUI_PLATFORM=wayland` links `libwayland-client` and friends. That suits applications that ship separate packages per desktop. A Titan program is often one executable, sometimes built with its Titan providers linked in (`--static`), so the choice belongs at run time. A program linked against `libwayland-client.so.0` also fails to start on a server without Wayland libraries, even when it only wants the headless backend for screenshots. titan-cui follows the pattern of SDL and GLFW instead: compiled-in backends open the window systems' libraries with `dlopen` when a backend is tried.
 
 The single-backend providers remain available (`CUI_PLATFORM=x11`, `wayland`, `headless`) for anyone who wants the upstream shape. The `linux` provider is the default.
 
@@ -12,8 +12,8 @@ The single-backend providers remain available (`CUI_PLATFORM=x11`, `wayland`, `h
 
 When `cui.app.create` runs, CUI's dispatcher (`cui_platform_multi.c`, from `patches/0004-linux-runtime-backends.patch`) picks the backend:
 
-1. `create{ backend = ... }`, then `CUI_BACKEND`, name one backend. If it cannot open a window, `create` raises with the reason (for example `wayland: no compositor to connect to`). No other backend is tried: a program that asks for Wayland gets Wayland or an error.
-2. Otherwise CUI tries, in order, Wayland when `WAYLAND_DISPLAY` is set or `$XDG_RUNTIME_DIR/wayland-0` exists, X11 when `DISPLAY` is set, and headless. The first that opens a window wins. A backend passed over is reported once per process on stderr, for example `cui: Wayland unavailable (wayland: cannot load libwayland-client.so.0); trying X11`. `CUI_QUIET=1` silences these lines.
+1. An explicit non-`"auto"` `create{ backend = ... }` option wins, then a non-`"auto"` `CUI_BACKEND`. If the named backend cannot open a window, `create` raises with the reason (for example `wayland: no compositor to connect to`). No other backend is tried: a program that asks for Wayland gets Wayland or an error.
+2. Otherwise (unset, empty, or `"auto"`), automatic mode considers only compiled, environment-indicated displays before headless: Wayland when `WAYLAND_DISPLAY` is set or `$XDG_RUNTIME_DIR/wayland-0` exists, then X11 when `DISPLAY` is set, then headless. The first that opens a window wins. Failed attempts are reported once per reason on stderr, for example `cui: Wayland unavailable (wayland: cannot load libwayland-client.so.0); trying X11`. `CUI_QUIET=1` silences these lines.
 
 Each try runs in two steps:
 - The backend's *probe* loads its libraries.
@@ -39,24 +39,24 @@ Wayland needs one more step. Protocol requests refer to the core interface descr
 
 ## What a program links
 
-A program built on the `linux` provider needs `libdl`, `libm` and the thread library from the system, on top of what any Titan program needs. On current glibc these all live in `libc` anyway. The provider records these with `titanc --export-lib`, so `titanc --static` links them without `-l` flags. `make audit-linux` checks the guarantee:
+The `linux` provider declares `libdl`, `libm`, and `libpthread` as its link inputs (in addition to Titan and application dependencies). The provider records these with `titanc --export-lib`, so `titanc --static` links them without `-l` flags. `make audit-linux` checks the guarantee:
 
 - No object in the archive refers to a window-system function except through the tables, and none refers to window-system data.
 - Each table lists exactly the functions its backend calls, and the installed library defines every one of them.
-- The provider and the examples, dynamic and `--static`, need no library that the same programs built on the headless provider do not need, apart from `libdl`, `libm` and `libpthread`. No window-system symbol is undefined in them.
-- One `--static` program, built without `-l` flags, opens its window on X11 (Xvfb), Wayland (cage) and headless.
+- The provider and the `hello-cui` example, dynamic and `--static`, need no library that the same programs built on the headless provider do not need, apart from `libdl`, `libm`, and `libpthread`. No window-system symbol is undefined in them, nor in any other example already built dynamically.
+- One `--static` program, built without `-l` flags, is exercised on the compiled backends whose test runners are available (Xvfb for X11, cage for Wayland, and headless).
 
 `make c-test` runs the choosing cases:
 - auto picks X11 under Xvfb and Wayland under cage;
-- a dead `WAYLAND_DISPLAY` falls back to X11 with the notice, and fifty create/close rounds keep descriptors and memory flat;
+- a dead `WAYLAND_DISPLAY` falls back to X11 with the notice, and fifty create/close rounds leave the descriptor count unchanged and check that RSS growth stays below 8 MiB;
 - a named backend without a display fails with its reason, after which headless opens;
 - no display means headless;
 - the system theme applies after a fallback and on reopen;
-- with the Wayland libraries hidden in a mount namespace, auto picks X11 and reports `cannot load libwayland-client.so.0`.
+- B7 hides Wayland libraries in a mount namespace when available, and uses a simulated load failure otherwise, so auto picks X11 and reports `cannot load libwayland-client.so.0`.
 
 ## Costs and limits
 
-- Every backend is compiled into every Linux program, and the linker keeps them all, because the choice happens at run time. Measured on x86-64 with gcc in the production profile: the archive's code is 84 KB larger than a headless-only build's (67 KB larger than an X11-only one), with 8 KB more data. A `--static` hello-cui grows by about 230 KB on disk, debug line tables included.
-- The Vulkan renderer (`CUI_VULKAN`) needs a single-backend build: it is tied to one window system at build time.
+- Every included backend is compiled into the `linux` provider and kept by the linker, because the choice happens at run time, so a multi-backend binary is larger than a headless-only build.
+- Upstream CMake requires X11 or Wayland for `CUI_VULKAN`; the `titan-cui` rock does not enable it.
 - The build needs the headers of each backend it compiles (Xlib; wayland-client, wayland-cursor, wayland-egl, xkbcommon, wayland-protocols and wayland-scanner). A backend whose headers are missing is left out with a message, and `CUI_REQUIRE_BACKENDS=wayland,x11` turns that into an error.
 - Wayland's OpenGL path depends on the compositor's EGL support and is not exercised by the headless cage compositor used in tests, which presents in software.

@@ -4,7 +4,7 @@ The same Titan sources that open a native window run in a web page. `cui.app` ha
 
 ## Requirements
 
-- Titan 0.6.5 or later with the browser SDK (`titan-browser`), wasi-sdk 34 (`WASI_SDK_PATH`) and Binaryen 133.
+- Titan `>= 0.6.5, < 0.7` with the matching browser SDK (`titan-browser` `>= 0.6.5, < 0.7`), wasi-sdk 34 (`WASI_SDK_PATH`), and Binaryen 133.
 - The rocks `titan-cui` and `titan-cui-browser`:
 
   ```sh
@@ -17,15 +17,17 @@ The same Titan sources that open a native window run in a web page. `cui.app` ha
 ## Build the image
 
 ```sh
+export TITAN_BUILD_PROFILE="$(cat "$(titanc --print-root)/lib/titan-browser/0.6/build-profile")"
 titanc -T browser --tree examples/todo-cui -o out --exe out/todo-cui.mjs main
 ```
 
-`out/` now holds `todo-cui.mjs`, `todo-cui.wasm`, `todo-cui.wasm.trace` (the trace table error messages use; the loader fetches it at startup), `todo-cui.wasm.map` (optional, for developer tools) and, because the app uses `titan.sqlite3`, `todo-cui.worker.mjs` and `todo-cui.sqlite3.wasm`. Deploy all of them next to the page. Builds use the browser SDK's build profile; set `TITAN_BUILD_PROFILE` to the same value if `titanc` reports a profile mismatch.
+Configure `TITAN_BUILD_PROFILE` to match your installed browser SDK before invoking `titanc -T browser`. `out/` now holds `todo-cui.mjs`, `todo-cui.wasm`, `todo-cui.wasm.trace` (the trace table error messages use; the loader fetches it at startup), `todo-cui.wasm.map` (optional, for developer tools), and, because the app uses `titan.sqlite3`, `todo-cui.worker.mjs` and `todo-cui.sqlite3.wasm`. Deploy all of them next to the page.
 
-Copy the bindings modules next to the page:
+Copy the bindings modules and the page into `out/`:
 
 ```sh
 cp -r "$(titanc --print-root)/lib/titan-browser/0.6/cui" out/
+cp examples/web/todo-cui/index.html out/
 ```
 
 ## Lend the page to the app
@@ -40,12 +42,13 @@ The app reaches the page only through the host bindings the page composes. Each 
 | `cui-page.bindings.mjs` | a container `root` the app fills with its own canvas and textarea: `ownerDocument`, `createElement`, `appendChild`, `remove` | trusted full-page apps |
 | `cui-capture.bindings.mjs` | `readPixels` | `App:screenshot()` under WebGL2 |
 | `cui-clipboard.bindings.mjs` | `Clipboard.writeText` on a `clipboard` root | copy and cut to the system clipboard |
+| `cui-hud.bindings.mjs` | event observation and synchronous `preventDefault` on the page's `hudtarget` element only (root), read with [`cui.web.hud_target`](../reference/cui-web.md#hud_target) | pages that embed a HUD with `cui.web.attach_hud` |
 
 Compose the base module with exactly one mount profile, add `cui-webgl` whenever the browser has WebGL2 (`globalThis.WebGL2RenderingContext` exists; its `createGenerated` throws where it does not), and add capture or clipboard only when the app needs them. Where the browser has no WebGL2 the canvas gives no WebGL2 context and the app draws with Canvas 2D. On a WebGL2 browser a page without `cui-webgl` makes `app.create` raise `cui.Error` `app.create` (once a canvas has a WebGL2 context it cannot give a 2D one); a page that wants the software presenter there sets `CUI_RENDERER=software`. Approve each module's ambient prototypes with its own `requestedGlobalAnchors`.
 
 ### Confined panel (recommended)
 
-The page creates the canvas and a hidden textarea (keyboard focus, text input and IME) and lends only those two elements. This is `examples/web/index.html`:
+The page creates the canvas and a hidden textarea (keyboard focus, text input, and IME) and lends only those two elements. This excerpt from `examples/web/todo-cui/index.html` omits the page's full-viewport sizing CSS:
 
 ```html
 <div id="app" style="position: relative; width: 100%; height: 100%">
@@ -89,27 +92,39 @@ The drawing size is limited to 16384 device pixels per side. If the page makes t
 
 ### Full page
 
-With `cui-page.bindings.mjs` instead of the panel profile, pass a container as `root`; the app creates its canvas and textarea inside it and removes them on `close`:
+With `cui-page.bindings.mjs` instead of the panel profile, pass a container as `root`; the app creates its canvas and textarea inside it and removes them on `close`. Keep the conditional `cui-webgl` composition on WebGL2-capable browsers (or pass `env: { CUI_RENDERER: "software" }` to select Canvas 2D intentionally):
 
 ```js
 import * as page from "./cui/cui-page.bindings.mjs";
 const roots = { root: document.getElementById("app") };
-const composed = cui.composeBindings([
+const generated = [
   cui.createGenerated(roots, { allowAmbient: cui.requestedGlobalAnchors }),
   page.createGenerated(roots, { allowAmbient: page.requestedGlobalAnchors }),
-]);
+];
+if (globalThis.WebGL2RenderingContext) {
+  const webgl = await import("./cui/cui-webgl.bindings.mjs");
+  generated.push(webgl.createGenerated(roots, { allowAmbient: webgl.requestedGlobalAnchors }));
+}
+const composed = cui.composeBindings(generated);
 ```
 
-This profile grants document authority (`createElement`, `appendChild` and `ownerDocument` on any reachable node). Use it for pages that trust the app.
+This profile grants document authority (`createElement`, `appendChild`, and `ownerDocument` on any reachable node). Use it for pages that trust the app.
 
 ### Your own container
 
-`app.create { mount = "panel" }` makes the app look up the host binding `panel` as its container (full-page behaviour). Add the element and its event rights to the composition:
+`app.create { mount = "panel" }` makes the app look up the host binding `panel` as its container (full-page behavior). Add the element and its event rights to the composition, keeping the conditional `cui-webgl` grant unless you select `CUI_RENDERER=software`:
 
 ```js
+const generated = [
+  cui.createGenerated({}, { allowAmbient: cui.requestedGlobalAnchors }),
+  page.createGenerated({ root: container }, { allowAmbient: page.requestedGlobalAnchors }),
+];
+if (globalThis.WebGL2RenderingContext) {
+  const webgl = await import("./cui/cui-webgl.bindings.mjs");
+  generated.push(webgl.createGenerated({}, { allowAmbient: webgl.requestedGlobalAnchors }));
+}
 const composed = cui.composeBindings(
-  [cui.createGenerated({}, { allowAmbient: cui.requestedGlobalAnchors }),
-   page.createGenerated({ root: container }, { allowAmbient: page.requestedGlobalAnchors })],
+  generated,
   { panel: container },
   { version: 1, brands: [], bindingCaps: { panel: { caps: ["domObserve", "domPrevent"] } } });
 ```
@@ -122,42 +137,41 @@ Copy and cut stay inside the app unless the page composes `cui-clipboard.binding
 
 ## Serve the page
 
-Serve over HTTP(S). Images that link the SQLite storage worker need cross-origin isolation:
+Serve `out/` over HTTPS or a trustworthy `localhost` origin (OPFS requires a secure context) with proper JavaScript and WebAssembly MIME types. If you set a strict CSP, allow WebAssembly compilation (`script-src 'wasm-unsafe-eval'`) and the storage worker (`worker-src 'self'`). The default `locateFile` resolves the companion files next to `todo-cui.mjs`.
+
+Cross-origin isolation headers are not required for OPFS SQLite alone; add them only when your application uses `titan.thread`:
 
 ```
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-Any static server works; the default `locateFile` finds the companion files next to `todo-cui.mjs` under a strict CSP (`worker-src 'self'`).
+With those headers, also serve the `.mjs` and `.wasm` assets with `Cross-Origin-Resource-Policy: same-origin`.
 
 ## Environment
 
-The instance environment (`create({ env })`) selects what the native environment variables select:
+For automatic or GPU renderer selection (`app.RENDERER_AUTO` or `app.RENDERER_GPU`), set `CUI_RENDERER` through `create({ env })`; explicit `app.RENDERER_SOFTWARE` or `app.RENDERER_OPENGL` options take precedence. The following environment variables are supported by the browser presenter:
 
 | Variable | Effect |
 |---|---|
-| `CUI_RENDERER=software` | the Canvas 2D software presenter even when WebGL2 works |
+| `CUI_RENDERER=software` | the Canvas 2D software presenter even when WebGL2 works (when `renderer` is automatic/GPU) |
 | `CUI_RENDERER=opengl` | WebGL2 or fail (no software fallback): `app.create` raises when the canvas has no WebGL2 |
 | `CUI_THEME=dark` / `light` | override the app's theme |
 | `CUI_ACCENT=<name>` | override the accent (`neutral`, `violet`, `blue`, `green`, `amber`, `orange`, `coral`, `rose`) |
 
 ## Run it from the command line
 
-`titan-browser-run` runs the image in Node or headless Chromium. It passes a container as `root`, so compose the page profile:
+The browser SDK installs `titan-browser-run` under `lib/titan-browser/0.6/`. GUI applications require `--engine chromium` (Node does not provide a browser DOM). The runner passes a container as `root`, so compose the page profile alongside `cui-webgl`:
 
 ```sh
-cp -r "$(titanc --print-root)/lib/titan-browser/0.6/cui" out/
-titan-browser-run --engine chromium --root out --bindings out/cui/cui.bindings.mjs \
-  --bindings out/cui/cui-page.bindings.mjs --bindings out/cui/cui-webgl.bindings.mjs out/hello-cui.mjs
+titanc -T browser --tree examples/hello-cui -o out-hello --exe out-hello/hello-cui.mjs main
+cp -r "$(titanc --print-root)/lib/titan-browser/0.6/cui" out-hello/
+"$(titanc --print-root)/lib/titan-browser/0.6/titan-browser-run" --engine chromium --root out-hello \
+  --bindings out-hello/cui/cui.bindings.mjs --bindings out-hello/cui/cui-page.bindings.mjs \
+  --bindings out-hello/cui/cui-webgl.bindings.mjs out-hello/hello-cui.mjs
 ```
 
-An interactive app runs until the runner's `--timeout`; use it for smoke runs and for programs that quit by themselves.
-
-## In the playground
-
-`/play/` composes the same modules in memory from the shipped `.d.ts` files (workflow "mixed composition"); a playground program uses `cui.app` exactly as above.
-
+If an interactive image never exits on its own, `--timeout` aborts it and reports a failed run rather than normal completion; use `titan-browser-run` for automated programs that quit themselves or for timed smoke checks.
 ## Differences from native
 
 - One `App` at a time, as natively. `title`, `min_width`, `fixed_size`, `hidden`, `no_vsync`, `app_id`, `custom_title_bar`, `backdrop` and `backend` are accepted and ignored; `set_title`, `maximize`, `minimize` and `restore` do nothing.

@@ -2,7 +2,7 @@
 
 Custom painting with `draw.canvas` and textures with `Image`. The paint function runs while the frame ends (`Context:end_frame`, `app:frame()`, `app:screenshot()`), after layout, with the canvas's final rectangle; it must only draw: widgets, frame operations, closing and image creation raise `callback.reentry` inside it (see [callbacks](../explanation/callbacks.md)). Its error is raised from the call that ended the frame.
 
-```titan
+```titan signature
 local draw = import "cui.draw"
 ```
 
@@ -10,7 +10,7 @@ local draw = import "cui.draw"
 
 ### `Image`
 
-```titan
+```titan signature
 record Image
   const width: integer
   const height: integer
@@ -21,7 +21,7 @@ A texture owned by one Context's renderer.
 
 ### `create_image`
 
-```titan
+```titan signature
 function create_image(ui: cui.Context, width: integer, height: integer, rgba: string): Image
 ```
 
@@ -35,7 +35,7 @@ Returns: Image; release it with `close()`.
 
 ### `Image:update`
 
-```titan
+```titan signature
 function Image:update(x: integer, y: integer, width: integer, height: integer, rgba: string)
 ```
 
@@ -49,7 +49,7 @@ Replace a rectangle of pixels.
 
 ### `Image:is_closed`
 
-```titan
+```titan signature
 function Image:is_closed(): boolean
 ```
 
@@ -57,7 +57,7 @@ Whether the image was closed (or its context was).
 
 ### `Image:is_lost`
 
-```titan
+```titan signature
 function Image:is_lost(): boolean
 ```
 
@@ -68,7 +68,7 @@ the restore (texture ids are never reused). Always false natively and after `clo
 
 ### `Image:close`
 
-```titan
+```titan signature
 function Image:close()
 ```
 
@@ -76,7 +76,7 @@ Release the texture (idempotent). It is destroyed once no frame can draw it any 
 
 ### `CanvasResult`
 
-```titan
+```titan signature
 record CanvasResult
   const x: float
   const y: float
@@ -94,7 +94,7 @@ Interaction with a canvas, measured on its previous-frame rectangle.
 
 ### `DrawList`
 
-```titan
+```titan signature
 record DrawList
 end
 ```
@@ -104,7 +104,7 @@ Coordinates are canvas-local points (0, 0 = top-left).
 
 ### `canvas`
 
-```titan
+```titan signature
 function canvas(ui: cui.Context, id: string, width: cui.Size, height: cui.Size,
                 paint: (function(DrawList, float, float))?, focusable: boolean,
                 component_input: boolean): CanvasResult
@@ -121,9 +121,63 @@ A canvas you paint yourself; `paint(d, w, h)` draws in canvas-local points when 
 
 Returns: Interaction info.
 
+### `animate`
+
+```titan signature
+function animate(ui: cui.Context, id: integer, target: float): float
+```
+
+A value that moves toward `target`, smoothly and without overshoot, requesting frames while it moves; reduced motion snaps. State is kept per `id` (from `ui:make_id`); the first call starts at `target`.
+
+Returns: The current value.
+
+### `animate_spring`
+
+```titan signature
+function animate_spring(ui: cui.Context, id: integer, target: float, duration: float, bounce: float): float
+```
+
+A spring toward `target`: `duration` in seconds, `bounce` from 0 (none) to 1.
+
+Returns: The current value.
+
+### `component_has_input`
+
+```titan signature
+function component_has_input(ui: cui.Context, id: integer): boolean
+```
+
+Whether the canvas `id` (built with `focusable` and `component_input`) can take keyboard input: it has focus, the window is focused, and no modal layer covers it. Answers from the latest completed frame, so call it after `end_frame` or before building components in the next frame.
+
+### `request_component_focus`
+
+```titan signature
+function request_component_focus(ui: cui.Context, id: integer)
+```
+
+Request keyboard focus for a canvas with `component_input`; the last request of a frame wins at its end.
+
+### `focus_visible`
+
+```titan signature
+function focus_visible(ui: cui.Context, id: integer): boolean
+```
+
+Whether `id` has keyboard focus with its focus ring showing (for a paint function drawing its own ring).
+
+### `wheel_take`
+
+```titan signature
+function wheel_take(ui: cui.Context, id: integer): cui.Vec2?
+```
+
+Take the wheel aimed at a `DrawList:wheel_region` with this `id` this frame, in lines (+y up). Call it once per frame, in the scope the canvas was built in.
+
+Returns: The scroll delta, or nil when no wheel came.
+
 ### `DrawList:rect`
 
-```titan
+```titan signature
 function DrawList:rect(x: float, y: float, w: float, h: float, fill: cui.Color, radius: float?, radius_tl: float?,
                        radius_tr: float?, radius_br: float?, radius_bl: float?)
 ```
@@ -134,7 +188,7 @@ Filled rounded rectangle.
 
 ### `DrawList:rect_border`
 
-```titan
+```titan signature
 function DrawList:rect_border(x: float, y: float, w: float, h: float, fill: cui.Color, border: cui.Color,
                               border_width: float, radius: float?)
 ```
@@ -143,7 +197,7 @@ Rounded rectangle with a border.
 
 ### `DrawList:rect_gradient`
 
-```titan
+```titan signature
 function DrawList:rect_gradient(x: float, y: float, w: float, h: float, top: cui.Color, bottom: cui.Color,
                                 radius: float?)
 ```
@@ -152,7 +206,7 @@ Rounded rectangle with a vertical gradient.
 
 ### `DrawList:shadow`
 
-```titan
+```titan signature
 function DrawList:shadow(x: float, y: float, w: float, h: float, blur: float, spread: float, offset_x: float,
                          offset_y: float, color: cui.Color, radius: float?)
 ```
@@ -161,7 +215,7 @@ Soft shadow of a rounded rectangle.
 
 ### `DrawList:line`
 
-```titan
+```titan signature
 function DrawList:line(x1: float, y1: float, x2: float, y2: float, thickness: float, color: cui.Color)
 ```
 
@@ -169,7 +223,7 @@ Line segment.
 
 ### `DrawList:polyline`
 
-```titan
+```titan signature
 function DrawList:polyline(points: {float}, thickness: float, color: cui.Color, closed: boolean)
 ```
 
@@ -177,7 +231,7 @@ Polyline through `{x1, y1, x2, y2, ...}` (at least 2 points).
 
 ### `DrawList:polygon`
 
-```titan
+```titan signature
 function DrawList:polygon(points: {float}, color: cui.Color)
 ```
 
@@ -185,7 +239,7 @@ Filled convex polygon through `{x1, y1, ...}` (at least 3 points).
 
 ### `DrawList:circle`
 
-```titan
+```titan signature
 function DrawList:circle(cx: float, cy: float, radius: float, color: cui.Color)
 ```
 
@@ -193,7 +247,7 @@ Filled circle.
 
 ### `DrawList:arc`
 
-```titan
+```titan signature
 function DrawList:arc(cx: float, cy: float, radius: float, a0: float, a1: float, thickness: float, color: cui.Color)
 ```
 
@@ -201,7 +255,7 @@ Arc from angle `a0` to `a1` (radians).
 
 ### `DrawList:text`
 
-```titan
+```titan signature
 function DrawList:text(x: float, y: float, text: string, color: cui.Color, size: float?, font: integer?)
 ```
 
@@ -212,7 +266,7 @@ Text with its top-left at (x, y).
 
 ### `DrawList:icon`
 
-```titan
+```titan signature
 function DrawList:icon(icon: string, x: float, y: float, w: float, h: float, size: float, color: cui.Color)
 ```
 
@@ -220,7 +274,7 @@ Icon glyph centered in a rectangle.
 
 ### `DrawList:emoji`
 
-```titan
+```titan signature
 function DrawList:emoji(text: string, x: float, y: float, w: float, h: float)
 ```
 
@@ -228,7 +282,7 @@ Emoji drawn into a rectangle.
 
 ### `DrawList:image`
 
-```titan
+```titan signature
 function DrawList:image(image: Image, x: float, y: float, w: float, h: float, u0: float?, v0: float?, u1: float?,
                         v1: float?, tint: cui.Color?, radius: float?)
 ```
@@ -240,7 +294,7 @@ Image (or a part of it, in UV coordinates 0..1) into a rectangle. An image close
 
 ### `DrawList:push_clip`
 
-```titan
+```titan signature
 function DrawList:push_clip(x: float, y: float, w: float, h: float)
 ```
 
@@ -248,9 +302,16 @@ Clip the following drawing to a rectangle (pair with `pop_clip`). Clips still pu
 
 ### `DrawList:pop_clip`
 
-```titan
+```titan signature
 function DrawList:pop_clip()
 ```
 
 End the latest `push_clip` of this paint call; without one it raises `draw.clip`.
 
+### `DrawList:wheel_region`
+
+```titan signature
+function DrawList:wheel_region(id: integer, x: float, y: float, w: float, h: float)
+```
+
+Make a rectangle of this canvas take the wheel (to zoom, pan or scroll what it draws) instead of an enclosing scroll area; read it with `draw.wheel_take(ui, id)`. Give the region an id of its own, not the canvas's. Like every hit area it uses the rectangle painted in the previous frame.

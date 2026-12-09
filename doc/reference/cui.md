@@ -2,7 +2,7 @@
 
 Core types shared by every `cui.*` module: packed `Color`s and semantic tokens, layout `Size`s, geometry records, state cells, `TextBuffer`, the `Context` (offscreen contexts and the context an `App` lends), and `Error`. The generated enum constants (`cui.BUTTON_PRIMARY`, `cui.TONE_SUCCESS`, `cui.KEY_K`, …) are summarized at the end of this page.
 
-```titan
+```titan signature
 local cui = import "cui"
 ```
 
@@ -10,7 +10,7 @@ local cui = import "cui"
 
 ### `VERSION`
 
-```titan
+```titan signature
 const VERSION: string = "0.1.0"
 ```
 
@@ -18,7 +18,7 @@ titan-cui version.
 
 ### `CUI_VERSION`
 
-```titan
+```titan signature
 const CUI_VERSION: string = ffi.CUI_VERSION_STRING as string
 ```
 
@@ -26,7 +26,7 @@ Version of the vendored CUI library.
 
 ### `Error`
 
-```titan
+```titan signature
 record Error
   const operation: string
   const message: string
@@ -38,7 +38,7 @@ Catch it with `catch` and test `error is cui.Error`.
 
 ### `Error:text`
 
-```titan
+```titan signature
 function Error:text(): string
 ```
 
@@ -48,7 +48,7 @@ Returns: Formatted error text.
 
 ### `Color`
 
-```titan
+```titan signature
 type Color = integer
 ```
 
@@ -58,7 +58,7 @@ follow the theme (light/dark, accent) until the renderer resolves them.
 
 ### `TRANSPARENT`
 
-```titan
+```titan signature
 const TRANSPARENT: Color = 0
 ```
 
@@ -66,7 +66,7 @@ Fully transparent.
 
 ### `rgb`
 
-```titan
+```titan signature
 function rgb(hex: integer): Color
 ```
 
@@ -78,7 +78,7 @@ Returns: Packed color with alpha 255.
 
 ### `rgba`
 
-```titan
+```titan signature
 function rgba(hex: integer): Color
 ```
 
@@ -90,7 +90,7 @@ Returns: Packed color.
 
 ### `token`
 
-```titan
+```titan signature
 function token(t: Token): Color
 ```
 
@@ -102,19 +102,19 @@ Returns: Theme-reactive color.
 
 ### `series`
 
-```titan
+```titan signature
 function series(n: integer): Color
 ```
 
-The `n`-th chart series color (`CUI_COLOR_SERIES(n)`): series 1..6, repeating.
+The `n`-th chart series color (`CUI_COLOR_SERIES(n)`): `series(0)` is the first palette color; repeats modulo six.
 
-- `n`: Series number from 0.
+- `n`: Zero-based series number.
 
 Returns: Theme-reactive color.
 
 ### `is_token`
 
-```titan
+```titan signature
 function is_token(c: Color): boolean
 ```
 
@@ -126,7 +126,7 @@ Returns: True for `cui.COLOR_*`/`cui.token(...)` values.
 
 ### `Size`
 
-```titan
+```titan module
 union Size
   fit()
   grow(weight: float)
@@ -139,7 +139,7 @@ A layout size along one axis.
 
 ### `FIT`
 
-```titan
+```titan signature
 const FIT: Size = Size.fit()
 ```
 
@@ -147,7 +147,7 @@ Fit the content (`CUI_FIT`).
 
 ### `FILL`
 
-```titan
+```titan signature
 const FILL: Size = Size.grow(1.0)
 ```
 
@@ -155,7 +155,7 @@ Take the remaining space (`CUI_FILL`).
 
 ### `px`
 
-```titan
+```titan signature
 function px(points: float): Size
 ```
 
@@ -167,7 +167,7 @@ Returns: Fixed size.
 
 ### `grow`
 
-```titan
+```titan signature
 function grow(weight: float): Size
 ```
 
@@ -179,7 +179,7 @@ Returns: Growing size.
 
 ### `pct`
 
-```titan
+```titan signature
 function pct(percent: float): Size
 ```
 
@@ -191,7 +191,7 @@ Returns: Percentage size.
 
 ### `Vec2`
 
-```titan
+```titan signature
 record Vec2
   const x: float
   const y: float
@@ -202,7 +202,7 @@ A 2D vector in logical points.
 
 ### `Rect`
 
-```titan
+```titan signature
 record Rect
   const x: float
   const y: float
@@ -215,7 +215,7 @@ A rectangle in logical points (window coordinates unless stated otherwise).
 
 ### `Rect:contains`
 
-```titan
+```titan signature
 function Rect:contains(x: float, y: float): boolean
 ```
 
@@ -228,7 +228,7 @@ Returns: True when inside.
 
 ### `Bool`
 
-```titan
+```titan signature
 record Bool
 end
 ```
@@ -238,7 +238,7 @@ several widgets share or that CUI keeps a pointer to. One allocation per cell.
 
 ### `Bool.new`
 
-```titan
+```titan signature
 function Bool.new(value: boolean?): Bool
 ```
 
@@ -250,7 +250,7 @@ Returns: Cell.
 
 ### `Bool:get`
 
-```titan
+```titan signature
 function Bool:get(): boolean
 ```
 
@@ -260,7 +260,7 @@ Returns: Value.
 
 ### `Bool:set`
 
-```titan
+```titan signature
 function Bool:set(value: boolean)
 ```
 
@@ -270,7 +270,7 @@ Store a value.
 
 ### `Bool:toggle`
 
-```titan
+```titan signature
 function Bool:toggle(): boolean
 ```
 
@@ -280,7 +280,7 @@ Returns: The new value.
 
 ### `Int`
 
-```titan
+```titan signature
 record Int
 end
 ```
@@ -289,7 +289,7 @@ An integer cell backed by persistent C storage (`int *`).
 
 ### `Int.new`
 
-```titan
+```titan signature
 function Int.new(value: integer?): Int
 ```
 
@@ -301,7 +301,7 @@ Returns: Cell.
 
 ### `Int:get`
 
-```titan
+```titan signature
 function Int:get(): integer
 ```
 
@@ -311,7 +311,7 @@ Returns: Value.
 
 ### `Int:set`
 
-```titan
+```titan signature
 function Int:set(value: integer)
 ```
 
@@ -321,7 +321,7 @@ Store a value.
 
 ### `Float`
 
-```titan
+```titan signature
 record Float
 end
 ```
@@ -330,7 +330,7 @@ A float cell backed by persistent C storage (`float *`, single precision).
 
 ### `Float.new`
 
-```titan
+```titan signature
 function Float.new(value: float?): Float
 ```
 
@@ -342,7 +342,7 @@ Returns: Cell.
 
 ### `Float:get`
 
-```titan
+```titan signature
 function Float:get(): float
 ```
 
@@ -352,7 +352,7 @@ Returns: Value.
 
 ### `Float:set`
 
-```titan
+```titan signature
 function Float:set(value: float)
 ```
 
@@ -362,7 +362,7 @@ Store a value.
 
 ### `Double`
 
-```titan
+```titan signature
 record Double
 end
 ```
@@ -371,7 +371,7 @@ A double cell backed by persistent C storage (`double *`).
 
 ### `Double.new`
 
-```titan
+```titan signature
 function Double.new(value: float?): Double
 ```
 
@@ -383,7 +383,7 @@ Returns: Cell.
 
 ### `Double:get`
 
-```titan
+```titan signature
 function Double:get(): float
 ```
 
@@ -393,7 +393,7 @@ Returns: Value.
 
 ### `Double:set`
 
-```titan
+```titan signature
 function Double:set(value: float)
 ```
 
@@ -403,19 +403,19 @@ Store a value.
 
 ### `TextBuffer`
 
-```titan
+```titan signature
 record TextBuffer
 end
 ```
 
 Mutable UTF-8 text for CUI's text fields (`char *buf, size_t cap`).
-Holds NUL-terminated C storage that persists across frames; typing never
-allocates. The buffer grows (doubling up to `max_capacity`) when an edit fills
-more than half of it, so the next frame has room.
+Holds NUL-terminated C storage that persists across frames; editing normally
+reuses the buffer, growing (doubling up to `max_capacity`) when an edit fills
+more than half of it so the next frame has room.
 
 ### `TextBuffer.new`
 
-```titan
+```titan signature
 function TextBuffer.new(text: string?, capacity: integer?, max_capacity: integer?): TextBuffer
 ```
 
@@ -429,7 +429,7 @@ Returns: Buffer.
 
 ### `TextBuffer:text`
 
-```titan
+```titan signature
 function TextBuffer:text(): string
 ```
 
@@ -439,7 +439,7 @@ Returns: Text.
 
 ### `TextBuffer:len`
 
-```titan
+```titan signature
 function TextBuffer:len(): integer
 ```
 
@@ -449,7 +449,7 @@ Returns: Byte length.
 
 ### `TextBuffer:is_empty`
 
-```titan
+```titan signature
 function TextBuffer:is_empty(): boolean
 ```
 
@@ -459,7 +459,7 @@ Returns: True when empty.
 
 ### `TextBuffer:capacity`
 
-```titan
+```titan signature
 function TextBuffer:capacity(): integer
 ```
 
@@ -469,7 +469,7 @@ Returns: Capacity.
 
 ### `TextBuffer:set`
 
-```titan
+```titan signature
 function TextBuffer:set(text: string)
 ```
 
@@ -479,7 +479,7 @@ Replace the text; grows up to `max_capacity`, then truncates at a UTF-8 boundary
 
 ### `TextBuffer:clear`
 
-```titan
+```titan signature
 function TextBuffer:clear()
 ```
 
@@ -487,7 +487,7 @@ Clear the text.
 
 ### `Context`
 
-```titan
+```titan signature
 record Context
 end
 ```
@@ -498,7 +498,7 @@ software renderer (tests, image export, headless tools).
 
 ### `Context.offscreen`
 
-```titan
+```titan signature
 function Context.offscreen(width: integer?, height: integer?, scale: float?, theme: ThemeMode?, accent: Accent?,
                            no_default_fonts: boolean): Context
 ```
@@ -517,15 +517,15 @@ Returns: Context; close it with `defer ui:close()`. Invalid sizes or scales rais
 
 ### `Context:close`
 
-```titan
+```titan signature
 function Context:close()
 ```
 
-Close an offscreen context (idempotent). Contexts lent by an App are closed by the App. Inside a closure scope body it raises `frame.scope`; inside a callback, `callback.reentry`. Images closed earlier are destroyed here.
+Close an offscreen context (idempotent). Borrowed contexts cannot be closed directly (`context.borrowed` while live); use the `App` or `Hud` `close` method instead. Once state and ownership prerequisites pass, calling `close` inside a closure scope body raises `frame.scope` and inside a callback raises `callback.reentry`. Images closed earlier are destroyed here.
 
 ### `Context:is_closed`
 
-```titan
+```titan signature
 function Context:is_closed(): boolean
 ```
 
@@ -535,7 +535,7 @@ Returns: True after close.
 
 ### `Context:set_viewport`
 
-```titan
+```titan signature
 function Context:set_viewport(width: integer, height: integer, scale: float?)
 ```
 
@@ -547,7 +547,7 @@ Change the offscreen viewport (between frames). Invalid values raise `context.se
 
 ### `Context:begin_frame`
 
-```titan
+```titan signature
 function Context:begin_frame(dt: float?)
 ```
 
@@ -557,15 +557,15 @@ Begin an offscreen frame. Images closed during the previous frame are destroyed 
 
 ### `Context:end_frame`
 
-```titan
+```titan signature
 function Context:end_frame()
 ```
 
-End the offscreen frame (layout, paint functions, draw data; `render_rgba` makes pixels). Inside a closure scope body it raises `frame.scope`; inside a callback, `callback.reentry`. A paint function's error is raised from here after the frame ended.
+End the offscreen frame (layout, paint functions, draw data; `render_rgba` makes pixels). Borrowed contexts raise `context.borrowed` while live. Once state and ownership prerequisites pass, calling `end_frame` inside a closure scope body raises `frame.scope` and inside a callback raises `callback.reentry`. A paint function's error is raised from here after the frame ended.
 
 ### `Context:frame`
 
-```titan
+```titan signature
 function Context:frame(body: function(Context), dt: float?)
 ```
 
@@ -576,7 +576,7 @@ Run `body` between `begin_frame` and `end_frame` (the frame also ends on raise).
 
 ### `Context:render_rgba`
 
-```titan
+```titan signature
 function Context:render_rgba(): string
 ```
 
@@ -586,7 +586,7 @@ Returns: `width_px * height_px * 4` bytes, rows top to bottom.
 
 ### `Context:render_size`
 
-```titan
+```titan signature
 function Context:render_size(): (integer, integer)
 ```
 
@@ -596,7 +596,7 @@ Returns: Width and height in pixels (0, 0 before the first frame).
 
 ### `Context:input_mouse_move`
 
-```titan
+```titan signature
 function Context:input_mouse_move(x: float, y: float)
 ```
 
@@ -604,7 +604,7 @@ Feed a pointer move (window points).
 
 ### `Context:input_mouse_button`
 
-```titan
+```titan signature
 function Context:input_mouse_button(button: MouseButton, down: boolean)
 ```
 
@@ -615,7 +615,7 @@ Feed a mouse button change.
 
 ### `Context:input_mouse_leave`
 
-```titan
+```titan signature
 function Context:input_mouse_leave()
 ```
 
@@ -623,7 +623,7 @@ The pointer left the window.
 
 ### `Context:input_scroll`
 
-```titan
+```titan signature
 function Context:input_scroll(dx: float, dy: float)
 ```
 
@@ -631,7 +631,7 @@ Feed a wheel scroll in lines (+dy scrolls up).
 
 ### `Context:input_key`
 
-```titan
+```titan signature
 function Context:input_key(key: Key, down: boolean, mods: integer?)
 ```
 
@@ -643,7 +643,7 @@ Feed a key change.
 
 ### `Context:input_text`
 
-```titan
+```titan signature
 function Context:input_text(utf8: string)
 ```
 
@@ -651,7 +651,7 @@ Feed committed UTF-8 text.
 
 ### `Context:input_focus`
 
-```titan
+```titan signature
 function Context:input_focus(focused: boolean)
 ```
 
@@ -659,33 +659,33 @@ Feed window focus.
 
 ### `Context:input_touch`
 
-```titan
+```titan signature
 function Context:input_touch(finger: integer, down: boolean, x: float, y: float)
 ```
 
-Feed a touch landing or lifting.
+Feed a touch landing or lifting. `finger` is the touch slot, 1 to `cui.TOUCH_MAX` (10); other values are ignored.
 
 ### `Context:input_touch_move`
 
-```titan
+```titan signature
 function Context:input_touch_move(finger: integer, x: float, y: float)
 ```
 
-Feed a touch move.
+Feed a touch move of slot `finger` (1-based).
 
 ### `Context:input_touch_cancel`
 
-```titan
+```titan signature
 function Context:input_touch_cancel(finger: integer)
 ```
 
-A system gesture stole the finger.
+A system gesture stole the finger (slot `finger`, 1-based).
 
-All `input_*` methods raise `input.reentry` inside a callback. With an input hook installed, the hook runs inside them and its error is raised from them after the input was delivered.
+All `input_*` methods raise `input.reentry` inside a callback (including a helper callback). With an input hook installed, the hook runs inside them and its error is raised from them after the input was delivered.
 
 ### `Context:set_input_hook`
 
-```titan
+```titan signature
 function Context:set_input_hook(hook: (function(InputEvent): boolean)?)
 ```
 
@@ -695,18 +695,18 @@ Install (or with nil remove) a hook that sees every input before CUI does. It ru
 
 ### `Context:dispatch_input`
 
-```titan
+```titan signature
 function Context:dispatch_input(ev: InputEvent, route: function(InputEvent): boolean)
 ```
 
-Deliver one captured `KEY`, `TEXT` or `FOCUS` event through `route` (CUI's component input), after a frame began and before widgets are built (otherwise `frame.closed`). The input hook is suspended meanwhile. The route's error is raised from here.
+Deliver one captured `KEY`, `TEXT` or `FOCUS` event through `route` (CUI's component input). Requires an open frame (`frame.closed` outside a frame); call it before building widgets. The input hook is suspended meanwhile. The route's error is raised from here.
 
 - `ev`: The event (`cui.InputEvent { kind = ..., ... }`).
 - `route`: Returns true when it handled the event (stops CUI's default actions).
 
 ### `InputEvent`
 
-```titan
+```titan signature
 record InputEvent
   const kind: InputEventKind
   const x: float
@@ -723,11 +723,21 @@ record InputEvent
 end
 ```
 
-One input event, as an input hook or route sees it. Fields that do not apply to `kind` are zero. `text` (for `INPUT_TEXT`) is a copy that stays valid. `InputEvent.new` takes the fields as named parameters, all optional except `kind`, `down` and `focused` (booleans default to false).
+One input event, as an input hook or route sees it. Fields that do not apply to `kind` are zero. `finger` is the 1-based touch slot for `INPUT_TOUCH` and `INPUT_TOUCH_MOVE`. `text` (for `INPUT_TEXT`) is a copy that stays valid.
+
+### `InputEvent.new`
+
+```titan signature
+function InputEvent.new(kind: InputEventKind, x: float?, y: float?, dx: float?, dy: float?, button: MouseButton?,
+                        key: Key?, mods: integer?, finger: integer?, down: boolean, focused: boolean,
+                        text: string?): InputEvent
+```
+
+A new event for `Context:dispatch_input`. Every field is optional except `kind`; omitted numbers are 0, omitted booleans are false and `text` stays nil.
 
 ### `FileEntry`
 
-```titan
+```titan signature
 record FileEntry
   const name: string
   const dir: boolean
@@ -740,7 +750,7 @@ One entry a file-list function returns for a folder: name (no path), whether it 
 
 ### `Context:viewport_size`
 
-```titan
+```titan signature
 function Context:viewport_size(): Vec2
 ```
 
@@ -748,7 +758,7 @@ Drawable area in logical points.
 
 ### `Context:dpi_scale`
 
-```titan
+```titan signature
 function Context:dpi_scale(): float
 ```
 
@@ -756,7 +766,7 @@ Pixels per point.
 
 ### `Context:time`
 
-```titan
+```titan signature
 function Context:time(): float
 ```
 
@@ -764,7 +774,7 @@ Seconds since the context started.
 
 ### `Context:delta_time`
 
-```titan
+```titan signature
 function Context:delta_time(): float
 ```
 
@@ -772,7 +782,7 @@ Seconds since the previous frame.
 
 ### `Context:frame_count`
 
-```titan
+```titan signature
 function Context:frame_count(): integer
 ```
 
@@ -780,7 +790,7 @@ Frames begun so far.
 
 ### `Context:needs_redraw`
 
-```titan
+```titan signature
 function Context:needs_redraw(): boolean
 ```
 
@@ -788,7 +798,7 @@ True while something animates or input is settling.
 
 ### `Context:next_wakeup`
 
-```titan
+```titan signature
 function Context:next_wakeup(): float
 ```
 
@@ -796,7 +806,7 @@ Seconds until CUI wants a frame; negative means only on input.
 
 ### `Context:request_redraw`
 
-```titan
+```titan signature
 function Context:request_redraw()
 ```
 
@@ -804,7 +814,7 @@ Ask for another frame as soon as possible. On a window's context (`app:ui()`) it
 
 ### `Context:request_wakeup`
 
-```titan
+```titan signature
 function Context:request_wakeup(seconds: float)
 ```
 
@@ -812,7 +822,7 @@ Ask for a frame within `seconds` even without input. On a window's context it ma
 
 ### `Context:key_pressed`
 
-```titan
+```titan signature
 function Context:key_pressed(key: Key): boolean
 ```
 
@@ -820,7 +830,7 @@ Key pressed this frame (with repeat).
 
 ### `Context:key_down`
 
-```titan
+```titan signature
 function Context:key_down(key: Key): boolean
 ```
 
@@ -828,7 +838,7 @@ Key held down.
 
 ### `Context:shortcut`
 
-```titan
+```titan signature
 function Context:shortcut(mods: integer, key: Key): boolean
 ```
 
@@ -836,7 +846,7 @@ Shortcut pressed this frame, e.g. `ui:shortcut(cui.MOD_PRIMARY, cui.KEY_K)`.
 
 ### `Context:key_mods`
 
-```titan
+```titan signature
 function Context:key_mods(): integer
 ```
 
@@ -844,7 +854,7 @@ Modifier bits held now (`cui.MOD_*`).
 
 ### `Context:mouse_pos`
 
-```titan
+```titan signature
 function Context:mouse_pos(): Vec2
 ```
 
@@ -852,7 +862,7 @@ Pointer position in window points.
 
 ### `Context:mouse_down`
 
-```titan
+```titan signature
 function Context:mouse_down(button: MouseButton): boolean
 ```
 
@@ -860,7 +870,7 @@ Mouse button held.
 
 ### `Context:mouse_clicked`
 
-```titan
+```titan signature
 function Context:mouse_clicked(button: MouseButton): boolean
 ```
 
@@ -868,7 +878,7 @@ Mouse button clicked this frame.
 
 ### `Context:wants_keyboard`
 
-```titan
+```titan signature
 function Context:wants_keyboard(): boolean
 ```
 
@@ -876,7 +886,7 @@ A text field has keyboard focus (do not treat typing as shortcuts).
 
 ### `Context:wants_mouse`
 
-```titan
+```titan signature
 function Context:wants_mouse(): boolean
 ```
 
@@ -884,7 +894,7 @@ The pointer is over UI that takes it.
 
 ### `Context:set_cursor`
 
-```titan
+```titan signature
 function Context:set_cursor(cursor: Cursor)
 ```
 
@@ -892,7 +902,7 @@ Request a cursor for this frame (`cui.CURSOR_*`).
 
 ### `Context:cursor`
 
-```titan
+```titan signature
 function Context:cursor(): Cursor
 ```
 
@@ -900,23 +910,23 @@ The cursor requested for this frame.
 
 ### `Context:set_clipboard_text`
 
-```titan
+```titan signature
 function Context:set_clipboard_text(text: string)
 ```
 
-Put text on the system clipboard (through the platform hook).
+Set clipboard text handled by the current platform (no system access is guaranteed, especially in a browser without the clipboard grant).
 
 ### `Context:clipboard_text`
 
-```titan
+```titan signature
 function Context:clipboard_text(): string
 ```
 
-Text on the system clipboard ("" without a platform hook).
+Read clipboard text handled by the current platform (`""` without a platform hook; no system access is guaranteed, especially in a browser without the clipboard grant).
 
 ### `Context:window_focused`
 
-```titan
+```titan signature
 function Context:window_focused(): boolean
 ```
 
@@ -924,7 +934,7 @@ The window has focus.
 
 ### `Context:focused_id`
 
-```titan
+```titan signature
 function Context:focused_id(): integer
 ```
 
@@ -932,15 +942,103 @@ Id of the component with keyboard focus (0 for none).
 
 ### `Context:focus_id`
 
-```titan
+```titan signature
 function Context:focus_id(id: integer)
 ```
 
 Give keyboard focus to a component id when it is next built (0 clears).
 
+### `Context:dropped_file_count`
+
+```titan signature
+function Context:dropped_file_count(): integer
+```
+
+Files dropped on the window this frame (dropzones claim theirs first).
+
+### `Context:file_drag_active`
+
+```titan signature
+function Context:file_drag_active(): boolean
+```
+
+Files are being dragged over the window (where the platform reports it).
+
+### `Context:input_repeated`
+
+```titan signature
+function Context:input_repeated(): boolean
+```
+
+Inside a `dispatch_input` route: whether this key-down repeats a physically held key.
+
+### `Context:key_action_down`
+
+```titan signature
+function Context:key_action_down(key: Key): boolean
+```
+
+The key is held and no component blocked its default action (`key_down` is the physical state). Keys outside `cui.KEY_*` answer false.
+
+### `Context:is_click_on_press`
+
+```titan signature
+function Context:is_click_on_press(): boolean
+```
+
+Whether clicks currently trigger on press (`set_click_on_press`, `click_on_press_scope`).
+
+### `Context:touch_count`
+
+```titan signature
+function Context:touch_count(): integer
+```
+
+Touches down this frame.
+
+### `Context:touch_down`
+
+```titan signature
+function Context:touch_down(finger: integer): boolean
+```
+
+Whether touch slot `finger` is down. Touch slots are 1-based, 1 to `cui.TOUCH_MAX` (10); 0 reads the first active touch (the one that landed earliest, or on the frame the last finger lifts, that finger). Other values answer false.
+
+### `Context:touch_pressed`
+
+```titan signature
+function Context:touch_pressed(finger: integer): boolean
+```
+
+Whether touch slot `finger` (1-based; 0 = the first active touch) landed this frame.
+
+### `Context:touch_released`
+
+```titan signature
+function Context:touch_released(finger: integer): boolean
+```
+
+Whether touch slot `finger` (1-based; 0 = the first active touch) lifted this frame.
+
+### `Context:touch_pos`
+
+```titan signature
+function Context:touch_pos(finger: integer): Vec2
+```
+
+Position of touch slot `finger` (1-based; 0 = the first active touch) in window points. A finger that lifted this frame keeps its last position for that frame, so a tap can be placed. A slot with no touch, or an invalid `finger`, answers (-1000000, -1000000).
+
+### `Context:title_bar_hit_test`
+
+```titan signature
+function Context:title_bar_hit_test(x: float, y: float): TitleBarHit
+```
+
+What the last frame's title bar has at (x, y) in window points, for a custom window frame: `cui.TITLE_BAR_CAPTION` (the bar's empty space and its title; moves the window), `cui.TITLE_BAR_MAXIMIZE` (the maximize button), or `cui.TITLE_BAR_NONE` (everything else, and always when no title bar was built).
+
 ### `Context:make_id`
 
-```titan
+```titan signature
 function Context:make_id(str: string): integer
 ```
 
@@ -948,7 +1046,7 @@ Id CUI would derive from `str` in the current id scope.
 
 ### `Context:push_id`
 
-```titan
+```titan signature
 function Context:push_id(str: string)
 ```
 
@@ -956,7 +1054,7 @@ Push a string onto the id stack.
 
 ### `Context:push_id_int`
 
-```titan
+```titan signature
 function Context:push_id_int(value: integer)
 ```
 
@@ -964,7 +1062,7 @@ Push an integer onto the id stack (list rows).
 
 ### `Context:pop_id`
 
-```titan
+```titan signature
 function Context:pop_id()
 ```
 
@@ -972,7 +1070,7 @@ Pop the id stack.
 
 ### `Context:id_scope`
 
-```titan
+```titan signature
 function Context:id_scope(id: string, body: function())
 ```
 
@@ -980,7 +1078,7 @@ Run `body` inside a string id scope.
 
 ### `Context:id_scope_int`
 
-```titan
+```titan signature
 function Context:id_scope_int(value: integer, body: function())
 ```
 
@@ -988,7 +1086,7 @@ Run `body` inside an integer id scope.
 
 ### `Context:last_id`
 
-```titan
+```titan signature
 function Context:last_id(): integer
 ```
 
@@ -996,7 +1094,7 @@ Id of the most recent component.
 
 ### `Context:last_rect`
 
-```titan
+```titan signature
 function Context:last_rect(): Rect
 ```
 
@@ -1004,7 +1102,7 @@ Rectangle of the most recent component (latest layout).
 
 ### `Context:rect_of`
 
-```titan
+```titan signature
 function Context:rect_of(id: integer): Rect
 ```
 
@@ -1012,7 +1110,7 @@ Rectangle of any component or box id from the latest layout.
 
 ### `Context:last_hovered`
 
-```titan
+```titan signature
 function Context:last_hovered(): boolean
 ```
 
@@ -1020,7 +1118,7 @@ The most recent component is hovered.
 
 ### `Context:is_disabled`
 
-```titan
+```titan signature
 function Context:is_disabled(): boolean
 ```
 
@@ -1028,7 +1126,7 @@ Inside a disabled scope.
 
 ### `Context:push_disabled`
 
-```titan
+```titan signature
 function Context:push_disabled(disabled: boolean)
 ```
 
@@ -1036,7 +1134,7 @@ Disable (or not) the following components until `pop_disabled`.
 
 ### `Context:pop_disabled`
 
-```titan
+```titan signature
 function Context:pop_disabled()
 ```
 
@@ -1044,7 +1142,7 @@ End the latest `push_disabled`.
 
 ### `Context:disabled_scope`
 
-```titan
+```titan signature
 function Context:disabled_scope(disabled: boolean, body: function())
 ```
 
@@ -1052,7 +1150,7 @@ Run `body` with components disabled (or not).
 
 ### `Context:push_focus_scope`
 
-```titan
+```titan signature
 function Context:push_focus_scope(id: integer, active: boolean)
 ```
 
@@ -1060,7 +1158,7 @@ Restrict Tab navigation to components built inside an active scope.
 
 ### `Context:pop_focus_scope`
 
-```titan
+```titan signature
 function Context:pop_focus_scope()
 ```
 
@@ -1068,7 +1166,7 @@ End the latest `push_focus_scope`.
 
 ### `Context:focus_scope`
 
-```titan
+```titan signature
 function Context:focus_scope(id: integer, active: boolean, body: function())
 ```
 
@@ -1076,7 +1174,7 @@ Run `body` inside a focus scope.
 
 ### `Context:set_click_on_press`
 
-```titan
+```titan signature
 function Context:set_click_on_press(enabled: boolean)
 ```
 
@@ -1084,7 +1182,7 @@ Trigger clicks on press instead of release (persists across frames).
 
 ### `Context:push_click_on_press`
 
-```titan
+```titan signature
 function Context:push_click_on_press(enabled: boolean)
 ```
 
@@ -1092,11 +1190,19 @@ Override click-on-press for the following components.
 
 ### `Context:pop_click_on_press`
 
-```titan
+```titan signature
 function Context:pop_click_on_press()
 ```
 
 End the latest `push_click_on_press`.
+
+### `Context:click_on_press_scope`
+
+```titan signature
+function Context:click_on_press_scope(enabled: boolean, body: function())
+```
+
+Run `body` with click-on-press overridden for its components; restored when `body` returns or raises. Like every closure scope, `body` must not end the frame (`frame.scope`).
 
 
 ## Generated constants
