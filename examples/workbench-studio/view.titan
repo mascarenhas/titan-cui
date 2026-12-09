@@ -42,11 +42,15 @@ record Screen
   drop_target: integer
 end
 
+local function clear<|T|>(items: {T})
+  for i = #items, 1, -1 do items[i] = nil end
+end
+
 --- A screen on the project, its workspace and an assistant.
-function new_screen(p: project.Project, w: workspace.Workspace, a: assistant.Assistant, ask: function(string)): Screen
+function Screen.new(p: project.Project, w: workspace.Workspace, a: assistant.Assistant, ask: function(string)): Screen
   const none = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
-  return Screen { p = p, w = w, a = a, composer = cui.TextBuffer("", 512), ask = ask, ratio = 0.58, tree = none,
-                  cards = {}, labels = 0, drop_checks = 0, dropped = {}, drop_target = 0 }
+  return { p = p, w = w, a = a, composer = cui.TextBuffer("", 512), ask = ask, ratio = 0.58, tree = none,
+           cards = {}, labels = 0, drop_checks = 0, dropped = {}, drop_target = 0 }
 end
 
 local function icon_of(p: project.Project, n: integer): string
@@ -54,21 +58,21 @@ local function icon_of(p: project.Project, n: integer): string
   return icons.FILE
 end
 
-local function files(ui: cui.Context, s: Screen)
-  const p = s.p
+local function Screen:files(ui: cui.Context)
+  const p = self.p
   layout.column { ui = ui, id = "files-box", width = cui.px(220.0), height = cui.FILL, pad = 8.0, gap = 6.0,
                   bg = cui.COLOR_SURFACE, body = function ()
     controls.text { ui = ui, text = "PROJECT", size = 12.0, color = cui.COLOR_TEXT_MUTED }
     const events = data.tree_table { ui = ui, id = "files", columns = COLUMNS, nodes = p.nodes, height = cui.FILL,
                                      draggable = true,
       label = function (n: integer): string
-        s.labels = s.labels + 1
+        self.labels = self.labels + 1
         return project.NAMES[n]
       end,
       -- The top level holds only what is there: dragged files go into a folder or next to
       -- a file inside one (CUI itself offers "inside" only on folders).
       can_drop = function (target: integer, where: integer): boolean
-        s.drop_checks = s.drop_checks + 1
+        self.drop_checks = self.drop_checks + 1
         return where == cui.TREE_DROP_INSIDE or p.nodes[target].parent ~= 0
       end,
       body = function ()
@@ -78,15 +82,15 @@ local function files(ui: cui.Context, s: Screen)
           data.tree_table_name(ui, project.NAMES[n], icon_of(p, n))
         end
       end }
-    if events.activated == project.MAIN or events.activated == project.PLUGIN_LUA then s.w.file = events.activated end
+    if events.activated == project.MAIN or events.activated == project.PLUGIN_LUA then self.w.file = events.activated end
     if #events.dropped > 0 then
-      for i = #s.dropped, 1, -1 do s.dropped[i] = nil end
-      for i = 1, #events.dropped do s.dropped[i] = events.dropped[i] end
-      s.drop_target = events.drop_target
+      clear(self.dropped)
+      for i = 1, #events.dropped do self.dropped[i] = events.dropped[i] end
+      self.drop_target = events.drop_target
       data.tree_move(p.nodes, 1, events.dropped, events.drop_target, events.drop_where)
     end
   end }
-  s.tree = ui:rect_of(ui:make_id("files-box"))
+  self.tree = ui:rect_of(ui:make_id("files-box"))
 end
 
 local function plan_steps(a: assistant.Assistant): {ai.PlanStep}
@@ -98,8 +102,8 @@ local function plan_steps(a: assistant.Assistant): {ai.PlanStep}
   return out
 end
 
-local function conversation(ui: cui.Context, s: Screen)
-  const a = s.a
+local function Screen:conversation(ui: cui.Context)
+  const a = self.a
   social.chat_message { ui = ui, text = a.prompt, mine = true, author = "You" }
   if a.events > 0 then
     ai.reasoning { ui = ui, id = "reasoning", thinking = a.thinking, title = "Reasoning", body = function ()
@@ -116,35 +120,34 @@ local function conversation(ui: cui.Context, s: Screen)
 end
 
 -- The composer under the conversation: sending asks the assistant again.
-local function composer(ui: cui.Context, s: Screen)
-  const action = ai.chat_composer { ui = ui, id = "composer", buffer = s.composer, placeholder = "Ask the assistant",
-                                    busy = not s.a:done() }
-  if action == cui.COMPOSER_SEND and not s.composer:is_empty() then
-    s.ask(s.composer:text())
-    s.composer:clear()
+local function Screen:build_composer(ui: cui.Context)
+  const action = ai.chat_composer { ui = ui, id = "composer", buffer = self.composer, placeholder = "Ask the assistant",
+                                    busy = not self.a:done() }
+  if action == cui.COMPOSER_SEND and not self.composer:is_empty() then
+    self.ask(self.composer:text())
+    self.composer:clear()
   end
 end
 
 --- One frame of the window.
 -- @param ui The frame's context.
--- @param s The screen.
-function build(ui: cui.Context, s: Screen)
-  s.w:copy_log(s.a.log, ui:time())
+function Screen:build(ui: cui.Context)
+  self.w:copy_log(self.a.log, ui:time())
   layout.row { ui = ui, width = cui.FILL, height = cui.FILL, bg = cui.COLOR_BACKGROUND, body = function ()
-    files(ui, s)
-    s.ratio = layout.split { ui = ui, id = "main", ratio = s.ratio, min_first = 420.0, min_second = 360.0,
+    self:files(ui)
+    self.ratio = layout.split { ui = ui, id = "main", ratio = self.ratio, min_first = 420.0, min_second = 360.0,
       body_first = function ()
         layout.column { ui = ui, width = cui.FILL, height = cui.FILL, pad = 12.0, body = function ()
-          workspace.build(ui, s.w)
+          self.w:build(ui)
         end }
       end,
       body_second = function ()
         layout.column { ui = ui, width = cui.FILL, height = cui.FILL, pad = 12.0, gap = 10.0, body = function ()
           layout.scroll { ui = ui, id = "chat", width = cui.FILL, height = cui.FILL, body = function ()
-            layout.column { ui = ui, width = cui.FILL, gap = 8.0, body = function () conversation(ui, s) end }
+            layout.column { ui = ui, width = cui.FILL, gap = 8.0, body = function () self:conversation(ui) end }
           end }
-          composer(ui, s)
-          board.build(ui, s.p, s.cards)
+          self:build_composer(ui)
+          board.build(ui, self.p, self.cards)
         end }
       end }
   end }

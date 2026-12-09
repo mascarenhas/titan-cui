@@ -17,7 +17,7 @@ local const H: integer = 600
 local const ORBIT_PIXELS: integer = 3605
 
 local function frames(ui: cui.Context, s: main.Screen, n: integer)
-  for _ = 1, n do ui:frame(function (u: cui.Context) main.build(u, s) end) end
+  for _ = 1, n do ui:frame(function (u: cui.Context) s:build(u) end) end
 end
 
 local function rgb_at(px: string, x: integer, y: integer): (integer, integer, integer)
@@ -42,14 +42,14 @@ end
 function test_orbit_and_periapsis_pixels(t: test.Context)
   const ui = offscreen()
   defer ui:close()
-  const s = main.new_screen(main.snapshot_orbit())
+  const s = main.Screen(main.snapshot_orbit())
   frames(ui, s, 3)
   const px = ui:render_rgba()
   test.assert(#px == W * H * 4, "the frame renders")
   const view = s.view
   test.assert(view.w > 300.0 and view.h > 300.0, "the orbit view has a size: " .. view.w .. "x" .. view.h)
   -- The marker sits where the model's own mapping puts periapsis.
-  const v = scene.view_for(s.orbit, view.w, view.h)
+  const v = scene.View.for_orbit(s.orbit, view.w, view.h)
   const mx, my = v:point(s.orbit:periapsis(), 0.0)
   const cx = floor(view.x + mx)
   const cy = floor(view.y + my)
@@ -82,7 +82,7 @@ end
 function test_play_button_starts_the_clock(_: test.Context)
   const ui = offscreen()
   defer ui:close()
-  const s = main.new_screen(main.snapshot_orbit())
+  const s = main.Screen(main.snapshot_orbit())
   frames(ui, s, 3)
   const play = s.play
   test.assert(play.w > 0.0, "the Play button was laid out")
@@ -92,7 +92,7 @@ function test_play_button_starts_the_clock(_: test.Context)
   for _ = 1, 5 do
     ui:frame(function (u: cui.Context)
       main.step(u, s.orbit)
-      main.build(u, s)
+      s:build(u)
     end, 0.1)
   end
   test.assert(s.orbit.t > t0, "playing frames advance the clock")

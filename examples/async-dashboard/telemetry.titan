@@ -55,7 +55,7 @@ record Source
 end
 
 --- A source seeded with `seed` (any nonzero integer).
-function source(seed: integer): Source
+function Source.new(seed: integer): Source
   return { state = seed ~= 0 and seed or 88172645463325252, tick = 0 }
 end
 
@@ -124,7 +124,7 @@ end
 
 --- A feed (not started) that reads `src` every `interval_ms` and calls `deliver` with each
 -- sample, from the decoder Task.
-function feed(src: Source, interval_ms: integer, deliver: function (Sample)): Feed
+function Feed.new(src: Source, interval_ms: integer, deliver: function (Sample)): Feed
   return { src = src, interval_ms = interval_ms, deliver = deliver, generation = 0, running = false,
            close_channel = nil, tasks = {} }
 end
@@ -167,7 +167,6 @@ function Feed:start()
   self.close_channel = close
   const src = self.src
   const ms = self.interval_ms
-  const f = self
   self.tasks[#self.tasks + 1] = async.run<|integer, value|>(function (): integer
     while true do
       timer.sleep(ms)
@@ -177,8 +176,8 @@ function Feed:start()
   self.tasks[#self.tasks + 1] = async.run<|integer, value|>(function (): integer
     while true do
       const sample = decode(receive())
-      if f.generation ~= gen then return 0 end
-      f.deliver(sample)
+      if self.generation ~= gen then return 0 end
+      self.deliver(sample)
     end
   end)
 end
@@ -200,7 +199,11 @@ local function settle(task: Job)
   if task:status():has_finished() then return end
   const _ = async.await_cleanup<|nil, nil|>(function (resolve: function (nil), _reject: function (nil),
                                                       _fatal: function (value, string))
-    const _ = task:add_terminal_listener(function (_: async.TaskStatus<|integer, value|>) resolve(nil) end)
+    const remove = task:add_terminal_listener(function (_: async.TaskStatus<|integer, value|>) resolve(nil) end)
+    if task:status():has_finished() then
+      remove()
+      resolve(nil)
+    end
   end)
 end
 

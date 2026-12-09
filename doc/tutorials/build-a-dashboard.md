@@ -69,7 +69,7 @@ record Source
   local tick: integer
 end
 
-function new_source(seed: integer): Source
+function Source.new(seed: integer): Source
   return { state = seed ~= 0 and seed or 88172645463325252, tick = 0 }
 end
 
@@ -136,7 +136,7 @@ record Model
   local const events: {string}
 end
 
-function new_model(capacity: integer): Model
+function Model.new(capacity: integer): Model
   return { capacity = capacity, ring = {}, head = 0, count = 0, section = SECTION_OVERVIEW,
            sort_column = COLUMN_RPS, sort_desc = true, events = {} }
 end
@@ -266,7 +266,7 @@ record Feed
   local const tasks: {Job}
 end
 
-function new_feed(src: Source, interval_ms: integer, deliver: function (Sample)): Feed
+function Feed.new(src: Source, interval_ms: integer, deliver: function (Sample)): Feed
   return { src = src, interval_ms = interval_ms, deliver = deliver, generation = 0, running = false,
            close_channel = nil, tasks = {} }
 end
@@ -297,7 +297,6 @@ function Feed:start()
   self.close_channel = close
   const src = self.src
   const ms = self.interval_ms
-  const f = self
   self.tasks[#self.tasks + 1] = async.run<|integer, value|>(function (): integer
     while true do
       timer.sleep(ms)
@@ -307,8 +306,8 @@ function Feed:start()
   self.tasks[#self.tasks + 1] = async.run<|integer, value|>(function (): integer
     while true do
       const sample = decode_sample(receive())
-      if f.generation ~= gen then return 0 end
-      f.deliver(sample)
+      if self.generation ~= gen then return 0 end
+      self.deliver(sample)
     end
   end)
 end
@@ -327,7 +326,11 @@ local function settle(task: Job)
   if task:status():has_finished() then return end
   const _ = async.await_cleanup<|nil, nil|>(function (resolve: function (nil), _reject: function (nil),
                                                       _fatal: function (value, string))
-    const _ = task:add_terminal_listener(function (_: async.TaskStatus<|integer, value|>) resolve(nil) end)
+    const remove = task:add_terminal_listener(function (_: async.TaskStatus<|integer, value|>) resolve(nil) end)
+    if task:status():has_finished() then
+      remove()
+      resolve(nil)
+    end
   end)
 end
 
@@ -387,24 +390,24 @@ record Screen
   const sort: data.TableSort
 end
 
-function new_screen(m: Model, feed: Feed?): Screen
-  return Screen { m = m, feed = feed, palette_open = false,
-                  sort = data.TableSort { column = m.sort_column, descending = m.sort_desc } }
+function Screen.new(m: Model, feed: Feed?): Screen
+  return { m = m, feed = feed, palette_open = false,
+           sort = data.TableSort { column = m.sort_column, descending = m.sort_desc } }
 end
 
-local function live(s: Screen): boolean
-  const f? = s.feed
+local function Screen:is_live(): boolean
+  const f? = self.feed
   return f ~= nil and f:is_running()
 end
 
-local function toggle(s: Screen)
-  const f? = s.feed
+local function Screen:toggle()
+  const f? = self.feed
   if f == nil then return end
   if f:is_running() then f:pause() else f:start() end
 end
 
-local function sidebar(ui: cui.Context, s: Screen)
-  const m = s.m
+local function Screen:sidebar(ui: cui.Context)
+  const m = self.m
   const log = m:event_log()
   layout.column { ui = ui, width = cui.px(200.0), height = cui.FILL, pad = 12.0, gap = 2.0, bg = cui.COLOR_SURFACE,
     body = function ()
@@ -420,31 +423,31 @@ local function sidebar(ui: cui.Context, s: Screen)
     end }
 end
 
-local function header(ui: cui.Context, s: Screen, title: string)
+local function Screen:header(ui: cui.Context, title: string)
   layout.row { ui = ui, width = cui.FILL, gap = 12.0, align = cui.ALIGN_CENTER, body = function ()
     controls.heading(ui, title, 2)
-    if live(s) then
+    if self:is_live() then
       controls.badge { ui = ui, text = "LIVE", tone = cui.TONE_SUCCESS, dot = true }
     else
       controls.badge { ui = ui, text = "PAUSED", tone = cui.TONE_NEUTRAL, dot = true }
     end
     layout.spacer(ui)
     controls.muted(ui, "Commands: Ctrl+K (Command+K on a Mac)")
-    if s.feed ~= nil then
-      const playing = live(s)
+    if self.feed ~= nil then
+      const playing = self:is_live()
       if controls.button { ui = ui, label = playing and "Pause" or "Resume", icon = playing and icons.PAUSE or icons.PLAY,
                            variant = cui.BUTTON_SECONDARY } then
-        toggle(s)
+        self:toggle()
       end
     end
   end }
 end
 
-local function overview(ui: cui.Context, s: Screen)
-  const m = s.m
+local function Screen:overview(ui: cui.Context)
+  const m = self.m
   const k = m:kpis()
   const rps = m:rps_series()
-  header(ui, s, "Overview")
+  self:header(ui, "Overview")
   layout.row { ui = ui, width = cui.FILL, gap = 12.0, body = function ()
     controls.metric { ui = ui, label = "Requests/s", value = strings.format("%d", k.rps), delta = k.rps_change,
                       spark = rps, width = cui.FILL }
@@ -459,11 +462,11 @@ local function overview(ui: cui.Context, s: Screen)
                       width = cui.FILL, height = 260.0, area = true, smooth = true, no_legend = true, format = "%.0f" }
 end
 
-local function services(ui: cui.Context, s: Screen)
-  const m = s.m
-  header(ui, s, "Services")
-  data.table { ui = ui, id = "services", columns = COLUMNS, sort = s.sort, striped = true, body = function ()
-    m.sort_column, m.sort_desc = s.sort.column, s.sort.descending
+local function Screen:services(ui: cui.Context)
+  const m = self.m
+  self:header(ui, "Services")
+  data.table { ui = ui, id = "services", columns = COLUMNS, sort = self.sort, striped = true, body = function ()
+    m.sort_column, m.sort_desc = self.sort.column, self.sort.descending
     const rows = m:rows()
     for i = 1, #rows do
       const r = rows[i]
@@ -476,17 +479,17 @@ local function services(ui: cui.Context, s: Screen)
   end }
 end
 
-local function events(ui: cui.Context, s: Screen)
-  header(ui, s, "Events")
-  const log = s.m:event_log()
+local function Screen:events(ui: cui.Context)
+  self:header(ui, "Events")
+  const log = self.m:event_log()
   if #log == 0 then
     controls.muted(ui, "No bursts yet: they come every 37 ticks.")
   end
   for i = #log, 1, -1 do controls.text { ui = ui, text = log[i], font = cui.FONT_MONO, size = 13.0 } end
 end
 
-local function status(ui: cui.Context, s: Screen)
-  const m = s.m
+local function Screen:status(ui: cui.Context)
+  const m = self.m
   const latest? = m:latest()
   navigation.status_bar { ui = ui, id = "status", body = function ()
     if latest ~= nil then
@@ -494,41 +497,42 @@ local function status(ui: cui.Context, s: Screen)
     end
     navigation.status_bar_text { ui = ui, text = strings.format("%d of %d samples", m:size(), m.capacity) }
     navigation.status_bar_spacer(ui)
-    navigation.status_bar_text { ui = ui, text = live(s) and "telemetry: live" or "telemetry: paused",
-                                 tone = live(s) and cui.TONE_SUCCESS or cui.TONE_NEUTRAL }
+    const running = self:is_live()
+    navigation.status_bar_text { ui = ui, text = running and "telemetry: live" or "telemetry: paused",
+                                 tone = running and cui.TONE_SUCCESS or cui.TONE_NEUTRAL }
   end }
 end
 
-local function run_command(s: Screen, chosen: integer)
-  const m = s.m
+local function Screen:run_command(chosen: integer)
+  const m = self.m
   if chosen == COMMAND_OVERVIEW then m.section = SECTION_OVERVIEW
   elseif chosen == COMMAND_SERVICES then m.section = SECTION_SERVICES
   elseif chosen == COMMAND_EVENTS then m.section = SECTION_EVENTS
-  elseif chosen == COMMAND_TOGGLE then toggle(s)
+  elseif chosen == COMMAND_TOGGLE then self:toggle()
   elseif chosen == COMMAND_SORT_LATENCY then
     m.section = SECTION_SERVICES
     m.sort_column, m.sort_desc = COLUMN_P95, true
-    s.sort.column, s.sort.descending = COLUMN_P95, true
+    self.sort.column, self.sort.descending = COLUMN_P95, true
   end
 end
 
-function build(ui: cui.Context, s: Screen)
-  const m = s.m
-  if ui:shortcut(cui.MOD_PRIMARY, cui.KEY_K) then s.palette_open = true end
+function Screen:build(ui: cui.Context)
+  const m = self.m
+  if ui:shortcut(cui.MOD_PRIMARY, cui.KEY_K) then self.palette_open = true end
   layout.column { ui = ui, width = cui.FILL, height = cui.FILL, bg = cui.COLOR_BACKGROUND, body = function ()
     layout.row { ui = ui, width = cui.FILL, height = cui.FILL, body = function ()
-      sidebar(ui, s)
+      self:sidebar(ui)
       layout.column { ui = ui, width = cui.FILL, height = cui.FILL, pad = 20.0, gap = 16.0, body = function ()
-        if m.section == SECTION_SERVICES then services(ui, s)
-        elseif m.section == SECTION_EVENTS then events(ui, s)
-        else overview(ui, s) end
+        if m.section == SECTION_SERVICES then self:services(ui)
+        elseif m.section == SECTION_EVENTS then self:events(ui)
+        else self:overview(ui) end
       end }
     end }
-    status(ui, s)
+    self:status(ui)
   end }
-  const chosen, open = overlay.command_palette { ui = ui, commands = COMMANDS, open = s.palette_open }
-  s.palette_open = open
-  if chosen > 0 then run_command(s, chosen) end
+  const chosen, open = overlay.command_palette { ui = ui, commands = COMMANDS, open = self.palette_open }
+  self.palette_open = open
+  if chosen > 0 then self:run_command(chosen) end
 end
 ```
 
@@ -542,8 +546,8 @@ Because `defer` statements run in reverse order, `feed:stop()` always finishes c
 
 ```titan module name=dashboard
 local function snapshot_model(): Model
-  const m = new_model(HISTORY)
-  const src = new_source(SEED)
+  const m = Model(HISTORY)
+  const src = Source(SEED)
   for _ = 1, HISTORY do m:push(src:sample()) end
   return m
 end
@@ -557,22 +561,22 @@ end
 
 function main(args: {string}): integer
   const snapshot = has(args, "--snapshot")
-  local m = new_model(HISTORY)
-  if snapshot then m = snapshot_model() end
+  const m = snapshot and snapshot_model() or Model(HISTORY)
   const window = app.create { title = "Async dashboard", width = 1100, height = 720, theme = THEME, accent = ACCENT }
   defer window:close()
-  const feed = new_feed(new_source(SEED), INTERVAL_MS, function (sample: Sample)
+  if snapshot then
+    const s = Screen(m, nil)
+    window:run(function (ui: cui.Context) s:build(ui) end)
+    return 0
+  end
+  const feed = Feed(Source(SEED), INTERVAL_MS, function (sample: Sample)
     m:push(sample)
     if not window:is_closed() then window:request_redraw() end
   end)
   defer feed:stop()
-  local s = new_screen(m, feed)
-  if snapshot then
-    s = new_screen(m, nil)
-  else
-    feed:start()
-  end
-  window:run(function (ui: cui.Context) build(ui, s) end)
+  feed:start()
+  const s = Screen(m, feed)
+  window:run(function (ui: cui.Context) s:build(ui) end)
   return 0
 end
 ```

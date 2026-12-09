@@ -53,6 +53,13 @@ function snap(h: float): float
   return math.floor(h * 4.0 + 0.5) / 4.0
 end
 
+--- The bedtime verdict for the day's cups.
+union Verdict
+  empty()
+  cutoff(hour: float)
+  over_limit()
+end
+
 --- The day's cups and what follows from them.
 record Model
   --- Times of the cups, hours since midnight, kept sorted by the event track.
@@ -66,21 +73,35 @@ record Model
   peak_at: float
   --- What is left at bedtime (mg).
   at_bed: float
-  verdict: string
+  verdict: Verdict
 end
 
 --- The example's day: cups at 08:00, 10:45 and 12:15, the last one selected.
-function new_model(): Model
+function Model.new(): Model
   const curves: {{float}} = {}
   for c = 1, MAX_CUPS do
     const curve: {float} = {}
     for s = 1, SAMPLES do curve[s] = 0.0 end
     curves[c] = curve
   end
-  const m = Model { cups = { 8.0, 10.75, 12.25 }, selected = 3, curves = curves, peak = 0.0, peak_at = DAY_START,
-                    at_bed = 0.0, verdict = "" }
+  const m: Model = { cups = { 8.0, 10.75, 12.25 }, selected = 3, curves = curves, peak = 0.0, peak_at = DAY_START,
+                     at_bed = 0.0, verdict = Verdict.empty() }
   m:update()
   return m
+end
+
+-- The latest quarter hour the last cup could be drunk and still be under the line at bed.
+local function Model:find_verdict(): Verdict
+  const n = #self.cups
+  if n == 0 then return Verdict.empty() end
+  const prior = level_at(self.cups, n - 1, BEDTIME)
+  if prior > LIMIT_MG then return Verdict.over_limit() end
+  local lo, hi = DAY_START, BEDTIME
+  for _ = 1, 40 do
+    const mid = (lo + hi) / 2.0
+    if prior + cup_level(BEDTIME - mid) <= LIMIT_MG then lo = mid else hi = mid end
+  end
+  return Verdict.cutoff(math.floor(lo * 4.0) / 4.0)
 end
 
 --- Recompute the curves, the peak, the level at bed and the verdict from the cups.
@@ -102,25 +123,21 @@ function Model:update()
   self.verdict = self:find_verdict()
 end
 
--- The latest quarter hour the last cup could be drunk and still be under the line at bed.
-function Model:find_verdict(): string
-  const n = #self.cups
-  if n == 0 then return "NO CUPS YET" end
-  if level_at(self.cups, n - 1, BEDTIME) > LIMIT_MG then return "OVER THE LINE EVEN WITHOUT THE LAST CUP" end
-  const trial: {float} = {}
-  for c = 1, n do trial[c] = self.cups[c] end
-  local lo, hi = DAY_START, BEDTIME
-  for _ = 1, 40 do
-    const mid = (lo + hi) / 2.0
-    trial[n] = mid
-    if level_at(trial, n, BEDTIME) <= LIMIT_MG then lo = mid else hi = mid end
+--- The verdict formatted for the dot-matrix display.
+function Model:verdict_text(): string
+  case self.verdict
+  when empty() then return "NO CUPS YET"
+  when over_limit() then return "OVER THE LINE EVEN WITHOUT THE LAST CUP"
+  when cutoff(hour) then return "LAST CUP BY " .. clock_text(hour)
   end
-  return "LAST CUP BY " .. clock_text(math.floor(lo * 4.0) / 4.0)
 end
 
 --- Whether the verdict is bad news (drawn in the accent color).
-function Model:over(): boolean
-  return #self.cups > 0 and strings.sub(self.verdict, 1, 1) == "O"
+function Model:is_over(): boolean
+  case self.verdict
+  when over_limit() then return true
+  else return false
+  end
 end
 
 --- Pour a cup at `h` (snapped to the quarter hour) and select it; no-op when full.
@@ -135,4 +152,5 @@ function Model:pour(h: float)
   end
   self.cups[i] = at
   self.selected = i
+  self:update()
 end

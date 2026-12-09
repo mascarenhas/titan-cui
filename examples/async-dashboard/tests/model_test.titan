@@ -7,8 +7,8 @@ local model = import "model"
 local strings = import "string"
 
 local function filled(capacity: integer, n: integer): model.Model
-  const m = model.new_model(capacity)
-  const src = telemetry.source(2026)
+  const m = model.Model(capacity)
+  const src = telemetry.Source(2026)
   for _ = 1, n do m:push(src:sample()) end
   return m
 end
@@ -21,7 +21,7 @@ function test_ring_keeps_the_latest_in_order(_: test.Context)
   test.assert(latest ~= nil and latest.tick == 6, "the latest is tick 6")
   const series = m:rps_series()
   test.assert(#series == 4 and series[4] == m:at(4).rps, "the series follows the ring, oldest first")
-  test.assert(model.new_model(3):latest() == nil, "an empty model has no latest sample")
+  test.assert(model.Model(3):latest() == nil, "an empty model has no latest sample")
 end
 
 function test_kpis(_: test.Context)
@@ -31,7 +31,7 @@ function test_kpis(_: test.Context)
   test.assert(k.rps == b.rps and k.p95_ms == b.p95_ms and k.cpu_pct == b.cpu_pct, "headline figures are the latest")
   test.assert(k.error_pct == b.error_bp / 100.0, "error rate in percent")
   test.assert(k.rps_change == 100.0 * (b.rps - a.rps) / a.rps, "change since the previous sample")
-  const empty = model.new_model(2):kpis()
+  const empty = model.Model(2):kpis()
   test.assert(empty.rps == 0 and empty.rps_change == 0.0, "all zero before the first sample")
 end
 

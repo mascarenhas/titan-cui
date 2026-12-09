@@ -37,7 +37,7 @@ end
 local function frames_in(window: app.App, s: main.Screen, ms: integer): integer
   const body = function (ui: cui.Context)
     main.step(ui, s.orbit)
-    main.build(ui, s)
+    s:build(ui)
   end
   for _ = 1, 3 do
     window:request_redraw()
@@ -62,7 +62,7 @@ function test_paused_window_is_idle(t: test.Context)
   const window = open()
   defer window:close()
   const mode = window:wake_mode()
-  const frames = frames_in(window, main.new_screen(main.snapshot_orbit()), 1000)
+  const frames = frames_in(window, main.Screen(main.snapshot_orbit()), 1000)
   t:log("paused, " .. mode .. " wait: " .. frames .. " frames in 1 s")
   if mode == "embedded" then test.assert(frames == 0, "a paused orbit took " .. frames .. " frames in 1 s") end
 end
@@ -70,7 +70,7 @@ end
 function test_playing_window_is_paced(t: test.Context)
   const window = open()
   defer window:close()
-  const s = main.new_screen(main.snapshot_orbit())
+  const s = main.Screen(main.snapshot_orbit())
   s.orbit.playing = true
   const t0 = s.orbit.t
   const frames = frames_in(window, s, 1000)

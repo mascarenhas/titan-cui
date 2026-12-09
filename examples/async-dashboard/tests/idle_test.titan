@@ -37,7 +37,7 @@ end
 
 -- Frames the window begins in `ms` milliseconds after three requested settle frames.
 local function frames_in(window: app.App, s: view.Screen, ms: integer): integer
-  const body = function (ui: cui.Context) view.build(ui, s) end
+  const body = function (ui: cui.Context) s:build(ui) end
   for _ = 1, 3 do
     window:request_redraw()
     test.assert(window:frame(), "settle frame")
@@ -58,7 +58,7 @@ local function frames_in(window: app.App, s: view.Screen, ms: integer): integer
 end
 
 local function feed_for(window: app.App, m: model.Model): telemetry.Feed
-  return telemetry.feed(telemetry.source(2026), 500, function (sample: telemetry.Sample)
+  return telemetry.Feed(telemetry.Source(2026), 500, function (sample: telemetry.Sample)
     m:push(sample)
     if not window:is_closed() then window:request_redraw() end
   end)
@@ -67,11 +67,11 @@ end
 function test_paused_window_is_idle(t: test.Context)
   const window = open()
   defer window:close()
-  const m = model.new_model(120)
+  const m = model.Model(120)
   const feed = feed_for(window, m)
   defer feed:stop()
   const mode = window:wake_mode()
-  const frames = frames_in(window, view.new_screen(m, feed), 2000)
+  const frames = frames_in(window, view.Screen(m, feed), 2000)
   t:log("paused, " .. mode .. " wait: " .. frames .. " frames in 2 s")
   if mode == "embedded" then test.assert(frames == 0, "a paused dashboard took " .. frames .. " frames in 2 s") end
   test.assert(m:size() == 0, "no samples while paused")
@@ -80,12 +80,12 @@ end
 function test_live_window_wakes_per_sample(t: test.Context)
   const window = open()
   defer window:close()
-  const m = model.new_model(120)
+  const m = model.Model(120)
   const feed = feed_for(window, m)
   defer feed:stop()
   feed:start()
   const mode = window:wake_mode()
-  const frames = frames_in(window, view.new_screen(m, feed), 2200)
+  const frames = frames_in(window, view.Screen(m, feed), 2200)
   t:log("live, " .. mode .. " wait: " .. frames .. " frames in 2.2 s for " .. m:size() .. " samples")
   test.assert(m:size() >= 3 and m:size() <= 5, "a sample every 500 ms: " .. m:size())
   test.assert(frames >= m:size(), "each sample was drawn: " .. frames .. " frames")

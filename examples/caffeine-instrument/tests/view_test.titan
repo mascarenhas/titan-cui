@@ -24,7 +24,7 @@ local function offscreen(): cui.Context
 end
 
 local function frames(ui: cui.Context, s: view.Screen, n: integer)
-  for _ = 1, n do ui:frame(function (u: cui.Context) view.build(u, s) end, DT) end
+  for _ = 1, n do ui:frame(function (u: cui.Context) s:build(u) end, DT) end
 end
 
 local function press(ui: cui.Context, s: view.Screen, down: boolean)
@@ -46,7 +46,7 @@ end
 function test_a_click_on_the_chart_pours_a_cup(_: test.Context)
   const ui = offscreen()
   defer ui:close()
-  const s = view.new_screen(model.new_model())
+  const s = view.Screen(model.Model())
   frames(ui, s, 2)
   test.assert(s.chart.w > 600.0 and s.track.w > 600.0, "the chart and the track have a size")
   -- 16:05 snaps to 16:00.
@@ -55,13 +55,13 @@ function test_a_click_on_the_chart_pours_a_cup(_: test.Context)
   test.assert(#m.cups == 4 and m.cups[4] == 16.0, "a cup at 16:00, got " .. #m.cups .. " cups, last " .. m.cups[#m.cups])
   test.assert(m.selected == 4, "the new cup is selected: " .. m.selected)
   frames(ui, s, 1)
-  test.assert(m.verdict == "OVER THE LINE EVEN WITHOUT THE LAST CUP", "the verdict follows: " .. m.verdict)
+  test.assert(m:verdict_text() == "OVER THE LINE EVEN WITHOUT THE LAST CUP", "the verdict follows: " .. m:verdict_text())
 end
 
 function test_a_drag_moves_a_cup_and_a_double_click_removes_one(_: test.Context)
   const ui = offscreen()
   defer ui:close()
-  const s = view.new_screen(model.new_model())
+  const s = view.Screen(model.Model())
   frames(ui, s, 2)
   const m = s.m
   -- Drag the 12:15 cup to 15:00 (the track snaps to quarter hours).
@@ -184,7 +184,7 @@ end
 function test_accent_pixels_band(t: test.Context)
   const ui = offscreen()
   defer ui:close()
-  const s = view.new_screen(model.new_model())
+  const s = view.Screen(model.Model())
   frames(ui, s, 3)
   const px = ui:render_rgba()
   test.assert(#px == W * H * 4, "the frame renders")

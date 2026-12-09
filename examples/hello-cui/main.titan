@@ -1,5 +1,5 @@
 --- Hello, CUI: a window, a switch, and a counter.
--- The same file builds a native window today and a browser canvas in Phase 2.
+-- The same file builds a native window and a browser canvas.
 -- @module main
 
 local cui = import "cui"
@@ -17,24 +17,23 @@ end
 
 --- Fresh model.
 -- @return A state with no clicks and notifications off.
-function new_state(): State
+function State.new(): State
   return { clicks = 0, notify = false }
 end
 
 --- Build one frame of the UI (exported so tests can drive it offscreen).
 -- @param ui The frame's context.
--- @param s The model.
-function build(ui: cui.Context, s: State)
+function State:build(ui: cui.Context)
   layout.column { ui = ui, pad = 32.0, gap = 16.0, width = cui.FILL, body = function ()
     controls.heading(ui, "Hello, CUI", 2)
     controls.secondary(ui, "A native window, a few components and no dependencies.")
-    const _, notify = controls.switch(ui, "Notifications", s.notify)
-    s.notify = notify
+    const changed, notify = controls.switch(ui, "Notifications", self.notify)
+    if changed then self.notify = notify end
     layout.row { ui = ui, gap = 8.0, body = function ()
       if controls.button { ui = ui, label = "Click me", variant = cui.BUTTON_PRIMARY, icon = icons.PLUS } then
-        s.clicks = s.clicks + 1
+        self.clicks = self.clicks + 1
       end
-      controls.text(ui, strings.format("Clicked %d times", s.clicks))
+      controls.text(ui, strings.format("Clicked %d times", self.clicks))
     end }
   end }
 end
@@ -42,7 +41,7 @@ end
 function main(_args: {string}): integer
   const window = app.create { title = "Hello, CUI", width = 480, height = 360 }
   defer window:close()
-  const s = new_state()
-  window:run(function (ui: cui.Context) build(ui, s) end)
+  const s = State()
+  window:run(function (ui: cui.Context) s:build(ui) end)
   return 0
 end

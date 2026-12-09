@@ -6,7 +6,7 @@ local test = import "test"
 local orbit = import "orbit"
 
 local function orbit_with(a: float, e: float): orbit.Orbit
-  const o = orbit.new_orbit()
+  const o = orbit.Orbit()
   o.a = a
   o.e = e
   return o
@@ -72,7 +72,7 @@ function test_samples_lie_on_the_ellipse(_: test.Context)
 end
 
 function test_clock_wraps_and_pauses(_: test.Context)
-  const o = orbit.new_orbit()
+  const o = orbit.Orbit()
   const period = o:period()
   o.warp = 3                         -- 3600x
   o:advance(period / 3600.0 * 1.25)  -- one and a quarter orbits

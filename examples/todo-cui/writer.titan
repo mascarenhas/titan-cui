@@ -56,39 +56,39 @@ local function apply(db: store.Store, op: Op)
   end
 end
 
-local function run_writer(w: Writer): integer
+local function Writer:run(): integer
   while true do
-    if w.count == 0 then
-      w.head = 1               -- an empty ring restarts at slot 1, so a writer that keeps up uses one slot
-      if w.stopping then return 0 end
+    if self.count == 0 then
+      self.head = 1               -- an empty ring restarts at slot 1, so a writer that keeps up uses one slot
+      if self.stopping then return 0 end
       const token = async.ResumeToken("todo-cui writer")
-      w.waiter_token = token
-      const detach = function () if w.waiter_token == token then w.waiter_token = nil end end
+      self.waiter_token = token
+      const detach = function () if self.waiter_token == token then self.waiter_token = nil end end
       defer detach()
       async.suspend(token, detach)
     else
-      const slot = w.head
-      const op = w.slots[slot]  -- occupied while counted
-      if w.failure_message == nil then
-        apply(w.db, op)
-        w.applied_count = w.applied_count + 1
+      const slot = self.head
+      const op = self.slots[slot]  -- occupied while counted
+      if self.failure_message == nil then
+        apply(self.db, op)
+        self.applied_count = self.applied_count + 1
       catch
-        w.failure_message = describe(error)
-        const listener? = w.failure_listener
+        self.failure_message = describe(error)
+        const listener? = self.failure_listener
         if listener ~= nil then listener() end
       end
-      w.slots[slot] = nil      -- release the payload; the intent stayed pending until now
-      w.head = slot % w.max_pending + 1
-      w.count = w.count - 1
+      self.slots[slot] = nil      -- release the payload; the intent stayed pending until now
+      self.head = slot % self.max_pending + 1
+      self.count = self.count - 1
     end
   end
 end
 
-local function wake(w: Writer)
-  const token? = w.waiter_token
+local function Writer:wake()
+  const token? = self.waiter_token
   if token == nil then return end
-  w.waiter_token = nil
-  const task? = w.task
+  self.waiter_token = nil
+  const task? = self.task
   if task ~= nil then task:resume(token) end
 end
 
@@ -123,7 +123,7 @@ function start(db: store.Store, max_pending: integer?): Writer
     failure_message = nil, stopping = false, waiter_token = nil, failure_listener = nil, task = nil,
     final_status = nil,
   }
-  w.task = async.run(function (): integer return run_writer(w) end)
+  w.task = async.run(function (): integer return w:run() end)
   return w
 end
 
@@ -138,7 +138,7 @@ function Writer:submit(op: Op): boolean
   end
   self.slots[(self.head + self.count - 1) % self.max_pending + 1] = op
   self.count = self.count + 1
-  wake(self)
+  self:wake()
   return true
 end
 
@@ -189,7 +189,7 @@ function Writer:stop(): async.TaskStatus<|integer, value|>
   const finished? = self.final_status
   if finished ~= nil then return finished end
   self.stopping = true
-  wake(self)
+  self:wake()
   const task? = self.task
   if task == nil then raise "writer was never started" end
   const status = join_cleanup(task)

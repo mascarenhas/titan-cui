@@ -89,8 +89,8 @@ local function file(parent: integer, next_sibling: integer): data.TreeNode
 end
 
 --- The project as the workbench opens it.
-function new_project(): Project
-  return Project {
+function Project.new(): Project
+  return {
     nodes = { folder(MAIN, TESTS), file(SRC, VIEW), file(SRC, PLUGIN_LUA), file(SRC, 0), folder(VIEW_TEST, README),
               file(TESTS, 0), data.TreeNode { parent = 0, first_child = 0, next_sibling = 0, flags = 0 } },
     columns = {
@@ -118,20 +118,24 @@ function Project:children(parent: integer): {integer}
   return out
 end
 
---- Move a card (by id) to `to_index` of column `to_column`, as the board reports a drop.
-function Project:move_card(card: integer, to_column: integer, to_index: integer)
-  local found: Card? = nil
+local function Project:take_card(card: integer): Card?
   for c = 1, #self.columns do
     const col = self.columns[c]
     for i = 1, #col do
       if col[i].id == card then
-        found = col[i]
+        const found = col[i]
         for k = i, #col - 1 do col[k] = col[k + 1] end
         col[#col] = nil
-        break
+        return found
       end
     end
   end
+  return nil
+end
+
+--- Move a card (by id) to `to_index` of column `to_column`, as the board reports a drop.
+function Project:move_card(card: integer, to_column: integer, to_index: integer)
+  const found? = self:take_card(card)
   if found == nil then return end
   const dest = self.columns[to_column]
   local at = to_index

@@ -6,10 +6,10 @@ local test = import "test"
 local assistant = import "assistant"
 
 function test_the_script_runs_to_its_end(_: test.Context)
-  const a = assistant.new_assistant("why?")
+  const a = assistant.Assistant("why?")
   local seen = 0
   while true do
-    const what? = assistant.step(a)
+    const what? = a:step()
     if what == nil then break end
     seen = seen + 1
     if seen == 1 then test.assert(what == "thinking" and a.thinking, "it starts by thinking") end
@@ -24,14 +24,14 @@ function test_the_script_runs_to_its_end(_: test.Context)
   for i = 1, 2 do test.assert(a.tools[i].status == cui.TASK_DONE and a.tools[i].output ~= nil, "tool " .. i .. " returned") end
   test.assert(a.plan[2].detail == "3 passed" and #a.log == 3 and a.log[3] == "[  PASSED  ] 3 tests.", "the tests ran")
   test.assert(#a.answer > 40, "an answer: " .. a.answer)
-  test.assert(assistant.step(a) == nil, "nothing after the end")
+  test.assert(a:step() == nil, "nothing after the end")
 end
 
 function test_asking_again_starts_over(_: test.Context)
-  const a = assistant.new_assistant("first")
-  for _ = 1, 5 do assistant.step(a) end
+  const a = assistant.Assistant("first")
+  for _ = 1, 5 do a:step() end
   a:ask("second")
   test.assert(a.prompt == "second" and a.events == 0 and #a.plan == 0 and #a.tools == 0 and #a.log == 0
     and a.answer == "" and not a:done(), "a clean slate")
-  test.assert(assistant.step(a) == "thinking", "and the script again")
+  test.assert(a:step() == "thinking", "and the script again")
 end

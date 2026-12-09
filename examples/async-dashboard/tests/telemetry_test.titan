@@ -28,7 +28,7 @@ local const FIRST_LINES: {string} = {
 }
 
 function test_first_lines_are_pinned(t: test.Context)
-  const src = telemetry.source(2026)
+  const src = telemetry.Source(2026)
   const lines: {string} = {}
   for i = 1, 5 do
     lines[i] = src:line()
@@ -38,8 +38,8 @@ function test_first_lines_are_pinned(t: test.Context)
 end
 
 function test_lines_decode_to_the_same_sample(_: test.Context)
-  const a = telemetry.source(7)
-  const b = telemetry.source(7)
+  const a = telemetry.Source(7)
+  const b = telemetry.Source(7)
   for _ = 1, 50 do
     const s = a:sample()
     const d = telemetry.decode(b:line())
@@ -55,7 +55,7 @@ function test_lines_decode_to_the_same_sample(_: test.Context)
 end
 
 function test_bursts_every_37_ticks(_: test.Context)
-  const src = telemetry.source(2026)
+  const src = telemetry.Source(2026)
   local before = 0.0
   for tick = 1, 74 do
     const s = src:sample()

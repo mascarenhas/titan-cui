@@ -34,8 +34,8 @@ record Orbit
   warp: integer
 end
 
-function new_orbit(): Orbit
-  return Orbit { a = 16000.0, e = 0.5, t = 0.0, playing = true, warp = 2 }
+function Orbit.new(): Orbit
+  return { a = 16000.0, e = 0.5, t = 0.0, playing = true, warp = 2 }
 end
 
 function solve_kepler(m: float, e: float): float
@@ -129,12 +129,12 @@ record View
   const scale: float
 end
 
-function view_for(o: Orbit, w: float, h: float): View
+function View.for_orbit(o: Orbit, w: float, h: float): View
   const margin = 24.0
   const width = 2.0 * o.a
   const height = 2.0 * math.max(o:semi_minor(), EARTH_RADIUS)
   const scale = math.min((w - 2.0 * margin) / width, (h - 2.0 * margin) / height)
-  return View { cx = w / 2.0 + o.a * o.e * scale, cy = h / 2.0, scale = math.max(scale, 1e-6) }
+  return { cx = w / 2.0 + o.a * o.e * scale, cy = h / 2.0, scale = math.max(scale, 1e-6) }
 end
 
 function View:point(x: float, y: float): (float, float)
@@ -142,7 +142,7 @@ function View:point(x: float, y: float): (float, float)
 end
 
 function draw_orbit(d: draw.DrawList, o: Orbit, w: float, h: float)
-  const v = view_for(o, w, h)
+  const v = View.for_orbit(o, w, h)
   const km = o:sample(SAMPLES)
   const pts: {float} = {}
   for k = 1, #km, 2 do
@@ -192,30 +192,30 @@ local function km(v: float): string
   return strings.format("%.0f km", v)
 end
 
-function hud(ui: cui.Context, o: Orbit)
+function Orbit:build_hud(ui: cui.Context)
   layout.card { ui = ui, id = "orbit-panel", width = cui.FILL, pad = 16.0, gap = 10.0, body = function ()
     controls.heading(ui, "Orbit", 3)
     layout.row { ui = ui, gap = 8.0, body = function ()
-      const label = o.playing and "Pause" or "Play"
-      const icon = o.playing and icons.PAUSE or icons.PLAY
+      const label = self.playing and "Pause" or "Play"
+      const icon = self.playing and icons.PAUSE or icons.PLAY
       if controls.button { ui = ui, label = label, icon = icon, variant = cui.BUTTON_PRIMARY } then
-        o.playing = not o.playing
+        self.playing = not self.playing
       end
-      const changed, index = controls.segmented(ui, "warp", WARP_LABELS, o.warp)
-      if changed then o.warp = index end
+      const changed, index = controls.segmented(ui, "warp", WARP_LABELS, self.warp)
+      if changed then self.warp = index end
     end }
-    const e_changed, e = controls.slider { ui = ui, label = "Eccentricity", min = 0.0, max = MAX_E, value = o.e,
+    const e_changed, e = controls.slider { ui = ui, label = "Eccentricity", min = 0.0, max = MAX_E, value = self.e,
                                            show_value = true, format = "%.2f" }
-    if e_changed then o:reshape(o.a, e) end
-    const a_changed, a = controls.slider { ui = ui, label = "Semi-major axis", min = MIN_A, max = MAX_A, value = o.a,
+    if e_changed then self:reshape(self.a, e) end
+    const a_changed, a = controls.slider { ui = ui, label = "Semi-major axis", min = MIN_A, max = MAX_A, value = self.a,
                                            show_value = true, format = "%.0f km", step = 500.0 }
-    if a_changed then o:reshape(a, o.e) end
-    const vx, vy = o:velocity(o.t)
-    controls.text(ui, "Altitude " .. km(o:radius(o.t) - EARTH_RADIUS))
+    if a_changed then self:reshape(a, self.e) end
+    const vx, vy = self:velocity(self.t)
+    controls.text(ui, "Altitude " .. km(self:radius(self.t) - EARTH_RADIUS))
     controls.text(ui, strings.format("Speed %.2f km/s", math.sqrt(vx * vx + vy * vy)))
-    controls.text(ui, strings.format("Period %.2f h", o:period() / 3600.0))
-    controls.secondary(ui, "Periapsis " .. km(o:periapsis() - EARTH_RADIUS) .. " \u{B7} apoapsis "
-      .. km(o:apoapsis() - EARTH_RADIUS))
+    controls.text(ui, strings.format("Period %.2f h", self:period() / 3600.0))
+    controls.secondary(ui, "Periapsis " .. km(self:periapsis() - EARTH_RADIUS) .. " \u{B7} apoapsis "
+      .. km(self:apoapsis() - EARTH_RADIUS))
   end }
 end
 
@@ -224,11 +224,15 @@ record Screen
   ratio: float
 end
 
-function build(ui: cui.Context, s: Screen)
-  const o = s.orbit
-  s.ratio = layout.split { ui = ui, id = "orbital", ratio = s.ratio, min_first = 260.0, min_second = 200.0,
+function Screen.new(o: Orbit): Screen
+  return { orbit = o, ratio = 0.36 }
+end
+
+function Screen:build(ui: cui.Context)
+  const o = self.orbit
+  self.ratio = layout.split { ui = ui, id = "orbital", ratio = self.ratio, min_first = 260.0, min_second = 200.0,
     body_first = function ()
-      layout.column { ui = ui, pad = 16.0, width = cui.FILL, body = function () hud(ui, o) end }
+      layout.column { ui = ui, pad = 16.0, width = cui.FILL, body = function () o:build_hud(ui) end }
     end,
     body_second = function ()
       const _ = draw.canvas { ui = ui, id = "view", width = cui.FILL, height = cui.FILL,
@@ -237,11 +241,11 @@ function build(ui: cui.Context, s: Screen)
 end
 ```
 
-Add `main` to parse `--snapshot`, `--overlay`, and `--mount=NAME`, open the window, and run `step` and `build` each frame. `overlay` and `mount` are accepted on every target and take effect in the browser:
+Add `main` to parse `--snapshot`, `--overlay`, and `--mount=NAME`, open the window, and run `step` and `Screen:build` each frame. `overlay` and `mount` are accepted on every target and take effect in the browser:
 
 ```titan module name=orbital
 local function snapshot_orbit(): Orbit
-  const o = new_orbit()
+  const o = Orbit()
   o.t = o:period() / 3.0
   o.playing = false
   return o
@@ -263,16 +267,14 @@ local function value_of(args: {string}, prefix: string): string?
 end
 
 function main(args: {string}): integer
-  const snapshot = has(args, "--snapshot")
-  local o = new_orbit()
-  if snapshot then o = snapshot_orbit() end
-  const s = Screen { orbit = o, ratio = 0.36 }
+  const o = has(args, "--snapshot") and snapshot_orbit() or Orbit()
+  const s = Screen(o)
   const window = app.create { title = "Orbital HUD", width = 960, height = 600, theme = THEME, accent = ACCENT,
                               overlay = has(args, "--overlay"), mount = value_of(args, "--mount=") }
   defer window:close()
   window:run(function (ui: cui.Context)
     step(ui, o)
-    build(ui, s)
+    s:build(ui)
   end)
   return 0
 end
@@ -303,14 +305,14 @@ Serve `out/` over HTTP(S). The same compiled `.mjs`/`.wasm` image works in all t
 - **Fixed panel inside an article** (`panel.html`): uses the confined `cui-panel.bindings.mjs` profile with a page-owned `480 x 360` `<canvas>` and hidden `<textarea>`. The app has no document access, and scrolling outside the panel scrolls the article.
 - **Transparent overlay over a host canvas** (`overlay.html`): stacks `#app` above a `<canvas id="sky">` painted by the page and passes `["--overlay"]` to `instance.run(args)`. Because `app.create` receives `overlay = true`, the canvas clears to transparent wherever CUI draws nothing, so the page's star field shows through around the orbit and card.
 
-When the host page owns its own WebGL2 context and wants CUI drawn directly into the same framebuffer without a second canvas, use a browser-only entry point with `cui.web.attach_hud` (as `examples/orbital-hud/hud_main.browser.titan` does, reusing the same `orbit.hud` control panel). See [Embed a HUD in a web page](../how-to/embed-a-hud.md) for the complete host and Titan recipe.
+When the host page owns its own WebGL2 context and wants CUI drawn directly into the same framebuffer without a second canvas, use a browser-only entry point with `cui.web.attach_hud` (as `examples/orbital-hud/hud_main.browser.titan` does, reusing the same `Orbit:build_hud` control panel). See [Embed a HUD in a web page](../how-to/embed-a-hud.md) for the complete host and Titan recipe.
 
 ## 6. Test the drawing and idle behavior
 
 `examples/orbital-hud/tests/` verifies three layers:
 
 - `orbit_test.titan` checks Kepler equation residuals, orbital period, specific orbital energy conservation, ellipse sampling, and clock wrapping and pausing.
-- `view_test.titan` renders the paused snapshot offscreen, resolves `cui.COLOR_ACCENT` with `theme.resolve(ui, ...)`, checks that the periapsis marker lights the pixel at `view_for`'s projected coordinate and not 20 pixels away, counts the accent-colored ellipse pixels inside the canvas rectangle, and clicks the **Play** button to verify `ui:needs_redraw()` turns true.
+- `view_test.titan` renders the paused snapshot offscreen, resolves `cui.COLOR_ACCENT` with `theme.resolve(ui, ...)`, checks that the periapsis marker lights the pixel at `View.for_orbit`'s projected coordinate and not 20 pixels away, counts the accent-colored ellipse pixels inside the canvas rectangle, and clicks the **Play** button to verify `ui:needs_redraw()` turns true.
 - `idle_test.titan` opens a hidden `app.App` and verifies that a paused orbit produces zero frames in one second in `"embedded"` wake mode, while a playing orbit is paced rather than spinning.
 
 Here is how to verify painted pixels on an offscreen `Context` with `theme.resolve`:

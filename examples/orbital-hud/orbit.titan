@@ -35,8 +35,8 @@ end
 
 --- The default orbit: a = 16000 km, e = 0.5, at periapsis, playing at 600×.
 -- @return A fresh orbit.
-function new_orbit(): Orbit
-  return Orbit { a = 16000.0, e = 0.5, t = 0.0, playing = true, warp = 2 }
+function Orbit.new(): Orbit
+  return { a = 16000.0, e = 0.5, t = 0.0, playing = true, warp = 2 }
 end
 
 --- Solve Kepler's equation `E - e sin E = M` for the eccentric anomaly by Newton's method.
@@ -131,36 +131,35 @@ end
 
 --- The control panel: play/pause, shape, time warp and live readouts.
 -- @param ui The frame's context.
--- @param o The orbit (edited in place).
 -- @return The Play/Pause button's rectangle (where a test or host clicks it).
-function hud(ui: cui.Context, o: Orbit): cui.Rect
+function Orbit:build_hud(ui: cui.Context): cui.Rect
   local play = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
   layout.card { ui = ui, id = "orbit-panel", width = cui.FILL, pad = 16.0, gap = 10.0, body = function ()
     controls.heading(ui, "Orbit", 3)
     layout.row { ui = ui, gap = 8.0, body = function ()
       -- "###play" keeps one identity across the label change, so the button keeps
       -- keyboard focus when it toggles.
-      const label = o.playing and "Pause###play" or "Play###play"
-      const icon = o.playing and icons.PAUSE or icons.PLAY
+      const label = self.playing and "Pause###play" or "Play###play"
+      const icon = self.playing and icons.PAUSE or icons.PLAY
       if controls.button { ui = ui, label = label, icon = icon, variant = cui.BUTTON_PRIMARY } then
-        o.playing = not o.playing
+        self.playing = not self.playing
       end
       play = ui:last_rect()
-      const changed, index = controls.segmented(ui, "warp", WARP_LABELS, o.warp)
-      if changed then o.warp = index end
+      const changed, index = controls.segmented(ui, "warp", WARP_LABELS, self.warp)
+      if changed then self.warp = index end
     end }
-    const e_changed, e = controls.slider { ui = ui, label = "Eccentricity", min = 0.0, max = MAX_E, value = o.e,
+    const e_changed, e = controls.slider { ui = ui, label = "Eccentricity", min = 0.0, max = MAX_E, value = self.e,
                                            show_value = true, format = "%.2f" }
-    if e_changed then o:reshape(o.a, e) end
-    const a_changed, a = controls.slider { ui = ui, label = "Semi-major axis", min = MIN_A, max = MAX_A, value = o.a,
+    if e_changed then self:reshape(self.a, e) end
+    const a_changed, a = controls.slider { ui = ui, label = "Semi-major axis", min = MIN_A, max = MAX_A, value = self.a,
                                            show_value = true, format = "%.0f km", step = 500.0 }
-    if a_changed then o:reshape(a, o.e) end
-    const vx, vy = o:velocity(o.t)
-    controls.text(ui, "Altitude " .. km(o:radius(o.t) - EARTH_RADIUS))
+    if a_changed then self:reshape(a, self.e) end
+    const vx, vy = self:velocity(self.t)
+    controls.text(ui, "Altitude " .. km(self:radius(self.t) - EARTH_RADIUS))
     controls.text(ui, strings.format("Speed %.2f km/s", math.sqrt(vx * vx + vy * vy)))
-    controls.text(ui, strings.format("Period %.2f h", o:period() / 3600.0))
-    controls.secondary(ui, "Periapsis " .. km(o:periapsis() - EARTH_RADIUS) .. " · apoapsis "
-      .. km(o:apoapsis() - EARTH_RADIUS))
+    controls.text(ui, strings.format("Period %.2f h", self:period() / 3600.0))
+    controls.secondary(ui, "Periapsis " .. km(self:periapsis() - EARTH_RADIUS) .. " · apoapsis "
+      .. km(self:apoapsis() - EARTH_RADIUS))
   end }
   return play
 end

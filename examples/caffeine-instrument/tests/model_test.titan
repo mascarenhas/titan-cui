@@ -11,12 +11,16 @@ local function round(v: float): integer
 end
 
 function test_default_day_matches_the_oracle(_: test.Context)
-  const m = model.new_model()
-  test.assert(m.verdict == "LAST CUP BY 11:00", "verdict: " .. m.verdict)
+  const m = model.Model()
+  test.assert(m:verdict_text() == "LAST CUP BY 11:00", "verdict: " .. m:verdict_text())
+  case m.verdict
+  when cutoff(hour) then test.assert(hour == 11.0, "cutoff hour: " .. hour)
+  else test.assert(false, "expected cutoff verdict")
+  end
   test.assert(round(m.peak) == 201, "peak " .. m.peak)
   test.assert(m.peak_at == 13.0, "peak at " .. m.peak_at)
   test.assert(round(m.at_bed) == 53, "at bed " .. m.at_bed)
-  test.assert(not m:over(), "the verdict is a time, not a warning")
+  test.assert(not m:is_over(), "the verdict is a time, not a warning")
   test.assert(model.clock_text(m.peak_at) == "13:00" and model.clock_text(24.5) == "00:30", "clock text")
 end
 
@@ -41,33 +45,44 @@ function test_the_verdict_time_is_safe(_: test.Context)
   -- A last cup at the verdict's time keeps bedtime under the line: the search's answer is
   -- rounded down to the quarter hour, never up. Earlier cups vary over a morning.
   for k = 0, 24 do
-    const m = model.new_model()
+    const m = model.Model()
     m.cups[1], m.cups[2], m.cups[3] = 6.0 + k * 0.25, 9.0, 10.0
     m:update()
-    const at? = verdict_hours(m.verdict)
-    test.assert(at ~= nil, "a time for " .. m.cups[1] .. ": " .. m.verdict)
+    const text = m:verdict_text()
+    const at? = verdict_hours(text)
+    test.assert(at ~= nil, "a time for " .. m.cups[1] .. ": " .. text)
     m.cups[3] = at
     test.assert(model.level_at(m.cups, 3, model.BEDTIME) <= model.LIMIT_MG,
-      "a last cup at " .. m.verdict .. " (first at " .. m.cups[1] .. ") ends over the line")
+      "a last cup at " .. text .. " (first at " .. m.cups[1] .. ") ends over the line")
   end
 end
 
 function test_edge_verdicts(_: test.Context)
-  const m = model.new_model()
+  const m = model.Model()
   for i = #m.cups, 1, -1 do m.cups[i] = nil end
   m:update()
-  test.assert(m.verdict == "NO CUPS YET" and not m:over(), "no cups")
+  test.assert(m:verdict_text() == "NO CUPS YET" and not m:is_over(), "no cups")
+  case m.verdict
+  when empty() then
+  else test.assert(false, "expected empty verdict")
+  end
   for i = 1, 4 do m.cups[i] = 18.0 + i end
   m:update()
-  test.assert(m.verdict == "OVER THE LINE EVEN WITHOUT THE LAST CUP" and m:over(), "evening cups: " .. m.verdict)
+  test.assert(m:verdict_text() == "OVER THE LINE EVEN WITHOUT THE LAST CUP" and m:is_over(),
+    "evening cups: " .. m:verdict_text())
+  case m.verdict
+  when over_limit() then
+  else test.assert(false, "expected over_limit verdict")
+  end
 end
 
 function test_pour_keeps_the_cups_sorted(_: test.Context)
-  const m = model.new_model()
+  const m = model.Model()
   m:pour(9.1)
   test.assert(#m.cups == 4 and m.cups[2] == 9.0 and m.selected == 2, "poured at 09:00, selected")
   m:pour(20.4)
   test.assert(m.cups[5] == 20.5 and m.selected == 5, "snapped to 20:30")
+  test.assert(m:is_over(), "pour recomputes the verdict immediately")
   for _ = 1, 20 do m:pour(7.0) end
   test.assert(#m.cups == model.MAX_CUPS, "at most " .. model.MAX_CUPS .. " cups")
   for i = 2, #m.cups do test.assert(m.cups[i - 1] <= m.cups[i], "sorted") end

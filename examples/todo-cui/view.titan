@@ -42,7 +42,7 @@ end
 -- @param items Rows from `store.Store:load()`.
 -- @param out Writer service receiving every edit.
 -- @return The model.
-function new_model(items: {store.Item}, out: writer.Writer): Model
+function Model.new(items: {store.Item}, out: writer.Writer): Model
   local next_id = 1
   for i = 1, #items do
     if items[i].id >= next_id then next_id = items[i].id + 1 end
@@ -55,12 +55,11 @@ function new_model(items: {store.Item}, out: writer.Writer): Model
 end
 
 --- Number of unfinished items.
--- @param m Model.
 -- @return Active count.
-function active_count(m: Model): integer
+function Model:active_count(): integer
   local n = 0
-  for i = 1, #m.items do
-    if not m.items[i].done then n = n + 1 end
+  for i = 1, #self.items do
+    if not self.items[i].done then n = n + 1 end
   end
   return n
 end
@@ -73,9 +72,9 @@ local function is_blank(s: string): boolean
   return true
 end
 
-local function find(m: Model, id: integer): store.Item?
-  for i = 1, #m.items do
-    const item = m.items[i]
+local function Model:find(id: integer): store.Item?
+  for i = 1, #self.items do
+    const item = self.items[i]
     if item.id == id then return item end
   end
   return nil
@@ -84,45 +83,43 @@ end
 -- Hand `op` to the writer without waiting. On `false` the caller must leave the model
 -- unchanged; a capacity refusal (one more `dropped()`) is remembered for the warning,
 -- a latched failure already has its own alert.
-local function submit(m: Model, op: writer.Op, action: string, title: string?): boolean
-  const dropped = m.out:dropped()
-  if m.out:submit(op) then
-    m.refused = nil
+local function Model:submit(op: writer.Op, action: string, title: string?): boolean
+  const dropped = self.out:dropped()
+  if self.out:submit(op) then
+    self.refused = nil
     return true
   end
-  if m.out:dropped() > dropped then
+  if self.out:dropped() > dropped then
     if title ~= nil then
-      m.refused = "\"" .. title .. "\" was not " .. action .. ". Try again in a moment."
+      self.refused = "\"" .. title .. "\" was not " .. action .. ". Try again in a moment."
     else
-      m.refused = "Finished tasks were not " .. action .. ". Try again in a moment."
+      self.refused = "Finished tasks were not " .. action .. ". Try again in a moment."
     end
   end
   return false
 end
 
 --- Add the draft as a new item (ignored when blank; kept in the input when refused).
--- @param m Model.
 -- @return `true` when the writer accepted the new item.
-function add_draft(m: Model): boolean
-  const title = m.draft:text()
+function Model:add_draft(): boolean
+  const title = self.draft:text()
   if is_blank(title) then return false end
-  const id = m.next_id
-  if not submit(m, writer.Op.insert(id, title), "added", title) then return false end
-  m.next_id = id + 1
-  m.items[#m.items + 1] = store.Item(id, title, false)
-  m.draft:clear()
+  const id = self.next_id
+  if not self:submit(writer.Op.insert(id, title), "added", title) then return false end
+  self.next_id = id + 1
+  self.items[#self.items + 1] = store.Item(id, title, false)
+  self.draft:clear()
   return true
 end
 
 --- Mark one item done or not done.
--- @param m Model.
 -- @param id Item id.
 -- @param done New state.
 -- @return `true` when the writer accepted the change (`false` also for an unknown id).
-function set_done(m: Model, id: integer, done: boolean): boolean
-  const item? = find(m, id)
+function Model:set_done(id: integer, done: boolean): boolean
+  const item? = self:find(id)
   if item == nil then return false end
-  if not submit(m, writer.Op.set_done(id, done), done and "marked done" or "reopened", item.title) then
+  if not self:submit(writer.Op.set_done(id, done), done and "marked done" or "reopened", item.title) then
     return false
   end
   item.done = done
@@ -130,50 +127,48 @@ function set_done(m: Model, id: integer, done: boolean): boolean
 end
 
 --- Delete one item.
--- @param m Model.
 -- @param id Item id.
 -- @return `true` when the writer accepted the deletion (`false` also for an unknown id).
-function remove(m: Model, id: integer): boolean
-  const item? = find(m, id)
+function Model:remove(id: integer): boolean
+  const item? = self:find(id)
   if item == nil then return false end
-  if not submit(m, writer.Op.remove(id), "deleted", item.title) then return false end
+  if not self:submit(writer.Op.remove(id), "deleted", item.title) then return false end
   const kept: {store.Item} = {}
-  for i = 1, #m.items do
-    if m.items[i].id ~= id then kept[#kept + 1] = m.items[i] end
+  for i = 1, #self.items do
+    if self.items[i].id ~= id then kept[#kept + 1] = self.items[i] end
   end
-  m.items = kept
+  self.items = kept
   return true
 end
 
 --- Delete every finished item.
--- @param m Model.
 -- @return `true` when the writer accepted the deletion.
-function remove_done(m: Model): boolean
-  if not submit(m, writer.Op.remove_done(), "cleared", nil) then return false end
+function Model:remove_done(): boolean
+  if not self:submit(writer.Op.remove_done(), "cleared", nil) then return false end
   const kept: {store.Item} = {}
-  for i = 1, #m.items do
-    if not m.items[i].done then kept[#kept + 1] = m.items[i] end
+  for i = 1, #self.items do
+    if not self.items[i].done then kept[#kept + 1] = self.items[i] end
   end
-  m.items = kept
+  self.items = kept
   return true
 end
 
-local function visible(m: Model, item: store.Item): boolean
-  if m.filter == FILTER_ACTIVE then return not item.done end
-  if m.filter == FILTER_DONE then return item.done end
+local function Model:visible(item: store.Item): boolean
+  if self.filter == FILTER_ACTIVE then return not item.done end
+  if self.filter == FILTER_DONE then return item.done end
   return true
 end
 
 -- Report the control just built to the test probe (no work unless a probe is installed).
-local function mark(ui: cui.Context, m: Model, tag: string, id: integer)
-  const probe? = m.probe
+local function Model:mark(ui: cui.Context, tag: string, id: integer)
+  const probe? = self.probe
   if probe ~= nil then probe(tag, id, ui:last_rect()) end
 end
 
-local function header(ui: cui.Context, m: Model)
+local function Model:header(ui: cui.Context)
   layout.row { ui = ui, gap = 8.0, width = cui.FILL, align = cui.ALIGN_CENTER, body = function ()
     controls.heading(ui, "Todo", 2)
-    controls.badge { ui = ui, text = active_count(m) .. " open", tone = cui.TONE_ACCENT }
+    controls.badge { ui = ui, text = self:active_count() .. " open", tone = cui.TONE_ACCENT }
     layout.spacer(ui)
     const dark = theme.mode(ui) == cui.THEME_DARK
     if controls.icon_button { ui = ui, icon = dark and icons.SUN or icons.MOON, variant = cui.BUTTON_GHOST,
@@ -183,61 +178,61 @@ local function header(ui: cui.Context, m: Model)
   end }
 end
 
-local function notices(ui: cui.Context, m: Model)
-  const failure? = m.out:failure()
+local function Model:notices(ui: cui.Context)
+  const failure? = self.out:failure()
   if failure ~= nil then
     controls.alert { ui = ui, title = "Changes are no longer being saved", description = failure,
                      tone = cui.TONE_DANGER }
-    mark(ui, m, "failure", 0)
+    self:mark(ui, "failure", 0)
   end
-  const refused? = m.refused
+  const refused? = self.refused
   if refused ~= nil then
     controls.alert { ui = ui, title = "Queue full, edit not saved", description = refused,
                      tone = cui.TONE_WARNING }
-    mark(ui, m, "queue-full", 0)
+    self:mark(ui, "queue-full", 0)
   end
 end
 
-local function entry(ui: cui.Context, m: Model)
+local function Model:entry(ui: cui.Context)
   layout.row { ui = ui, gap = 8.0, width = cui.FILL, body = function ()
-    const flags = inputs.input { ui = ui, id = "new-task", buffer = m.draft, placeholder = "Add a task",
+    const flags = inputs.input { ui = ui, id = "new-task", buffer = self.draft, placeholder = "Add a task",
                                  width = cui.FILL }
-    mark(ui, m, "input", 0)
+    self:mark(ui, "input", 0)
     const submitted = (flags & cui.SUBMITTED) ~= 0
     const pressed = controls.button { ui = ui, label = "Add", variant = cui.BUTTON_PRIMARY, icon = icons.PLUS }
-    mark(ui, m, "add", 0)
-    if pressed or submitted then add_draft(m) end
+    self:mark(ui, "add", 0)
+    if pressed or submitted then self:add_draft() end
   end }
 end
 
-local function row(ui: cui.Context, m: Model, item: store.Item)
+local function Model:row(ui: cui.Context, item: store.Item)
   ui:id_scope_int(item.id, function ()
     layout.row { ui = ui, gap = 8.0, width = cui.FILL, align = cui.ALIGN_CENTER, body = function ()
       const changed, done = controls.checkbox(ui, item.title, item.done)
-      mark(ui, m, "check", item.id)
-      if changed then set_done(m, item.id, done) end
+      self:mark(ui, "check", item.id)
+      if changed then self:set_done(item.id, done) end
       layout.spacer(ui)
       const pressed = controls.icon_button { ui = ui, icon = icons.TRASH_2, variant = cui.BUTTON_GHOST,
                                              tooltip = "Delete" }
-      mark(ui, m, "delete", item.id)
-      if pressed then remove(m, item.id) end
+      self:mark(ui, "delete", item.id)
+      if pressed then self:remove(item.id) end
     end }
   end)
 end
 
-local function confirm_dialog(ui: cui.Context, m: Model)
-  const shown, _ = overlay.begin_dialog { ui = ui, title = "Clear finished tasks?", open_cell = m.confirm_clear,
+local function Model:confirm_dialog(ui: cui.Context)
+  const shown, _ = overlay.begin_dialog { ui = ui, title = "Clear finished tasks?", open_cell = self.confirm_clear,
                                           width = 380.0 }
   if not shown then return end
   defer overlay.end_dialog(ui)
   controls.secondary(ui, "Finished tasks are removed from the list and the database.")
   overlay.dialog_footer(ui, function ()
-    if controls.button(ui, "Cancel") then m.confirm_clear:set(false) end
+    if controls.button(ui, "Cancel") then self.confirm_clear:set(false) end
     const pressed = controls.button { ui = ui, label = "Clear", variant = cui.BUTTON_DANGER }
-    mark(ui, m, "clear-confirm", 0)
+    self:mark(ui, "clear-confirm", 0)
     if pressed then
-      m.confirm_clear:set(false)
-      if remove_done(m) then
+      self.confirm_clear:set(false)
+      if self:remove_done() then
         overlay.toast { ui = ui, title = "Cleared finished tasks", tone = cui.TONE_SUCCESS }
       end
     end
@@ -246,28 +241,28 @@ end
 
 --- Build one frame of the todo interface.
 -- @param ui The frame's context.
--- @param m The model.
-function build(ui: cui.Context, m: Model)
+function Model:build(ui: cui.Context)
   layout.column { ui = ui, pad = 24.0, gap = 12.0, width = cui.FILL, height = cui.FILL, body = function ()
-    header(ui, m)
-    notices(ui, m)
-    entry(ui, m)
-    const changed, filter = controls.segmented(ui, "filter", FILTER_LABELS, m.filter)
-    if changed then m.filter = filter end
+    self:header(ui)
+    self:notices(ui)
+    self:entry(ui)
+    const changed, filter = controls.segmented(ui, "filter", FILTER_LABELS, self.filter)
+    if changed then self.filter = filter end
     layout.scroll { ui = ui, id = "items", width = cui.FILL, height = cui.FILL, gap = 4.0, body = function ()
-      const items = m.items      -- this frame's rows, even if a row's Delete replaces m.items
+      const items = self.items      -- this frame's rows, even if a row's Delete replaces self.items
       for i = 1, #items do
         const item = items[i]
-        if visible(m, item) then row(ui, m, item) end
+        if self:visible(item) then self:row(ui, item) end
       end
     end }
     layout.row { ui = ui, gap = 8.0, width = cui.FILL, align = cui.ALIGN_CENTER, body = function ()
-      controls.muted(ui, #m.items .. " tasks, " .. active_count(m) .. " open")
+      const open = self:active_count()
+      controls.muted(ui, #self.items .. " tasks, " .. open .. " open")
       layout.spacer(ui)
-      const pressed = controls.button { ui = ui, label = "Clear done", disabled = active_count(m) == #m.items }
-      mark(ui, m, "clear-done", 0)
-      if pressed then m.confirm_clear:set(true) end
+      const pressed = controls.button { ui = ui, label = "Clear done", disabled = open == #self.items }
+      self:mark(ui, "clear-done", 0)
+      if pressed then self.confirm_clear:set(true) end
     end }
   end }
-  confirm_dialog(ui, m)
+  self:confirm_dialog(ui)
 end

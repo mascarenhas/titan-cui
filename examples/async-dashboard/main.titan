@@ -22,8 +22,8 @@ const HISTORY: integer = 120
 
 --- The model `--snapshot` shows: HISTORY samples from SEED.
 function snapshot_model(): model.Model
-  const m = model.new_model(HISTORY)
-  const src = telemetry.source(SEED)
+  const m = model.Model(HISTORY)
+  const src = telemetry.Source(SEED)
   for _ = 1, HISTORY do m:push(src:sample()) end
   return m
 end
@@ -37,23 +37,23 @@ end
 
 function main(args: {string}): integer
   const snapshot = has(args, "--snapshot")
-  local m = model.new_model(HISTORY)
-  if snapshot then m = snapshot_model() end
+  const m = snapshot and snapshot_model() or model.Model(HISTORY)
   const window = app.create { title = "Async dashboard", width = 1100, height = 720, theme = view.THEME,
                               accent = view.ACCENT }
   -- Defers run in reverse: the feed's Tasks are all finished before the window closes.
   defer window:close()
-  const feed = telemetry.feed(telemetry.source(SEED), INTERVAL_MS, function (s: telemetry.Sample)
+  if snapshot then
+    const s = view.Screen(m, nil)
+    window:run(function (ui: cui.Context) s:build(ui) end)
+    return 0
+  end
+  const feed = telemetry.Feed(telemetry.Source(SEED), INTERVAL_MS, function (s: telemetry.Sample)
     m:push(s)
     if not window:is_closed() then window:request_redraw() end
   end)
   defer feed:stop()
-  local s = view.new_screen(m, feed)
-  if snapshot then
-    s = view.new_screen(m, nil)
-  else
-    feed:start()
-  end
-  window:run(function (ui: cui.Context) view.build(ui, s) end)
+  feed:start()
+  const s = view.Screen(m, feed)
+  window:run(function (ui: cui.Context) s:build(ui) end)
   return 0
 end

@@ -30,7 +30,7 @@ end
 
 function test_pause_resume_pause_close(_: test.Context)
   const s = sink()
-  const f = telemetry.feed(telemetry.source(1), 10, deliver_to(s))
+  const f = telemetry.Feed(telemetry.Source(1), 10, deliver_to(s))
   f:start()
   test.assert(f:is_running() and f:live_tasks() == 2, "a running feed has its producer and decoder")
   timer.sleep(200)
@@ -57,7 +57,7 @@ end
 function test_stop_with_a_full_channel(_: test.Context)
   local slow = 0
   -- The decoder blocks in its first delivery; the producer fills the channel and blocks.
-  const f = telemetry.feed(telemetry.source(2), 1, function (_: telemetry.Sample)
+  const f = telemetry.Feed(telemetry.Source(2), 1, function (_: telemetry.Sample)
     slow = slow + 1
     timer.sleep(60000)
   end)
@@ -73,7 +73,7 @@ end
 
 function test_stop_right_after_start(_: test.Context)
   const s = sink()
-  const f = telemetry.feed(telemetry.source(5), 10, deliver_to(s))
+  const f = telemetry.Feed(telemetry.Source(5), 10, deliver_to(s))
   -- Both Tasks are still waiting for their first turn when they are cancelled.
   f:start()
   f:stop()
@@ -85,7 +85,7 @@ end
 function test_stop_with_an_empty_channel(_: test.Context)
   const s = sink()
   -- Ten seconds per tick: the decoder waits on an empty channel, the producer sleeps.
-  const f = telemetry.feed(telemetry.source(3), 10000, deliver_to(s))
+  const f = telemetry.Feed(telemetry.Source(3), 10000, deliver_to(s))
   f:start()
   timer.sleep(50)
   const t0 = now_ms()
@@ -96,7 +96,7 @@ end
 
 function test_stop_waits_even_when_its_task_is_cancelled(_: test.Context)
   const s = sink()
-  const f = telemetry.feed(telemetry.source(4), 5, deliver_to(s))
+  const f = telemetry.Feed(telemetry.Source(4), 5, deliver_to(s))
   const owner = async.run<|integer, value|>(function (): integer
     f:start()
     defer f:stop()

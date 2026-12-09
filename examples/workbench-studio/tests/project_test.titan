@@ -14,14 +14,14 @@ local function names(p: project.Project, parent: integer): string
 end
 
 function test_tree_order(_: test.Context)
-  const p = project.new_project()
+  const p = project.Project()
   test.assert(names(p, 0) == "src;tests;README.md;", "top level: " .. names(p, 0))
   test.assert(names(p, project.SRC) == "main.titan;view.titan;plugin.lua;", "src: " .. names(p, project.SRC))
   test.assert(p:is_folder(project.TESTS) and not p:is_folder(project.MAIN), "folders and files")
 end
 
 function test_tree_move_into_a_folder(_: test.Context)
-  const p = project.new_project()
+  const p = project.Project()
   data.tree_move(p.nodes, 1, { project.MAIN }, project.TESTS, cui.TREE_DROP_INSIDE)
   test.assert(names(p, project.SRC) == "view.titan;plugin.lua;", "src without main: " .. names(p, project.SRC))
   test.assert(names(p, project.TESTS) == "view_test.titan;main.titan;", "tests: " .. names(p, project.TESTS))
@@ -35,7 +35,7 @@ local function titles(p: project.Project, column: integer): string
 end
 
 function test_move_card(_: test.Context)
-  const p = project.new_project()
+  const p = project.Project()
   p:move_card(1, 3, 1)
   test.assert(titles(p, 1) == "2;" and titles(p, 3) == "1;4;", "card 1 first in Done: " .. titles(p, 3))
   p:move_card(1, 3, 9)

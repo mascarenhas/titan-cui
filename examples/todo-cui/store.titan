@@ -30,14 +30,13 @@ end
 -- @return The open store; close it with `Store:close()`.
 function open(path: string): Store
   const db = sqlite3.connect(path)
-  do
-    exec(db, "CREATE TABLE IF NOT EXISTS items("
-      .. "id INTEGER PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0)")
-  catch
-    db:close()
-    raise
-  end
-  return { db = db, closed = false }
+  local opened = false
+  defer if not opened then db:close() end
+  exec(db, "CREATE TABLE IF NOT EXISTS items("
+    .. "id INTEGER PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0)")
+  const s: Store = { db = db, closed = false }
+  opened = true
+  return s
 end
 
 --- Load every item ordered by id.

@@ -17,7 +17,7 @@ local function offscreen(): cui.Context
 end
 
 local function frames(ui: cui.Context, s: view.Screen, n: integer)
-  for _ = 1, n do ui:frame(function (u: cui.Context) view.build(u, s) end, DT) end
+  for _ = 1, n do ui:frame(function (u: cui.Context) s:build(u) end, DT) end
 end
 
 local function click(ui: cui.Context, s: view.Screen, x: float, y: float)
@@ -36,7 +36,7 @@ end
 function test_sidebar_switches_sections(_: test.Context)
   const ui = offscreen()
   defer ui:close()
-  const s = view.new_screen(main.snapshot_model(), nil)
+  const s = view.Screen(main.snapshot_model(), nil)
   frames(ui, s, 2)
   test.assert(s.m.section == model.SECTION_OVERVIEW, "the overview first")
   test.assert(s.nav[2].w > 100.0 and s.nav[3].y > s.nav[2].y, "the items are laid out down the sidebar")
@@ -53,7 +53,7 @@ function test_header_click_sorts_and_flips(_: test.Context)
   defer ui:close()
   const m = main.snapshot_model()
   m.section = model.SECTION_SERVICES
-  const s = view.new_screen(m, nil)
+  const s = view.Screen(m, nil)
   frames(ui, s, 2)
   const t = s.table
   test.assert(t.w > 400.0 and t.h > 100.0, "the table has a size: " .. t.w .. "x" .. t.h)
@@ -70,7 +70,7 @@ end
 function test_palette_on_primary_k_runs_a_command(_: test.Context)
   const ui = offscreen()
   defer ui:close()
-  const s = view.new_screen(main.snapshot_model(), nil)
+  const s = view.Screen(main.snapshot_model(), nil)
   frames(ui, s, 2)
   test.assert(not s.palette_open, "closed at first")
   ui:input_key(cui.KEY_K, true, cui.MOD_PRIMARY)

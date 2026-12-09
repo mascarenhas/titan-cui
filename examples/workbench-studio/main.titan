@@ -31,12 +31,11 @@ end
 function Driver:start()
   const t? = self.task
   if t ~= nil and not t:status():has_finished() then return end
-  const a, window = self.a, self.window
   self.task = async.run<|integer, value|>(function (): integer
-    while not a:done() do
+    while not self.a:done() do
       timer.sleep(INTERVAL_MS)
-      assistant.step(a)
-      if not window:is_closed() then window:request_redraw() end
+      self.a:step()
+      if not self.window:is_closed() then self.window:request_redraw() end
     end
     return 0
   end)
@@ -52,14 +51,18 @@ function Driver:stop()
   if t:status():has_finished() then return end
   const _ = async.await_cleanup<|nil, nil|>(function (resolve: function (nil), _reject: function (nil),
                                                       _fatal: function (value, string))
-    const _ = t:add_terminal_listener(function (_: async.TaskStatus<|integer, value|>) resolve(nil) end)
+    const remove = t:add_terminal_listener(function (_: async.TaskStatus<|integer, value|>) resolve(nil) end)
+    if t:status():has_finished() then
+      remove()
+      resolve(nil)
+    end
   end)
 end
 
 --- The assistant `--snapshot` shows: the whole script applied.
 function snapshot_assistant(): assistant.Assistant
-  const a = assistant.new_assistant(PROMPT)
-  while assistant.step(a) ~= nil do end
+  const a = assistant.Assistant(PROMPT)
+  while a:step() ~= nil do end
   return a
 end
 
@@ -72,19 +75,18 @@ end
 
 function main(args: {string}): integer
   const snapshot = has(args, "--snapshot")
-  local a = assistant.new_assistant(PROMPT)
-  if snapshot then a = snapshot_assistant() end
+  const a = snapshot and snapshot_assistant() or assistant.Assistant(PROMPT)
   const window = app.create { title = "Workbench studio", width = 1280, height = 900, theme = view.THEME,
                               accent = view.ACCENT }
   -- Defers run in reverse: the assistant's Task has finished before the window closes.
   defer window:close()
   const driver = Driver { a = a, window = window, task = nil }
   defer driver:stop()
-  const s = view.new_screen(project.new_project(), workspace.new_workspace(), a, function (prompt: string)
+  const s = view.Screen(project.Project(), workspace.Workspace(), a, function (prompt: string)
     a:ask(prompt)
     driver:start()
   end)
   if not snapshot then driver:start() end
-  window:run(function (ui: cui.Context) view.build(ui, s) end)
+  window:run(function (ui: cui.Context) s:build(ui) end)
   return 0
 end

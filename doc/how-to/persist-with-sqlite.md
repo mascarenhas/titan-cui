@@ -40,11 +40,11 @@ function main(args: {string}): integer
   const items = db:load()
   const out = writer.start(db)
   defer out:stop()                      -- every exit path, before db:close()
-  const model = view.new_model(items, out)
+  const model = view.Model(items, out)
   const window = app.create { title = "Todo", width = 520, height = 640 }
   defer window:close()
   out:on_failure(function () if not window:is_closed() then window:request_redraw() end end)
-  window:run(function (ui: cui.Context) view.build(ui, model) end)
+  window:run(function (ui: cui.Context) model:build(ui) end)
   ...
 end
 ```

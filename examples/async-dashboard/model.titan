@@ -42,7 +42,7 @@ record Model
 end
 
 --- An empty model keeping the latest `capacity` samples, showing the overview.
-function new_model(capacity: integer): Model
+function Model.new(capacity: integer): Model
   return { capacity = capacity, ring = {}, head = 0, count = 0, section = SECTION_OVERVIEW,
            sort_column = COLUMN_RPS, sort_desc = true, events = {} }
 end

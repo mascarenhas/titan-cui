@@ -25,8 +25,7 @@ local function open_screen(m: view.Model): Screen
 end
 
 local function Screen:frames(n: integer)
-  const m = self.m
-  const body = function (u: cui.Context) view.build(u, m) end
+  const body = function (u: cui.Context) self.m:build(u) end
   for _ = 1, n do
     self.shown = {}
     self.ui:frame(body)
@@ -98,7 +97,7 @@ function test_ui_edits_reach_disk(context: test.Context)
     defer db:close()
     const out = writer.start(db)
     defer out:stop()
-    const s = open_screen(view.new_model(db:load(), out))
+    const s = open_screen(view.Model(db:load(), out))
     defer s.ui:close()
     s:frames(3)
     s:type_task("Buy milk")
@@ -122,7 +121,7 @@ function test_ui_delete_and_toggle_rows(context: test.Context)
     defer db:close()
     const out = writer.start(db)
     defer out:stop()
-    const s = open_screen(view.new_model(db:load(), out))
+    const s = open_screen(view.Model(db:load(), out))
     defer s.ui:close()
     s:frames(3)
     test.assert(s:rows() == "1;2;3;", "three rows shown, got " .. s:rows())
@@ -147,7 +146,7 @@ function test_full_queue_refuses_edits_visibly(context: test.Context)
     defer db:close()
     const out = writer.start(db, 2)
     defer out:stop()
-    const s = open_screen(view.new_model(db:load(), out))
+    const s = open_screen(view.Model(db:load(), out))
     defer s.ui:close()
     s:frames(3)
     -- Frames never wait, so the writer Task cannot run before this test suspends:
@@ -187,8 +186,19 @@ function test_blank_draft_is_ignored(context: test.Context)
   defer db:close()
   const out = writer.start(db)
   defer out:stop()
-  const m = view.new_model({}, out)
-  m.draft:set("   ")
-  test.assert(not view.add_draft(m) and #m.items == 0, "blank drafts add nothing")
+  const m = view.Model({}, out)
+  const blanks: {string} = { "", "   ", "\t\t", " \t \t " }
+  for i = 1, #blanks do
+    m.draft:set(blanks[i])
+    test.assert(not m:add_draft() and #m.items == 0, "blank draft " .. i .. " adds nothing")
+  end
   test.assert(out:pending() == 0, "blank drafts submit nothing")
+  const valid: {string} = { "Buy milk", "  Buy eggs\t", "\n" }
+  for i = 1, #valid do
+    m.draft:set(valid[i])
+    test.assert(m:add_draft(), "nonblank draft " .. i .. " is accepted")
+    test.assert(m.draft:is_empty(), "draft clears after adding")
+  end
+  test.assert(#m.items == 3 and m.items[1].title == "Buy milk" and m.items[2].title == "  Buy eggs\t"
+    and m.items[3].title == "\n", "accepted titles kept verbatim")
 end

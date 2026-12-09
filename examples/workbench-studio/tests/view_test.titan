@@ -32,7 +32,7 @@ local function names(p: project.Project, parent: integer): string
 end
 
 local function screen(a: assistant.Assistant): view.Screen
-  return view.new_screen(project.new_project(), workspace.new_workspace(), a, function (prompt: string)
+  return view.Screen(project.Project(), workspace.Workspace(), a, function (prompt: string)
     a:ask(prompt)
   end)
 end
@@ -44,7 +44,7 @@ local function offscreen(): cui.Context
 end
 
 local function frames(ui: cui.Context, s: view.Screen, n: integer)
-  for _ = 1, n do ui:frame(function (u: cui.Context) view.build(u, s) end, DT) end
+  for _ = 1, n do ui:frame(function (u: cui.Context) s:build(u) end, DT) end
 end
 
 local function press(ui: cui.Context, s: view.Screen, down: boolean)

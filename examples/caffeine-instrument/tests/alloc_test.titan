@@ -19,7 +19,7 @@ local const CALLS: integer = 1000
 function test_instrument_calls_allocate_nothing(t: test.Context)
   const ui = cui.Context.offscreen(900, 700, 1.0, cui.THEME_DARK, cui.ACCENT_BLUE)
   defer ui:close()
-  const m = model.new_model()
+  const m = model.Model()
   const series: {instruments.DotSeries} = {}
   for c = 1, #m.cups do series[c] = instruments.DotSeries { values = m.curves[c], accent = c == m.selected } end
   const notes: {cui.ChartAnnotation} = {

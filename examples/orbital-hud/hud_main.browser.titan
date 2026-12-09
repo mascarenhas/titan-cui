@@ -115,6 +115,11 @@ local function flag(v: BV): boolean
   return false
 end
 
+local function try_invoke(handle: browser.BrowserHandle, name: string, ...: BV)
+  handle:invoke(name, ...)
+catch
+end
+
 local function Panel:wake()
   if self.waiting then
     self.waiting = false
@@ -130,17 +135,15 @@ end
 
 local function Panel:sleep()
   self.waiting = true
-  const p = self
-  async.suspend(self.token, function () p.waiting = false end)
+  async.suspend(self.token, function () self.waiting = false end)
   self.waiting = false
 end
 
 local function Panel:open_raf()
   if self.raf ~= nil then return end
-  const p = self
   self.raf = browser.listen_raf(function (_ts: float, _skipped: integer)
-    p.tick = true
-    p:wake()
+    self.tick = true
+    self:wake()
   end)
 end
 
@@ -228,14 +231,8 @@ local function Panel:pointer_event(kind: string, ...: BV)
     self.pointer, self.button = id, b
     -- Keeps moves and the release coming when a drag leaves the panel; fails harmlessly
     -- when the pointer is already up. Keyboard input follows the pointer into the panel.
-    do
-      self.target:invoke("setPointerCapture", ...[8])
-    catch
-    end
-    do
-      self.target:invoke("focus")
-    catch
-    end
+    try_invoke(self.target, "setPointerCapture", ...[8])
+    try_invoke(self.target, "focus")
     ui:input_mouse_button(b, true)
   elseif kind == "pointerup" and held and b == self.button then
     self.button, self.pointer = nil, NO_POINTER
@@ -335,7 +332,7 @@ local function Panel:frame()
   const hud = self.hud
   hud:begin_frame(self.css_w, self.css_h, self.dpr, dt)
   const ui = hud:ui()
-  layout.column { ui = ui, pad = 16.0, width = cui.FILL, body = function () orbit.hud(ui, o) end }
+  layout.column { ui = ui, pad = 16.0, width = cui.FILL, body = function () o:build_hud(ui) end }
   hud:end_frame()
   self.animating = ui:needs_redraw()
   const w, h = physical(self.css_w, self.dpr), physical(self.css_h, self.dpr)
@@ -348,10 +345,7 @@ local function Panel:stop()
   for i = 1, #self.listeners do self.listeners[i]:close() end
   -- A press still held gives its pointer capture back to the page.
   if self.button ~= nil then
-    do
-      self.target:invoke("releasePointerCapture", BV.is_float(self.pointer + 0.0))
-    catch
-    end
+    try_invoke(self.target, "releasePointerCapture", BV.is_float(self.pointer + 0.0))
     self:cancel_press()
   end
 end
@@ -387,7 +381,7 @@ function main(_args: {string}): integer
   defer ready:close()
   const owner = async.running()
   const p = Panel {
-    gl = gl, scene = scene, target = target, hud = web.attach_hud(gl, THEME, ACCENT), o = orbit.new_orbit(),
+    gl = gl, scene = scene, target = target, hud = web.attach_hud(gl, THEME, ACCENT), o = orbit.Orbit(),
     owner = owner, token = async.ResumeToken { source = "orbital-hud HUD" }, listeners = {}, raf = nil,
     waiting = false, tick = false, wanted = true, animating = false, closing = false, sized = false, lost = false,
     stale = false, css_w = 0.0, css_h = 0.0, dpr = 1.0, last_ns = timer.monotonic_ns(), pointer = NO_POINTER,

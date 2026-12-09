@@ -29,13 +29,13 @@ end
 -- @param o The orbit.
 -- @param w Canvas width, points.
 -- @param h Canvas height, points.
-function view_for(o: orbit.Orbit, w: float, h: float): View
+function View.for_orbit(o: orbit.Orbit, w: float, h: float): View
   const margin = 24.0
   const width = 2.0 * o.a
   const height = 2.0 * math.max(o:semi_minor(), orbit.EARTH_RADIUS)
   const scale = math.min((w - 2.0 * margin) / width, (h - 2.0 * margin) / height)
   -- The ellipse's center is a·e left of the focus (the Earth).
-  return View { cx = w / 2.0 + o.a * o.e * scale, cy = h / 2.0, scale = math.max(scale, 1e-6) }
+  return { cx = w / 2.0 + o.a * o.e * scale, cy = h / 2.0, scale = math.max(scale, 1e-6) }
 end
 
 --- Canvas point of the orbital-plane position (x, y) km.
@@ -49,7 +49,7 @@ end
 -- @param w Canvas width.
 -- @param h Canvas height.
 function draw_orbit(d: draw.DrawList, o: orbit.Orbit, w: float, h: float)
-  const v = view_for(o, w, h)
+  const v = View.for_orbit(o, w, h)
   const km = o:sample(SAMPLES)
   const pts: {float} = {}
   for k = 1, #km, 2 do

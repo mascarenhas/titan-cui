@@ -25,9 +25,9 @@ record Screen
 end
 
 --- A screen on `m`.
-function new_screen(m: model.Model): Screen
+function Screen.new(m: model.Model): Screen
   const none = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
-  return Screen { m = m, chart = none, track = none }
+  return { m = m, chart = none, track = none }
 end
 
 -- CUI's instruments keep a 34-point gutter at the end edge for value labels: the time axis
@@ -89,10 +89,8 @@ end
 
 --- One frame of the window.
 -- @param ui The frame's context.
--- @param s The screen.
-function build(ui: cui.Context, s: Screen)
-  const m = s.m
-  m:update()
+function Screen:build(ui: cui.Context)
+  const m = self.m
   layout.column { ui = ui, width = cui.FILL, height = cui.FILL, bg = cui.COLOR_BACKGROUND, align = cui.ALIGN_CENTER,
     body = function ()
       layout.column { ui = ui, width = cui.FILL, max_width = 880.0, height = cui.FILL, pad = 28.0, gap = 22.0,
@@ -103,18 +101,20 @@ function build(ui: cui.Context, s: Screen)
                                               height = 300.0, x_min = model.DAY_START, x_max = model.DAY_END,
                                               x_units = cui.AXIS_HOURS, min = 0.0, max = 260.0, unit = "MG",
                                               no_axis = true, annotations = annotations_of(m) }
-            s.chart = ui:last_rect()
+            self.chart = ui:last_rect()
             -- A click on the chart pours a cup there.
             if r.clicked then m:pour(r.x) end
-            const _, selected = instruments.event_track { ui = ui, id = "cups", times = m.cups,
-                                                          capacity = model.MAX_CUPS, min = model.DAY_START,
-                                                          max = model.DAY_END, step = 0.25, units = cui.AXIS_HOURS,
-                                                          label_step = 6.0, selected = m.selected }
+            const track, selected = instruments.event_track { ui = ui, id = "cups", times = m.cups,
+                                                              capacity = model.MAX_CUPS, min = model.DAY_START,
+                                                              max = model.DAY_END, step = 0.25, units = cui.AXIS_HOURS,
+                                                              label_step = 6.0, selected = m.selected }
             m.selected = selected
-            s.track = ui:last_rect()
+            if track.changed then m:update() end
+            self.track = ui:last_rect()
           end }
           layout.spacer(ui)
-          instruments.dot_display { ui = ui, text = m.verdict, pitch = 3.0, width = cui.FILL, accent = m:over() }
+          instruments.dot_display { ui = ui, text = m:verdict_text(), pitch = 3.0, width = cui.FILL,
+                                    accent = m:is_over() }
         end }
     end }
 end
