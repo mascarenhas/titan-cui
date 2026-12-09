@@ -1,0 +1,103 @@
+--- Generated scope families of cui.planning on the typed scope stack (binding addendum §3):
+-- `always` families whose C begin returns false (node and kanban_card outside their parents),
+-- an `if_true` refusal inside a live parent (a nested node_editor), a failing begin, and a clean
+-- next frame after each.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local layout = import "cui.layout"
+local planning = import "cui.planning"
+local test = import "test"
+local off = import "support.offscreen"
+local scopes = import "support.scopes"
+
+function test_node_outside_an_editor_still_runs_and_pops(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local ran, depth_inside = false, 0
+  ui:frame(function (u: cui.Context)
+    layout.column { ui = u, body = function ()
+      -- no node editor: C begin returns false but opens an inert box (cui_nodes.c:946-951)
+      const selected, x, y = planning.node { ui = u, node_id = 7, title = "Lonely", x = 10.0, y = 20.0, body = function ()
+        ran = true
+        depth_inside = scopes.depth(u)
+        controls.label(u, "inside")
+      end }
+      test.assert(not selected, "a node outside an editor is not selected")
+      test.assert(x == 10.0 and y == 20.0, "the position is unchanged")
+      test.assert(scopes.depth(u) == 1, "the node popped, the column stays")
+    end }
+  end)
+  test.assert(ran and depth_inside == 2, "the body ran on the stack, depth " .. depth_inside)
+  ui:frame(function (u: cui.Context) controls.label(u, "next frame") end)
+end
+
+function test_kanban_card_outside_a_board_pairs_its_end(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    test.assert(not planning.begin_kanban_card(u, 3), "no board: C begin returns false")
+    test.assert(scopes.depth(u) == 1, "an always family is open even when C begin returned false")
+    controls.label(u, "inert card")
+    planning.end_kanban_card(u)
+    test.assert(scopes.depth(u) == 0, "end popped it")
+  end)
+  ui:frame(function (u: cui.Context) controls.label(u, "next frame") end)
+end
+
+function test_kanban_reports_no_move_without_a_drop(_: test.Context)
+  const ui = off.context(640, 400)
+  defer ui:close()
+  off.frames(ui, 2, function (u: cui.Context)
+    const ended, move = planning.kanban { ui = u, id = "board", body = function ()
+      planning.kanban_column { ui = u, title = "Todo", card_count = 1, body = function ()
+        planning.kanban_card { ui = u, card_id = 1, body = function () controls.label(u, "Card") end }
+      end }
+    end }
+    test.assert(not ended, "nothing was dropped")
+    test.assert(move.card == 0, "an empty move, got card " .. move.card)
+    test.assert(scopes.depth(u) == 0, "every scope popped")
+  end)
+end
+
+function test_nested_node_editor_is_refused_inside_a_live_editor(_: test.Context)
+  const ui = off.context(640, 400)
+  defer ui:close()
+  const outer = cui.NodeView()
+  const inner = cui.NodeView()
+  local outer_ran, inner_ran = false, false
+  ui:frame(function (u: cui.Context)
+    const admitted = planning.node_editor { ui = u, id = "outer", view = outer, body = function ()
+      outer_ran = true
+      -- a node editor inside another is refused (cui_nodes.c:817): no body, no end, nothing pushed
+      const nested = planning.node_editor { ui = u, id = "inner", view = inner, body = function () inner_ran = true end }
+      test.assert(not nested, "the nested editor is refused")
+      test.assert(scopes.depth(u) == 1, "only the outer editor is open")
+      test.assert(not planning.begin_node_editor(u, "inner2", inner), "a refused pair begin pushes nothing")
+      test.assert(scopes.depth(u) == 1, "still only the outer editor")
+    end }
+    test.assert(admitted, "the outer editor opens")
+  end)
+  test.assert(outer_ran and not inner_ran, "only the outer body ran")
+  ui:frame(function (u: cui.Context)
+    planning.node_editor { ui = u, id = "outer", view = outer, body = function ()
+      planning.node { ui = u, node_id = 1, title = "A", x = 0.0, y = 0.0, body = function () end }
+    end }
+  end)
+end
+
+function test_failing_begin_pushes_nothing(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const view = cui.NodeView()
+  ui:frame(function (u: cui.Context)
+    off.expect_error("planning.node_editor", function ()
+      planning.begin_node_editor(u, "bad\0id", view)
+    end)
+    off.expect_error("planning.node", function ()   -- both forms of `x`
+      planning.node { ui = u, node_id = 1, title = "x", x = 1.0, x_cell = cui.Float(1.0), body = function () end }
+    end)
+    test.assert(scopes.depth(u) == 0, "the failed begins pushed nothing")
+  end)
+  ui:frame(function (u: cui.Context) controls.label(u, "next frame") end)
+end

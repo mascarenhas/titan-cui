@@ -1,0 +1,46 @@
+--- Generated cui.devtools helpers: cron_next's nil-on-failure contract (binding addendum §4),
+-- written-vs-capacity output buffers, fixed C character arrays, and a text-buffer edit.
+
+local cui = import "cui"
+local devtools = import "cui.devtools"
+local strings = import "string"
+local test = import "test"
+local off = import "support.offscreen"
+
+function test_cron_next_distinguishes_failure_from_a_time(_: test.Context)
+  const at = devtools.cron_next("30 9 * * *", 0, 0)
+  test.assert(at == 9 * 3600 + 30 * 60, "09:30 UTC on 1970-01-01, got " .. (at or -1))
+  const east = devtools.cron_next("30 9 * * *", 0, 60)   -- UTC+1: 09:30 local is 08:30 UTC
+  test.assert(east == 8 * 3600 + 30 * 60, "utc_offset shifts the match, got " .. (east or -1))
+  test.assert(devtools.cron_next("not a cron", 0, 0) == nil, "an invalid expression is nil, never 0")
+  test.assert(devtools.cron_next("0 0 31 2 *", 0, 0) == nil, "an expression that never runs is nil")
+end
+
+function test_url_params_returns_only_the_written_pairs(_: test.Context)
+  const n, pairs = devtools.url_params("https://example.com/p?a=1&b=two&c=3", 2)
+  test.assert(n == 2 and #pairs == 2, "capacity 2 writes 2, got " .. n .. "/" .. #pairs)
+  test.assert(pairs[1].key == "a" and pairs[1].value == "1", "the first pair")
+  test.assert(pairs[2].key == "b" and pairs[2].value == "two", "the second pair")
+  off.expect_error("devtools.url_params", function () devtools.url_params("https://x/?a=1", -1) end)
+  const none, empty = devtools.url_params("https://x/?a=1", 0)
+  test.assert(none == 0 and #empty == 0, "capacity 0 writes nothing")
+end
+
+function test_url_set_params_edits_the_buffer(_: test.Context)
+  const url = cui.TextBuffer("https://x/p", 64)
+  const pairs = { devtools.KvPair { key = "q", value = "titan", enabled = true } }
+  test.assert(devtools.url_set_params(url, pairs), "the query fits")
+  test.assert(url:text() == "https://x/p?q=titan", "the buffer holds the new URL, got " .. url:text())
+  off.expect_error("devtools.url_set_params", function ()   -- a key longer than the C array
+    devtools.url_set_params(url, { devtools.KvPair { key = strings.rep("k", 64), value = "v", enabled = true } })
+  end)
+end
+
+function test_regex_search_reports_groups_and_errors(_: test.Context)
+  const found, m, err? = devtools.regex_search("(?<word>[a-z]+)-(\\d+)", 0, "id: abc-42", 0)
+  test.assert(found == 1 and err == nil, "a match")
+  test.assert(m.start == 4 and m.end_ == 10, "byte offsets, got " .. m.start .. ".." .. m.end_)
+  test.assert(m.groups == 2 and m.group_name[1] == "word" and m.group_name[2] == "", "named and unnamed groups")
+  const bad, _, why? = devtools.regex_search("(", 0, "x", 0)
+  test.assert(bad == -1 and why ~= nil, "an invalid pattern explains itself")
+end

@@ -1,0 +1,90 @@
+--- The root private API generated modules marshal through (I-1): checked strings, byte strings,
+-- extents, capacity preflight, typed arena copies and printf format validation.
+
+local cui = import "cui.titan"
+local strings = import "string"
+local test = import "test"
+local off = import "support.offscreen"
+
+local function in_frame(body: function(foreign *cui_ctx))
+  const ui = off.context()
+  defer ui:close()
+  ui:frame(function (u: cui.Context) body(cui.raw_of(u)) end)
+end
+
+function test_cstr_rejects_embedded_nul_and_never_returns_null(_: test.Context)
+  in_frame(function (raw: foreign *cui_ctx)
+    const p = cui.cstr(raw, "test.op", "")
+    test.assert(p ~= nil and (p as string) == "", "\"\" is a non-NULL empty string")
+    test.assert((cui.cstr(raw, "test.op", "héllo") as string) == "héllo", "copied")
+    off.expect_error("test.op", function () cui.cstr(raw, "test.op", "a\0b") end)
+    off.expect_error("test.op", function () cui.str_array(raw, "test.op", { "ok", "bad\0" }) end)
+    const labels = cui.str_array(raw, "test.op", { "", "b" })
+    test.assert(labels[0] ~= nil and (labels[0] as string) == "", "required labels keep \"\"")
+    const icons = cui.opt_str_array(raw, "test.op", { "", "x" })
+    test.assert(icons[0] == nil and (icons[1] as string) == "x", "optional icons map \"\" to NULL")
+    test.assert(cui.str_array(raw, "test.op", {}) == nil, "an empty array is NULL")
+  end)
+end
+
+function test_bytes_copies_exactly_with_nul_bytes(_: test.Context)
+  in_frame(function (raw: foreign *cui_ctx)
+    const p = cui.bytes(raw, "test.op", "a\0b")
+    test.assert(p[0] as integer == 97 and p[1] as integer == 0 and p[2] as integer == 98 and p[3] as integer == 0,
+      "three bytes and a terminator")
+    const empty = cui.bytes(raw, "test.op", "")
+    test.assert(empty ~= nil and empty[0] as integer == 0, "\"\" is a non-NULL terminator")
+  end)
+end
+
+function test_extents_capacities_and_products_are_checked_before_multiplying(_: test.Context)
+  test.assert(cui.check_extent("test.op", "items", 10, 4) == 40, "bytes")
+  test.assert(cui.check_extent("test.op", "items", 0, 4) == 0, "empty")
+  off.expect_error("test.op", function () cui.check_extent("test.op", "items", -1, 4) end)
+  off.expect_error("test.op", function () cui.check_extent("test.op", "items", 536870912, 4) end)
+  test.assert(cui.check_extent("test.op", "items", 536870911, 4) == 2147483644, "the largest wasm32 extent")
+  test.assert(cui.check_product("test.op", "grid", 3, 4) == 12, "rows * cols")
+  test.assert(cui.check_product("test.op", "grid", 0, 4611686018427387904) == 0, "zero rows never overflow")
+  off.expect_error("test.op", function () cui.check_product("test.op", "grid", 65536, 65536) end)
+  off.expect_error("test.op", function () cui.check_product("test.op", "grid", 4611686018427387904, 4) end)
+  off.expect_error("test.op", function () cui.check_product("test.op", "grid", -1, 4) end)
+  cui.check_capacity("test.op", "times", 3, 3)
+  cui.check_capacity("test.op", "times", 0, 0)
+  off.expect_error("test.op", function () cui.check_capacity("test.op", "times", 4, 3) end)
+  off.expect_error("test.op", function () cui.check_capacity("test.op", "times", 0, -1) end)
+end
+
+function test_typed_arena_copies(_: test.Context)
+  in_frame(function (raw: foreign *cui_ctx)
+    const f = cui.float_array(raw, "test.op", "values", { 1.5, -2.0 })
+    test.assert(f[0] == 1.5 and f[1] == -2.0, "floats")
+    const d = cui.double_array(raw, "test.op", "values", { 0.1 })
+    test.assert(d[0] == 0.1, "doubles keep full precision")
+    const i = cui.int_array(raw, "test.op", "values", { -2147483648, 2147483647 })
+    test.assert(i[0] == -2147483648 and i[1] == 2147483647, "C int limits")
+    off.expect_error("test.op", function () cui.int_array(raw, "test.op", "values", { 2147483648 }) end)
+    const b = cui.u8_array(raw, "test.op", "values", { 0, 255 })
+    test.assert(b[0] == 0 and b[1] == 255, "bytes")
+    off.expect_error("test.op", function () cui.u8_array(raw, "test.op", "values", { 256 }) end)
+    off.expect_error("test.op", function () cui.u8_array(raw, "test.op", "values", { -1 }) end)
+    const flags = cui.bool_array(raw, "test.op", "values", { true, false })
+    test.assert(flags[0] and not flags[1], "booleans")
+    test.assert(cui.float_array(raw, "test.op", "values", {}) == nil, "an empty array is NULL with count 0")
+  end)
+end
+
+function test_formats_must_match_their_kind(_: test.Context)
+  cui.check_format("test.op", "%.1f kg", "double")
+  cui.check_format("test.op", "%+08.2lf%%", "double")
+  cui.check_format("test.op", "%d items", "int")
+  cui.check_format("test.op", "%.0f - %.0f", "double,double")
+  cui.check_format("test.op", "plain 100%%", "none")
+  const bad: {string} = { "%s", "%n", "%p", "%*d", "%1$d", "%ld", "%x", "%.1f", "%d %d", "%123f", "%.123f", "%" }
+  for k = 1, #bad do
+    off.expect_error("test.op", function () cui.check_format("test.op", bad[k], "int") end)
+  end
+  off.expect_error("test.op", function () cui.check_format("test.op", "%d", "double") end)
+  off.expect_error("test.op", function () cui.check_format("test.op", "%f", "double,double") end)
+  off.expect_error("test.op", function () cui.check_format("test.op", "%f", "none") end)
+  off.expect_error("test.op", function () cui.check_format("test.op", strings.rep("x", 65), "none") end)
+end

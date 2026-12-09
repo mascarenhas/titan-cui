@@ -1,0 +1,169 @@
+--- Generated writable spans (fact-check F78): `curve_editor`, `gradient_editor`, `kv_editor` and
+-- `query_builder` take a `{T}` plus a `capacity`; C edits the list in place, and the binding
+-- copies back exactly the entries C left, growing or shrinking the array.
+
+local cui = import "cui"
+local data = import "cui.data"
+local devtools = import "cui.devtools"
+local test = import "test"
+local off = import "support.offscreen"
+
+local DT: float = 1.0 / 60.0
+
+local function frame(ui: cui.Context, body: function(cui.Context))
+  ui:frame(body, DT)
+end
+
+local function key(ui: cui.Context, k: cui.Key, body: function(cui.Context))
+  ui:input_key(k, true, 0)
+  frame(ui, body)
+  ui:input_key(k, false, 0)
+  frame(ui, body)
+end
+
+local function press(ui: cui.Context, x: float, y: float, body: function(cui.Context))
+  ui:input_mouse_move(x, y)
+  frame(ui, body)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  frame(ui, body)
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  frame(ui, body)
+end
+
+function test_spans_refuse_more_entries_than_capacity(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const keys = { data.CurveKey { x = 0.0, y = 0.0, in_dx = 0.0, in_dy = 0.0, out_dx = 0.0, out_dy = 0.0, mode = 0 },
+                 data.CurveKey { x = 1.0, y = 1.0, in_dx = 0.0, in_dy = 0.0, out_dx = 0.0, out_dy = 0.0, mode = 0 } }
+  ui:frame(function (u: cui.Context)
+    off.expect_error("data.curve_editor", function () data.curve_editor { ui = u, id = "c", keys = keys, capacity = 1 } end)
+    off.expect_error("data.curve_editor", function () data.curve_editor { ui = u, id = "c", keys = keys, capacity = -1 } end)
+  end)
+  test.assert(#keys == 2, "a refused call leaves the array alone")
+end
+
+function test_curve_editor_adds_and_removes_keys(t: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  const keys = { data.CurveKey { x = 0.0, y = 0.0, in_dx = 0.0, in_dy = 0.0, out_dx = 0.0, out_dy = 0.0, mode = 0 },
+                 data.CurveKey { x = 1.0, y = 1.0, in_dx = 0.0, in_dy = 0.0, out_dx = 0.0, out_dy = 0.0, mode = 0 } }
+  local area = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  local added, removed = 0, 0
+  const body = function (u: cui.Context)
+    const r = data.curve_editor { ui = u, id = "curve", keys = keys, capacity = 4, height = 240.0 }
+    area = u:rect_of(u:make_id("curve"))
+    if r.added ~= 0 then added = r.added end
+    if r.removed ~= 0 then removed = r.removed end
+  end
+  off.frames(ui, 3, body)
+  -- a double click on empty space adds a key (cui_curves.c:542)
+  const x, y = area.x + area.w * 0.7, area.y + area.h * 0.25
+  press(ui, x, y, body)
+  press(ui, x, y, body)
+  t:log("after add: " .. #keys .. " keys, added " .. added)
+  test.assert(#keys == 3 and added == 2, "a double click added key 2, got " .. #keys .. "/" .. added)
+  test.assert(keys[2].x > 0.6 and keys[2].x < 0.8 and keys[3].x == 1.0, "the new key sits where it was clicked")
+  -- Tab moves the focus to the next key; Delete removes it (cui_curves.c:473)
+  key(ui, cui.KEY_TAB, body)
+  key(ui, cui.KEY_DELETE, body)
+  t:log("after delete: " .. #keys .. " keys, removed " .. removed)
+  test.assert(#keys == 2 and removed == 3, "Delete removed key 3, got " .. #keys .. "/" .. removed)
+  test.assert(keys[1].x == 0.0 and keys[2].x > 0.6 and keys[2].x < 0.8, "the keys left are the first and the new one")
+end
+
+function test_gradient_editor_adds_and_removes_stops(t: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  const stops = { cui.GradientStop { pos = 0.0, color = cui.rgb(0x000000) },
+                  cui.GradientStop { pos = 1.0, color = cui.rgb(0xffffff) } }
+  local area = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  local added, removed = 0, 0
+  const body = function (u: cui.Context)
+    const r = data.gradient_editor { ui = u, id = "grad", stops = stops, capacity = 3 }
+    area = u:rect_of(u:make_id("grad"))
+    if r.added ~= 0 then added = r.added end
+    if r.removed ~= 0 then removed = r.removed end
+  end
+  off.frames(ui, 3, body)
+  t:log("gradient area " .. area.x .. "," .. area.y .. " " .. area.w .. "x" .. area.h)
+  -- a press on the ramp adds a stop there and focuses it (cui_curves.c:1034-1050)
+  press(ui, area.x + area.w * 0.5, area.y + 12.0, body)
+  t:log("after add: " .. #stops .. " stops, added " .. added)
+  test.assert(#stops == 3 and added == 2, "the middle press added stop 2, got " .. #stops .. "/" .. added)
+  test.assert(stops[2].pos > 0.3 and stops[2].pos < 0.7, "the new stop sits mid-ramp")
+  -- the new stop has the focus: Delete removes it (cui_curves.c:1011)
+  key(ui, cui.KEY_DELETE, body)
+  t:log("after delete: " .. #stops .. " stops, removed " .. removed)
+  test.assert(#stops == 2 and removed == 2, "Delete removed stop 2, got " .. #stops .. "/" .. removed)
+  test.assert(stops[2].pos == 1.0, "the last stop moved back down")
+  -- fill to capacity, then a press adds nothing
+  press(ui, area.x + area.w * 0.25, area.y + 12.0, body)
+  test.assert(#stops == 3, "a press added a stop again")
+  press(ui, area.x + area.w * 0.75, area.y + 12.0, body)
+  test.assert(#stops == 3, "at capacity nothing is added")
+end
+
+function test_kv_editor_adds_and_removes_pairs(t: test.Context)
+  const ui = off.context(640, 360)
+  defer ui:close()
+  const pairs: {devtools.KvPair} = {}
+  const body = function (u: cui.Context)
+    devtools.kv_editor { ui = u, id = "env", pairs = pairs, capacity = 4, no_toggles = true, no_secrets = true }
+  end
+  off.frames(ui, 2, body)
+  -- typing into the empty row at the end adds a pair (cui_devtools.c:104-126)
+  key(ui, cui.KEY_TAB, body)
+  ui:input_text("A")
+  frame(ui, body)
+  frame(ui, body)
+  t:log("after typing: " .. #pairs .. " pairs")
+  test.assert(#pairs == 1 and pairs[1].key == "A", "typing added the pair A, got " .. #pairs)
+  -- its remove button (Tab: value, then the x), Enter presses it (cui_devtools.c:85,129-134)
+  key(ui, cui.KEY_TAB, body)
+  key(ui, cui.KEY_TAB, body)
+  key(ui, cui.KEY_ENTER, body)
+  t:log("after remove: " .. #pairs .. " pairs")
+  test.assert(#pairs == 0, "the x removed the pair, got " .. #pairs)
+end
+
+local function center(ui: cui.Context, r: cui.Rect, body: function(cui.Context))
+  press(ui, r.x + r.w * 0.5, r.y + r.h * 0.5, body)
+end
+
+function test_query_builder_grows_and_shrinks_its_rules(t: test.Context)
+  const ui = off.context(720, 400)
+  defer ui:close()
+  const fields = { devtools.QueryField { name = "status" } }
+  const nodes: {devtools.QueryNode} = {}
+  local cond = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  local group, value = cond, cond
+  const body = function (u: cui.Context)
+    devtools.query_builder { ui = u, id = "q", fields = fields, nodes = nodes, capacity = 8 }
+    -- the root group's buttons and the first rule's value field (cui_devtools.c:1119,1193,1245-1249)
+    u:id_scope("q", function ()
+      u:id_scope_int(0, function ()
+        cond = u:rect_of(u:make_id("Condition"))
+        group = u:rect_of(u:make_id("Group"))
+        u:id_scope_int(1, function () value = u:rect_of(u:make_id("value")) end)
+      end)
+    end)
+  end
+  frame(ui, body)
+  -- C makes the root group of an empty list (cui_devtools.c:1301)
+  test.assert(#nodes == 1 and nodes[1].group, "the empty list got its root group, got " .. #nodes)
+  off.frames(ui, 2, body)
+  center(ui, cond, body)
+  t:log("after Condition: " .. #nodes .. " nodes")
+  test.assert(#nodes == 2 and not nodes[2].group, "Condition added a rule, got " .. #nodes)
+  off.frames(ui, 2, body)
+  center(ui, group, body)
+  t:log("after Group: " .. #nodes .. " nodes")
+  test.assert(#nodes == 4 and nodes[3].group and not nodes[4].group, "Group added a group with one rule, got " .. #nodes)
+  off.frames(ui, 2, body)
+  -- the first rule's value field, then Tab to its remove button (cui_devtools.c:1181), Enter presses it
+  center(ui, value, body)
+  key(ui, cui.KEY_TAB, body)
+  key(ui, cui.KEY_ENTER, body)
+  t:log("after remove: " .. #nodes .. " nodes")
+  test.assert(#nodes == 3 and nodes[2].group and not nodes[3].group, "the x removed the first rule, got " .. #nodes)
+end

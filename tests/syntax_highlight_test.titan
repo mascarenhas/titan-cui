@@ -28,9 +28,9 @@ local function code_has(lang: string, source: string, kind: integer): boolean
     ui:frame(function (u: cui.Context)
       const raw = cui.raw_of(u)
       local opts = foreign cui_code_opts.new()
-      opts.lang = cui.cstr(raw, lang)
+      opts.lang = cui.cstr(raw, "test.code_block", lang)
       opts.no_header = 1
-      ffi.cui_code_block_ex(raw, cui.cstr(raw, "code"), cui.cstr(raw, source), opts)
+      ffi.cui_code_block_ex(raw, cui.cstr(raw, "test.code_block", "code"), cui.cstr(raw, "test.code_block", source), opts)
     end)
   end
   const want = color_of(kind)

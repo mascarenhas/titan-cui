@@ -1,0 +1,91 @@
+--- Generated scope families of cui.overlay on the typed scope stack (binding addendum §3):
+-- a refused if_true admission inside a live parent, a failing begin, an unmatched end,
+-- a body error, and a clean next frame after each.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local layout = import "cui.layout"
+local overlay = import "cui.overlay"
+local test = import "test"
+local off = import "support.offscreen"
+local scopes = import "support.scopes"
+
+function test_closed_dialog_inside_a_live_column_pushes_nothing(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local ran = false
+  ui:frame(function (u: cui.Context)
+    layout.column { ui = u, body = function ()
+      const admitted, still = overlay.dialog { ui = u, title = "Closed", open = false, body = function () ran = true end }
+      test.assert(not admitted and not still, "a closed dialog is not admitted")
+      test.assert(scopes.depth(u) == 1, "only the column is open")
+      test.assert(not overlay.begin_popover(u, "never-opened"), "a closed popover pair is refused")
+      test.assert(scopes.depth(u) == 1, "a refused pair begin pushes nothing either")
+    end }
+  end)
+  test.assert(not ran, "the refused body never ran")
+  ui:frame(function (u: cui.Context) controls.label(u, "next frame") end)
+end
+
+function test_open_dialog_runs_body_on_the_stack(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local depth_inside = 0
+  off.frames(ui, 2, function (u: cui.Context)
+    overlay.dialog { ui = u, title = "Open", open = true, body = function ()
+      depth_inside = scopes.depth(u)
+      overlay.dialog_footer(u, function () controls.button(u, "OK") end)
+    end }
+    test.assert(scopes.depth(u) == 0, "the dialog popped")
+  end)
+  test.assert(depth_inside == 1, "the dialog is on the stack while its body runs, got " .. depth_inside)
+end
+
+function test_failing_begin_leaves_the_parent_and_next_frame_clean(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    layout.column { ui = u, body = function ()
+      off.expect_error("overlay.dialog", function ()   -- NUL in a C string: refused before C begin
+        overlay.begin_dialog { ui = u, title = "bad\0title", open = true }
+      end)
+      off.expect_error("overlay.dialog", function ()   -- both forms of `open`
+        overlay.dialog { ui = u, title = "x", open = true, open_cell = cui.Bool(true), body = function () end }
+      end)
+      test.assert(scopes.depth(u) == 1, "the failed begins left only the column")
+    end }
+  end)
+  ui:frame(function (u: cui.Context)
+    overlay.dialog { ui = u, title = "Fine", open = true, body = function () controls.label(u, "ok") end }
+  end)
+end
+
+function test_unmatched_end_raises_and_pops_nothing(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:begin_frame()
+  off.expect_error("scope.mismatch", function () overlay.end_dialog(ui) end)
+  layout.begin_column(ui)
+  off.expect_error("scope.mismatch", function () overlay.end_menu(ui) end)
+  test.assert(scopes.depth(ui) == 1, "the column is still open")
+  layout.end_column(ui)
+  ui:end_frame()
+end
+
+function test_body_error_propagates_and_c_end_ran(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local caught: value = nil
+  do
+    ui:frame(function (u: cui.Context)
+      overlay.sheet { ui = u, title = "Sheet", open = true, body = function () raise "body failed" end }
+    end)
+  catch
+    caught = error
+  end
+  test.assert(caught == "body failed", "the body error propagates")
+  test.assert(scopes.depth(ui) == 0, "the sheet was popped")
+  off.frames(ui, 2, function (u: cui.Context)   -- CUI's own stack is balanced: frames keep working
+    overlay.sheet { ui = u, title = "Sheet", open = true, body = function () controls.label(u, "again") end }
+  end)
+end

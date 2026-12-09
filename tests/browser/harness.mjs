@@ -280,8 +280,12 @@ export class Harness {
     return h;
   }
 
-  /** Opens `path` (under root) with `config` in the URL hash; viewport `width`x`height` at `dpr`. */
-  async open(path, config = {}, { width = 800, height = 600, dpr = 1 } = {}) {
+  /**
+   * Opens `path` (under root) with `config` in the URL hash; viewport `width`x`height` at `dpr`.
+   * `query` is appended as the URL's search string; `init` is script source evaluated in the
+   * page before any of its own scripts (instrumentation for deployed pages).
+   */
+  async open(path, config = {}, { width = 800, height = 600, dpr = 1 } = {}, { query = "", init } = {}) {
     const { targetId } = await this.cdp.send("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await this.cdp.send("Target.attachToTarget", { targetId, flatten: true });
     const page = new Page(this, sessionId, targetId);
@@ -289,8 +293,10 @@ export class Harness {
     await page.send("Runtime.enable");
     await page.send("Log.enable");
     await page.send("Page.enable");
+    if (init) await page.send("Page.addScriptToEvaluateOnNewDocument", { source: init });
     await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: dpr, mobile: false });
-    await page.send("Page.navigate", { url: `${this.origin}/${path}#${encodeURIComponent(JSON.stringify(config))}` });
+    const search = query ? `?${query}` : "";
+    await page.send("Page.navigate", { url: `${this.origin}/${path}${search}#${encodeURIComponent(JSON.stringify(config))}` });
     return page;
   }
 

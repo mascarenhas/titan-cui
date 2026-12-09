@@ -311,6 +311,7 @@ function test_axis_labels_run_inside_end_frame(_: test.Context)
   test.assert(caught == "axis failed", "a paint-time label error is raised from the frame end")
 end
 
+-- C passes 0-based node indices; the Titan closures see 1-based node numbers (design §4.7).
 function test_tree_callbacks_share_one_userdata(_: test.Context)
   const ui = off.context()
   defer ui:close()
@@ -322,10 +323,35 @@ function test_tree_callbacks_share_one_userdata(_: test.Context)
     function (target: integer, where: integer): boolean
       seen_target = target
       seen_where = where
-      return target == 7
+      return target == 8
     end, 5, 7, 2)
-  test.assert(text == "node5", "label through slot 0, got " .. text)
-  test.assert(allowed and seen_target == 7 and seen_where == 2, "can_drop through slot 1")
+  test.assert(text == "node6", "label through slot 0 with a 1-based node, got " .. text)
+  test.assert(allowed and seen_target == 8 and seen_where == 2, "can_drop through slot 1 with a 1-based target")
+end
+
+-- After the first callback failure of a host operation, later callbacks are refused with their
+-- neutral result, so no user code runs before the failure is raised (design §4.7).
+function test_callbacks_after_a_failure_are_refused(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:begin_frame()
+  defer ui:end_frame()
+  local drops = 0
+  local caught: value = nil
+  do
+    cbw.tree(ui, function (_: integer): string raise "label failed" end,
+      function (_target: integer, _where: integer): boolean
+        drops = drops + 1
+        return true
+      end, 0, 0, 0)
+  catch
+    caught = error
+  end
+  test.assert(caught == "label failed", "the first failure is raised")
+  test.assert(drops == 0, "can_drop did not run after the label failed")
+  const text, allowed = cbw.tree(ui, function (node: integer): string return "n" .. node end,
+    function (_target: integer, _where: integer): boolean return false end, 0, 0, 0)
+  test.assert(text == "n1" and not allowed, "the next host operation runs callbacks again")
 end
 
 function test_file_list_fills_entries_and_names(_: test.Context)

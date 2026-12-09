@@ -151,7 +151,7 @@ function file_browser(ui: cui.Context, id: string, path: cui.TextBuffer,
                       list: function(string, boolean): {cui.FileEntry}): boolean
   const raw = cui.raw_of(ui)
   const user = cui.file_list_user(ui, list)
-  const key = cui.cstr(raw, id)
+  const key = cui.cstr(raw, "test.file_browser", id)
   local failed = false
   cui.host_begin(ui)
   cui.publish(ui, function ()
@@ -211,5 +211,5 @@ function event_track(ui: cui.Context, id: string, label: function(float): string
   local o = foreign cui_event_track_opts.new()
   o.label = cui.label_tramp
   o.label_user = user
-  ffi.cui_event_track_ex(raw, cui.cstr(raw, id), times, count, 4, 6.0, 30.0, o)
+  ffi.cui_event_track_ex(raw, cui.cstr(raw, "test.event_track", id), times, count, 4, 6.0, 30.0, o)
 end

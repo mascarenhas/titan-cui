@@ -1,0 +1,243 @@
+--- Generated cui.data: writable borrows on the scope stack (binding addendum §3.2), capacity and
+-- window preflight (§4), helper-mode views with owned temporaries (§2.2), and state buffers.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local data = import "cui.data"
+local layout = import "cui.layout"
+local test = import "test"
+local off = import "support.offscreen"
+local scopes = import "support.scopes"
+
+local function grid_columns(): {data.GridColumn}
+  return { data.GridColumn { title = "Name" }, data.GridColumn { title = "Size" } }
+end
+
+function test_reorder_order_is_borrowed_and_copied_back(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const order = { 1, 2, 3 }
+  off.frames(ui, 2, function (u: cui.Context)
+    data.reorder { ui = u, id = "list", order = order, body = function ()
+      for p = 1, #order do
+        data.reorder_item { ui = u, position = p, body = function () controls.label(u, "item " .. order[p]) end }
+      end
+    end }
+  end)
+  test.assert(order[1] == 1 and order[2] == 2 and order[3] == 3, "an undisturbed order comes back unchanged")
+end
+
+function test_reorder_order_replaced_while_borrowed_fails_the_end(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const order = { 1, 2, 3 }
+  ui:frame(function (u: cui.Context)
+    off.expect_error("data.reorder", function ()
+      data.reorder { ui = u, id = "list", order = order, body = function ()
+        order[2] = 3   -- replaced while C still writes the borrowed copy
+      end }
+    end)
+    test.assert(scopes.depth(u) == 0, "the failed end still popped the reorder")
+  end)
+  test.assert(order[2] == 3, "no copy-back over a replaced array")
+  order[2] = 2
+  ui:frame(function (u: cui.Context)
+    data.reorder { ui = u, id = "list", order = order, body = function () end }
+  end)
+end
+
+function test_duplicate_writable_borrow_is_rejected(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const order = { 1, 2 }
+  local inner_ran = false
+  ui:frame(function (u: cui.Context)
+    data.reorder { ui = u, id = "outer", order = order, body = function ()
+      off.expect_error("data.reorder", function ()   -- the same array, borrowed by the open outer scope
+        data.reorder { ui = u, id = "inner", order = order, body = function () inner_ran = true end }
+      end)
+      test.assert(scopes.depth(u) == 1, "the refused borrow pushed nothing")
+    end }
+    test.assert(scopes.depth(u) == 0, "the outer scope popped")
+  end)
+  test.assert(not inner_ran, "the refused body never ran")
+  ui:frame(function (u: cui.Context)
+    data.reorder { ui = u, id = "outer", order = order, body = function () end }
+  end)
+end
+
+function test_replaced_borrow_fails_the_end_and_the_next_frame_is_clean(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const selected = { false, false, false }
+  ui:frame(function (u: cui.Context)
+    off.expect_error("data.data_grid", function ()
+      data.data_grid { ui = u, id = "grid", columns = grid_columns(), row_count = 3, selected = selected,
+                       body = function ()
+        selected[2] = true   -- replaced while C still writes the borrowed copy
+      end }
+    end)
+    test.assert(scopes.depth(u) == 0, "the failed end still popped the grid")
+  end)
+  ui:frame(function (u: cui.Context)
+    data.data_grid { ui = u, id = "grid", columns = grid_columns(), row_count = 3, selected = selected,
+                     body = function () data.data_grid_cell_text(u, "row") end }
+  end)
+end
+
+function test_grid_preflight_and_kept_cursor(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    off.expect_error("data.data_grid", function ()   -- one bool per row
+      data.data_grid { ui = u, id = "grid", columns = grid_columns(), row_count = 3, selected = { true },
+                       body = function () end }
+    end)
+    test.assert(scopes.depth(u) == 0, "the preflight pushed nothing")
+    const opened, first, last, cursor = data.data_grid { ui = u, id = "grid", columns = grid_columns(), row_count = 4,
+                                                         cursor = 2, body = function ()
+      for row = 1, 4 do
+        if data.data_grid_row(u, row) then controls.label(u, "clicked") end
+        data.data_grid_cell_text(u, "r" .. row)
+      end
+    end }
+    test.assert(opened, "the grid opens")
+    test.assert(first >= 1 and last <= 4 and first <= last, "a 1-based visible window, got " .. first .. ".." .. last)
+    test.assert(cursor == 2, "the end reports the kept cursor, got " .. cursor)
+  end)
+end
+
+function test_capacity_and_window_preflight(_: test.Context)
+  off.expect_error("data.diff_compute", function () data.diff_compute("a\n", "b\n", 0, -1) end)
+  off.expect_error("data.diff_words", function () data.diff_words("a b", "a c", -1) end)
+  const ui = off.context()
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    data.diff_view { ui = u, id = "d", old_text = "one\ntwo\n", new_text = "one\n2\n" }
+    off.expect_error("data.diff_view_rows", function () data.diff_view_rows(u, "d", 4, 0) end)
+    off.expect_error("data.diff_view_rows", function () data.diff_view_rows(u, "d", -1, 1) end)
+  end)
+end
+
+function test_diff_helpers_report_written_and_total(_: test.Context)
+  const total, hunks, stats = data.diff_compute("a\nb\nc\nd\n", "a\nB\nc\nD\n", 0, 1)
+  test.assert(total == 2, "two hunks exist, got " .. total)
+  test.assert(#hunks == 1, "only the capacity is written, got " .. #hunks)
+  test.assert(hunks[1].old_start == 1 and hunks[1].old_count == 1, "the first hunk replaces line 1 (0-based)")
+  test.assert(stats.added == 2 and stats.removed == 2, "stats cover every hunk")
+  const marked, old_ranges, new_ranges = data.diff_words("the quick fox", "the slow fox", 8)
+  test.assert(marked, "the lines have enough in common")
+  test.assert(#old_ranges >= 1 and #new_ranges >= 1, "both sides have a marked range")
+end
+
+function test_tree_sort_helper_rethrows_the_first_comparator_error(_: test.Context)
+  const nodes = {
+    data.TreeNode { parent = 0, first_child = 2, next_sibling = 0, flags = cui.TREE_HAS_CHILDREN },
+    data.TreeNode { parent = 1, first_child = 0, next_sibling = 3, flags = 0 },
+    data.TreeNode { parent = 1, first_child = 0, next_sibling = 0, flags = 0 },
+  }
+  local calls = 0
+  const first = data.tree_sort(nodes, 1, function (a: integer, b: integer): integer
+    calls = calls + 1
+    test.assert(a >= 2 and a <= 3 and b >= 2 and b <= 3, "comparator nodes are 1-based")
+    return b - a   -- descending
+  end)
+  test.assert(calls >= 1, "the comparator ran")
+  test.assert(first == 1, "the root keeps its place, got " .. first)
+  test.assert(nodes[1].first_child == 3 and nodes[3].next_sibling == 2, "the children were relinked in place")
+  local caught: value = nil
+  do
+    data.tree_sort(nodes, 1, function (_a: integer, _b: integer): integer raise "cmp failed" end)
+  catch
+    caught = error
+  end
+  test.assert(caught == "cmp failed", "the comparator error propagates after the helper returns")
+end
+
+function test_log_buffer_owns_its_storage(_: test.Context)
+  const log = data.LogBuffer(4, 256)
+  log:set_now(5.0)
+  log:append(cui.LOG_INFO, "started")
+  log:append(cui.LOG_WARN, "careful", 6.5)
+  test.assert(log:count() == 2 and log:total() == 2, "two lines")
+  const second? = log:line(2)
+  test.assert(second ~= nil and second.text == "careful" and second.time == 6.5, "line 2 is the warning")
+  test.assert(log:line(3) == nil, "past the end is nil")
+  off.expect_error("data.LogBuffer.new", function () data.LogBuffer(0, 16) end)
+  const ui = off.context()
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    layout.column { ui = u, body = function () data.log_view { ui = u, id = "log", buf = log, height = 120.0 } end }
+  end)
+  log:clear()
+  test.assert(log:count() == 0, "cleared")
+end
+
+--- p3-examples #332: the node lists of TreeTableEvents (`load`, `dropped`) are 1-based like every
+-- other node, so a drop feeds `tree_move` directly.
+--- `code_editor_find` takes `nil` to close the find bar (cui.h:1945).
+function test_code_editor_find_accepts_nil(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const buf = cui.TextBuffer("local x = 1\nlocal y = x\n")
+  off.frames(ui, 2, function (u: cui.Context)
+    data.code_editor { ui = u, id = "ed", buffer = buf, lang = "titan" }
+    data.code_editor_find(u, "ed", "x")
+    data.code_editor_find(u, "ed", nil)
+  end)
+  test.assert(buf:text() == "local x = 1\nlocal y = x\n", "finding and closing leave the text alone")
+end
+
+function test_tree_table_drop_round_trips_through_tree_move(_: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  const nodes = {
+    data.TreeNode { parent = 0, first_child = 2, next_sibling = 0, flags = cui.TREE_HAS_CHILDREN | cui.TREE_OPEN },
+    data.TreeNode { parent = 1, first_child = 0, next_sibling = 3, flags = cui.TREE_HAS_CHILDREN },
+    data.TreeNode { parent = 1, first_child = 0, next_sibling = 4, flags = 0 },
+    data.TreeNode { parent = 1, first_child = 0, next_sibling = 0, flags = 0 },
+  }
+  const names = { "proj", "src", "main.titan", "README" }
+  local area = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  local dropped: {integer} = {}
+  local target, where = 0, 0
+  const body = function (u: cui.Context)
+    const ev = data.tree_table { ui = u, id = "files", columns = { data.GridColumn { title = "Name" } }, nodes = nodes,
+                                 draggable = true, body = function ()
+      while true do
+        const n = data.tree_table_row(u)
+        if n == 0 then break end
+        data.tree_table_name(u, names[n], "")
+      end
+    end }
+    area = u:rect_of(u:make_id("files"))
+    if #ev.dropped > 0 then
+      dropped = ev.dropped
+      target, where = ev.drop_target, ev.drop_where
+    end
+  end
+  off.frames(ui, 3, body)
+  test.assert(area.h > 200.0, "the table has a size")
+  -- CUI's grid: a 40-point header, then 32-point rows in tree order (cui_grid.c:5,499).
+  const x = area.x + 120.0
+  const row = function (n: integer): float return area.y + 40.0 + 32.0 * (n - 1) + 16.0 end
+  -- drag main.titan (node 3) onto the src folder (node 2)
+  ui:input_mouse_move(x, row(3))
+  ui:frame(body)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  ui:frame(body)
+  for step = 1, 12 do
+    ui:input_mouse_move(x, row(3) + (row(2) - row(3)) * step / 12.0)
+    ui:frame(body)
+  end
+  off.frames(ui, 2, body)
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  off.frames(ui, 2, body)
+  test.assert(#dropped == 1 and dropped[1] == 3, "the dropped list names node 3 (1-based), got " ..
+    #dropped .. (#dropped > 0 and (" first " .. dropped[1]) or ""))
+  test.assert(target == 2 and where == cui.TREE_DROP_INSIDE, "dropped inside src, got " .. target .. "/" .. where)
+  const first = data.tree_move(nodes, 1, dropped, target, where)
+  test.assert(first == 1, "the root stays the first top-level node, got " .. first)
+  test.assert(nodes[3].parent == 2 and nodes[2].first_child == 3, "main.titan now lives in src")
+  test.assert(nodes[2].next_sibling == 4, "src is followed by README")
+end

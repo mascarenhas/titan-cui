@@ -1,41 +1,76 @@
-// titan-cui browser gates BW-1..BW-11 (design §9.3) on headless Chromium.
+// titan-cui browser gates BW-1..BW-11 (design §9.3) and the example pages
+// (Phase 3 design §9.1) on headless Chromium.
 //
-//   node tests/browser/run.mjs --images build/<b>/img/www [--shots DIR] [--native-shot PNG]
-//                              [--bindings DIR] [--web DIR] [CASE...]
+//   node tests/browser/run.mjs --images build/<b>/img/www [--web-root build/<b>/www]
+//                              [--shots DIR] [--native-shot PNG] [--bindings DIR]
+//                              [--case ID]...
 //
-// --images   directory holding hello-cui.mjs, todo-cui.mjs, bw-probe.mjs, bw-hud.mjs,
-//            bw-todo-query.mjs, bw-gl_*.mjs (tests/browser/build.sh); served from
-//            the repository root.
-// --bindings directory with the generated *.bindings.mjs (default gen/browser;
-//            the package smoke passes the installed dist/browser/cui).
+// --images    directory holding hello-cui.mjs, todo-cui.mjs, bw-probe.mjs, bw-hud.mjs,
+//             bw-todo-query.mjs, bw-gl_*.mjs (tests/browser/build.sh); served from
+//             the repository root.
+// --web-root  the deployed example pages (`make browser-examples`): <dir>/<example>/
+//             holds the example's image, its examples/web/<example>/ pages and
+//             cui/*.bindings.mjs (default: <images>/../../www).
+// --bindings  directory with the generated *.bindings.mjs (default gen/browser;
+//             the package smoke passes the installed dist/browser/cui).
 // --native-shot  the native headless hello-cui screenshot at scale 1 (BW-2 compares bytes).
-// --web      the staged examples/web page (default: <images>/../web).
-// CASE       run only these cases (names below); default all.
+// --case ID   run only this case (repeatable): the case whose id is ID, or every case
+//             whose id starts with "ID:" (`--case BW-2` runs BW-2:software and
+//             BW-2:native-identity). A --case that selects nothing fails the run.
+//             Default: every case.
 //
 // Needs Node 26+ and $TITAN_CHROME. Every case also asserts BW-9: no console
 // error or warning, no page exception, no renderer crash.
 
 import { Harness, decodePng, pixel, colorCount } from "./harness.mjs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { resolve, relative, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { glCases } from "./gl_cases.mjs";
+import { exampleCases } from "./example_cases.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const args = process.argv.slice(2);
 const opt = name => { const i = args.indexOf(name); if (i < 0) return undefined; const v = args[i + 1]; args.splice(i, 2); return v; };
+const cases = [];
+for (let i = args.indexOf("--case"); i >= 0; i = args.indexOf("--case")) {
+  if (args[i + 1] === undefined) throw new Error("--case needs a case id");
+  cases.push(args[i + 1]);
+  args.splice(i, 2);
+}
 const images = resolve(opt("--images") ?? "build/p2-browser/b/img/www");
 const shots = resolve(opt("--shots") ?? join(dirname(images), "..", "shots"));
 const nativeShot = opt("--native-shot");
 const bindingsDir = resolve(opt("--bindings") ?? join(ROOT, "gen/browser"));
-const webDir = resolve(opt("--web") ?? join(dirname(images), "web"));
-const only = new Set(args);
+const webRoot = resolve(opt("--web-root") ?? join(dirname(dirname(images)), "www"));
+if (args.length) throw new Error(`unknown arguments ${JSON.stringify(args)} (select cases with --case ID)`);
+// Everything the pages load is served from the checkout: refuse directories outside it
+// up front rather than failing every case on an unfetchable module.
+for (const [flag, dir] of [["--images", images], ["--bindings", bindingsDir]]) {
+  if (relative(ROOT, dir).startsWith("..")) throw new Error(`${flag} ${dir} is outside the served checkout ${ROOT}`);
+}
+const selected = new Set();
+const wanted = name => {
+  if (!cases.length) return true;
+  let hit = false;
+  for (const c of cases) if (name === c || name.startsWith(c + ":")) { selected.add(c); hit = true; }
+  return hit;
+};
 
 const url = p => "/" + relative(ROOT, p).split("\\").join("/");
 const image = name => url(join(images, `${name}.mjs`));
 const mod = name => url(join(bindingsDir, `${name}.bindings.mjs`));
 const BASE = mod("cui"), PAGE = mod("cui-page"), PANEL = mod("cui-panel"), CAPTURE = mod("cui-capture"), CLIPBOARD = mod("cui-clipboard");
 const WEBGL = mod("cui-webgl");
+// The deployed example pages (`make browser-examples`), served from the repository root.
+async function deployed(example, file = "index.html") {
+  const path = join(webRoot, example, file);
+  if (relative(ROOT, path).startsWith("..")) throw new Error(`--web-root ${webRoot} is outside the served checkout ${ROOT}`);
+  try { await stat(path); } catch { throw new Error(`no deployed ${example}/${file} under ${webRoot} (make browser-examples)`); }
+  return relative(ROOT, path).split("\\").join("/");
+}
+const webImage = example => url(join(webRoot, example, `${example}.mjs`));
+const webMod = (example, name) => url(join(webRoot, example, "cui", `${name}.bindings.mjs`));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function assert(cond, message) { if (!cond) throw new Error(message); }
@@ -63,7 +98,7 @@ const results = [];
 const h = await Harness.start({ root: ROOT, chrome: process.env.TITAN_CHROME });
 
 async function run(name, fn) {
-  if (only.size && !only.has(name) && !only.has(name.split(":")[0])) return;
+  if (!wanted(name)) return;
   const pages = [];
   const open = async (config, view) => { const p = await h.open("tests/browser/page.html", config, view); pages.push(p); return p; };
   const t0 = Date.now();
@@ -242,10 +277,13 @@ function diffPixels(a, b, x0, y0, x1, y1) {
   }
   return n;
 }
+// From the deployed layout (`make browser-examples`): the page's own image and bindings copies.
 await run("BW-6:todo-opfs", async open => {
+  await deployed("todo-cui");
   const dir = `todo-cui-test-${Date.now()}`;
   const vfs = { mounts: { "/data": { backend: "opfs", directory: dir } } };
-  const cfg = { image: image("todo-cui"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["--db", "/data/todo.sqlite3"], vfs };
+  const modules = ["cui", "cui-webgl", "cui-page"].map(m => webMod("todo-cui", m));
+  const cfg = { image: webImage("todo-cui"), modules, mount: "page", container: "viewport", args: ["--db", "/data/todo.sqlite3"], vfs };
   const first = await open(cfg, { width: 520, height: 640 });
   await first.waitFor("window.__cui && window.__cui.status === 'running'", 30000);
   await sleep(1500);
@@ -413,9 +451,9 @@ await run("BW-11:authority", async open => {
   return `screenshot refused (${e.slice(0, 60)}…); ownerDocument refused (${d.slice(0, 60)}…)`;
 });
 
-// examples/web/index.html as deployed: default import, confined panel, OPFS.
-await run("BW-web:example-page", async () => {
-  const page = await h.open(relative(ROOT, join(webDir, "index.html")).split("\\").join("/"), {}, { width: 520, height: 640 });
+// examples/web/todo-cui/index.html as deployed: default import, confined panel, OPFS.
+await run("BW-web:todo-cui", async () => {
+  const page = await h.open(await deployed("todo-cui"), {}, { width: 520, height: 640 });
   try {
     await sleep(4000);
     const img = await page.screenshot(join(shots, "examples-web-todo-cui.png"));
@@ -505,8 +543,11 @@ await run("BW-P2C6:retire", async open => {
 });
 
 await glCases({ run, image, mod, shots, sleep, assert, out, rectOf, colorCount, pixel, url });
+await exampleCases({ run, h, deployed, webImage, webMod, shots, sleep, assert, out, rectOf, colorCount, pixel, decodePng });
 
 await h.close();
 const failed = results.filter(r => !r.ok);
+const unmatched = cases.filter(c => !selected.has(c));
+for (const c of unmatched) console.log(`FAIL --case ${c}: no such case`);
 console.log(`\n${results.length - failed.length}/${results.length} browser gates passed`);
-process.exitCode = failed.length ? 1 : 0;
+process.exitCode = failed.length || unmatched.length ? 1 : 0;

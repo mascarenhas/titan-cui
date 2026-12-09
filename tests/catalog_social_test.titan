@@ -1,0 +1,50 @@
+--- Generated cui.social scope families: a pointer C keeps until the scope's end is reported by
+-- the end (carousel's index, binding addendum §4.10), and an `always` family with an end payload.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local social = import "cui.social"
+local test = import "test"
+local off = import "support.offscreen"
+local scopes = import "support.scopes"
+
+function test_carousel_reports_its_index_at_the_end(_: test.Context)
+  const ui = off.context(640, 400)
+  defer ui:close()
+  off.frames(ui, 2, function (u: cui.Context)
+    const built, index = social.carousel { ui = u, id = "tour", count = 3, index = 2, body = function ()
+      for k = 1, 3 do social.carousel_slide(u, function () controls.label(u, "slide " .. k) end) end
+    end }
+    test.assert(built, "the carousel builds")
+    test.assert(index == 2, "the kept index comes back from the end, got " .. index)
+    test.assert(scopes.depth(u) == 0, "every scope popped")
+  end)
+  ui:frame(function (u: cui.Context)
+    test.assert(social.begin_carousel { ui = u, id = "tour", count = 3, index = 3 }, "the pair form builds")
+    social.carousel_slide(u, function () controls.label(u, "only") end)
+    test.assert(social.end_carousel(u) == 3, "end_carousel reports the index")
+  end)
+end
+
+function test_card_stack_end_payload_and_body_error(_: test.Context)
+  const ui = off.context(640, 400)
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    const swiped = social.card_stack { ui = u, id = "stack", count = 2, body = function ()
+      social.card_stack_item(u, 0, function () controls.label(u, "top") end)
+      social.card_stack_item(u, 1, function () controls.label(u, "next") end)
+    end }
+    test.assert(swiped == 0, "no swipe, got " .. swiped)
+  end)
+  local caught: value = nil
+  do
+    ui:frame(function (u: cui.Context)
+      social.card_stack { ui = u, id = "stack", count = 1, body = function () raise "body failed" end }
+    end)
+  catch
+    caught = error
+  end
+  test.assert(caught == "body failed", "the body error wins")
+  test.assert(scopes.depth(ui) == 0, "the stack popped")
+  ui:frame(function (u: cui.Context) controls.label(u, "next frame") end)
+end

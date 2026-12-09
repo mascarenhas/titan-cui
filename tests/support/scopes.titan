@@ -1,0 +1,270 @@
+--- Test-only scope families built on titan-cui's private scope-stack and callback protocol
+-- (`import "cui.titan"`), shaped exactly like the generated families (I-1): a callback-capable
+-- manual family over `cui_tree_table_begin_ex`/`_end` that borrows its node array and copies the
+-- flags back at end, an `if_true` family (`cui_popover`), a C-free `probe` family for pure stack
+-- checks, and a helper (`cui_tree_sort`). Callbacks CUI would make during begin or end are
+-- simulated by calling the trampoline inside the same publication, as cbwidgets does.
+-- @module support.scopes
+local cui = import "cui.titan"
+
+--- A tree node, in CUI's C layout (`-1` = none).
+record Node
+  parent: integer
+  first_child: integer
+  next_sibling: integer
+  flags: integer
+end
+
+--- The table's keyboard node, a value-form in/out record (C reads it at begin, writes it at end).
+record Cursor
+  node: integer
+end
+
+local c_ends = 0
+
+--- C `cui_tree_table_end` calls made by this fixture so far (exactly-once checks).
+-- @return Count.
+function tree_table_c_ends(): integer
+  return c_ends
+end
+
+local function copy_in(raw: foreign *cui_ctx, op: string, nodes: {Node}): foreign *cui_tree_node
+  const n = #nodes
+  if n == 0 then return nil end
+  const c = cui.arena_alloc(raw, cui.check_extent(op, "nodes", n, foreign cui_tree_node.sizeof)) as foreign *cui_tree_node
+  for i = 1, n do
+    const node = nodes[i]
+    c[i - 1].parent = node.parent
+    c[i - 1].first_child = node.first_child
+    c[i - 1].next_sibling = node.next_sibling
+    c[i - 1].flags = node.flags
+  end
+  return c
+end
+
+--- Open a tree table that borrows `nodes` until `end_tree_table`.
+-- @param ui Context with an open frame.
+-- @param id Table id.
+-- @param nodes Nodes (borrowed; flags are copied back at end).
+-- @param cursor Keyboard node (value form: read at begin, copied back at end).
+-- @param label Type-ahead label closure (1-based node numbers).
+-- @param fail_begin Make CUI call `label` for node 1 inside begin (a begin-time callback).
+function begin_tree_table(ui: cui.Context, id: string, nodes: {Node}, cursor: Cursor?,
+                          label: (function(integer): string)?, fail_begin: boolean)
+  const op = "test.begin_tree_table"
+  const e = cui.scope_reserve(ui, "tree_table", op)
+  const raw = cui.raw_of(ui)
+  const key = cui.cstr(raw, op, id)
+  cui.scope_borrow(ui, e, op, "nodes", nodes)
+  const c_nodes = copy_in(raw, op, nodes)
+  const n = #nodes
+  -- The arena block end reads back: [0] the nodes, [1] the cursor slot.
+  const block = cui.arena_alloc(raw, 2 * foreign (*void).sizeof) as foreign *(*void)
+  block[0] = c_nodes as foreign *void
+  local cursor_ptr: foreign *int = nil
+  if cursor ~= nil then
+    cursor_ptr = cui.arena_alloc(raw, foreign int.sizeof) as foreign *int
+    cursor_ptr[0] = cursor.node
+    block[1] = cursor_ptr as foreign *void
+    e.targets[1] = cursor
+  end
+  e.slot = block as foreign *void
+  local user: foreign *void = nil
+  if label ~= nil then user = cui.tree_user(ui, label, nil) end
+  const cols = cui.arena_alloc(raw, foreign cui_grid_column.sizeof) as foreign *cui_grid_column
+  cols[0].title = cui.cstr(raw, op, "Name")
+  cui.host_begin(ui)
+  cui.publish(ui, function ()
+    local o = foreign cui_tree_table_opts.new()
+    o.cursor = cursor_ptr
+    if user ~= nil then
+      o.label = cui.tree_label_tramp
+      o.user = user
+    end
+    ffi.cui_tree_table_begin_ex(raw, key, cols, 1, c_nodes, n, o)
+    if fail_begin and user ~= nil then cui.tree_label_tramp(user, 0) end
+  end)
+  cui.scope_opened(ui, e, true)
+  if cui.latched(ui) then
+    -- Protected C end, once. CUI's end may call back too (the drag ghost's label): after the
+    -- failure that callback is refused, so it neither runs nor masks the primary error.
+    cui.publish(ui, function ()
+      ffi.cui_tree_table_end(raw)
+      if user ~= nil then cui.tree_label_tramp(user, 0) end
+    end)
+    c_ends = c_ends + 1
+    cui.scope_abort(ui, e)
+    cui.rethrow(ui)
+  end
+end
+
+--- Build every row the table shows (names by 1-based node number).
+-- @param ui Context.
+-- @param names Row names.
+function tree_table_rows(ui: cui.Context, names: {string})
+  const raw = cui.raw_of(ui)
+  cui.scope_check(ui, "tree_table", "test.tree_table_rows")
+  cui.host_begin(ui)
+  cui.publish(ui, function ()
+    while true do
+      const node = ffi.cui_tree_table_row(raw)
+      if node < 0 then break end
+      ffi.cui_tree_table_name(raw, names[node + 1], nil)
+    end
+  end)
+  cui.rethrow(ui)
+end
+
+local function close_tree_table(ui: cui.Context, end_label: (function(integer): string)?, finish: boolean): boolean
+  const op = "test.end_tree_table"
+  const raw = cui.raw_of(ui)
+  const e = cui.scope_end(ui, "tree_table", op)
+  local user: foreign *void = nil
+  if end_label ~= nil then user = cui.tree_user(ui, end_label, nil) end
+  local changed = false
+  cui.host_begin(ui)
+  cui.publish(ui, function ()
+    const ev = ffi.cui_tree_table_end(raw)
+    changed = ev.selection_changed
+    if user ~= nil then cui.tree_label_tramp(user, 0) end
+  end)
+  c_ends = c_ends + 1
+  const block = e.slot as foreign *(*void)
+  const borrowed? = cui.scope_borrowed(e, 1)
+  if borrowed ~= nil then
+    const view: {value} = borrowed
+    const nodes = view as {Node}
+    const c = block[0] as foreign *cui_tree_node
+    for i = 1, #nodes do
+      const flags: integer = c[i - 1].flags
+      nodes[i].flags = flags
+    end
+  end
+  const target = e.targets[1]
+  if target ~= nil then
+    const cursor_ptr = block[1] as foreign *int
+    const node: integer = cursor_ptr[0]
+    const cursor = target as Cursor
+    cursor.node = node
+  end
+  if finish then cui.scope_finish(e, op) else cui.scope_release(e) end
+  return changed
+end
+
+--- Close the innermost tree table: C end exactly once, flags copied back unless the nodes array
+-- changed while borrowed, then a borrow violation, then the first latched callback error.
+-- @param ui Context.
+-- @param end_label A label closure CUI calls inside end (simulates the drag ghost's label).
+-- @return Whether the selection changed.
+function end_tree_table(ui: cui.Context, end_label: (function(integer): string)?): boolean
+  const changed = close_tree_table(ui, end_label, true)
+  cui.rethrow(ui)
+  return changed
+end
+
+--- Closure form of the tree table.
+-- @return Whether the selection changed.
+function tree_table(ui: cui.Context, id: string, nodes: {Node}, body: function(), cursor: Cursor?,
+                    label: (function(integer): string)?, fail_begin: boolean,
+                    end_label: (function(integer): string)?): boolean
+  begin_tree_table(ui, id, nodes, cursor, label, fail_begin)
+  local ok = false
+  local changed = false
+  do
+    const gen = cui.enter_scope(ui)
+    defer do
+      cui.leave_scope(ui, gen)
+      changed = close_tree_table(ui, end_label, ok)
+    end
+    body()
+    ok = true
+  end
+  cui.rethrow(ui)
+  return changed
+end
+
+--- `if_true` family: a popover, open only while toggled open.
+-- @return Whether it is open (then pair with `end_popover`).
+function begin_popover(ui: cui.Context, id: string): boolean
+  const op = "test.begin_popover"
+  const e = cui.scope_reserve(ui, "popover", op)
+  const raw = cui.raw_of(ui)
+  const open = ffi.cui_popover_begin(raw, cui.cstr(raw, op, id), nil)
+  cui.scope_opened(ui, e, open)
+  return open
+end
+
+--- Close the innermost open popover.
+function end_popover(ui: cui.Context)
+  const raw = cui.raw_of(ui)
+  const e = cui.scope_end(ui, "popover", "test.end_popover")
+  ffi.cui_popover_end(raw)
+  cui.scope_finish(e, "test.end_popover")
+end
+
+--- Closure form: `body` runs only while the popover is open.
+-- @return Whether it was open.
+function popover(ui: cui.Context, id: string, body: function()): boolean
+  if not begin_popover(ui, id) then return false end
+  const gen = cui.enter_scope(ui)
+  defer do
+    cui.leave_scope(ui, gen)
+    end_popover(ui)
+  end
+  body()
+  return true
+end
+
+--- A C-free family for pure stack checks.
+function begin_probe(ui: cui.Context)
+  cui.scope_opened(ui, cui.scope_reserve(ui, "probe", "test.begin_probe"), true)
+end
+
+--- Close the innermost probe.
+function end_probe(ui: cui.Context)
+  cui.raw_of(ui)
+  cui.scope_finish(cui.scope_end(ui, "probe", "test.end_probe"), "test.end_probe")
+end
+
+--- Reserve a probe entry and borrow `items` twice on it (raises on the second borrow).
+function borrow_twice(ui: cui.Context, items: {Node})
+  const e = cui.scope_reserve(ui, "probe", "test.borrow_twice")
+  cui.scope_borrow(ui, e, "test.borrow_twice", "first", items)
+  cui.scope_borrow(ui, e, "test.borrow_twice", "second", items)
+  cui.scope_opened(ui, e, true)
+end
+
+--- Open scopes on `ui` (the stack depth).
+function depth(ui: cui.Context): integer
+  return ui.scope_depth
+end
+
+--- `cui_tree_sort` as a helper view: sorts every sibling list by `cmp` (1-based node numbers),
+-- copies the relinked nodes back, and returns the new first top-level node (C index).
+function tree_sort(nodes: {Node}, root: integer, cmp: function(integer, integer): integer): integer
+  const op = "test.tree_sort"
+  cui.helper_begin(op)
+  const n = #nodes
+  const c: owned cui_tree_node[] = foreign cui_tree_node.new_array(n)
+  for i = 1, n do
+    const node = nodes[i]
+    c[i - 1].parent = node.parent
+    c[i - 1].first_child = node.first_child
+    c[i - 1].next_sibling = node.next_sibling
+    c[i - 1].flags = node.flags
+  end
+  defer cui.helper_end()
+  const user = cui.compare_user(cmp)
+  local r = 0
+  cui.helper_publish(function () r = ffi.cui_tree_sort(c, n, root, cui.compare_tramp, user) end)
+  for i = 1, n do
+    const parent: integer = c[i - 1].parent
+    const first: integer = c[i - 1].first_child
+    const next: integer = c[i - 1].next_sibling
+    nodes[i].parent = parent
+    nodes[i].first_child = first
+    nodes[i].next_sibling = next
+  end
+  cui.helper_rethrow(op)
+  return r
+end

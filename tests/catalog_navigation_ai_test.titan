@@ -1,0 +1,47 @@
+--- Generated cui.navigation and cui.ai: an end-only family (menu_bar), an if_true menu refused
+-- while closed, a scope begin that raises before C begin, and a helper with an output buffer.
+
+local cui = import "cui"
+local ai = import "cui.ai"
+local controls = import "cui.controls"
+local navigation = import "cui.navigation"
+local test = import "test"
+local off = import "support.offscreen"
+local scopes = import "support.scopes"
+
+function test_closed_menu_inside_a_live_menu_bar(_: test.Context)
+  const ui = off.context(640, 400)
+  defer ui:close()
+  local ran = false
+  off.frames(ui, 2, function (u: cui.Context)
+    navigation.menu_bar { ui = u, id = "bar", body = function ()
+      const open = navigation.menu_bar_menu { ui = u, label = "File", body = function () ran = true end }
+      test.assert(not open, "a closed menu is refused")
+      test.assert(scopes.depth(u) == 1, "only the bar is open")
+    end }
+    test.assert(scopes.depth(u) == 0, "the bar popped")
+  end)
+  test.assert(not ran, "the closed menu body never ran")
+end
+
+function test_failing_begin_and_clean_next_frame(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    navigation.status_bar { ui = u, id = "status", body = function ()
+      off.expect_error("ai.reasoning", function () ai.begin_reasoning(u, "bad\0id", true) end)
+      test.assert(scopes.depth(u) == 1, "the failed begin left only the status bar")
+      navigation.status_bar_text { ui = u, text = "ready" }
+    end }
+  end)
+  ui:frame(function (u: cui.Context)
+    ai.reasoning { ui = u, id = "r", thinking = false, body = function () controls.label(u, "thought") end }
+  end)
+end
+
+function test_voice_resample_writes_columns(_: test.Context)
+  const n, out = ai.voice_resample({ 0.1, 0.9, 0.2, 0.4 }, 2)
+  test.assert(n == 2 and #out == 2, "two columns, got " .. n)
+  test.assert(out[1] > 0.89 and out[2] > 0.39, "the loudest level of each stretch")
+  off.expect_error("ai.voice_resample", function () ai.voice_resample({ 0.5 }, -1) end)
+end

@@ -1,0 +1,121 @@
+--- Helper views (no `cui_ctx *`, design §4.14) and their callback guard (binding addendum §2.2):
+-- 1-based comparisons, refused nested helpers, refused Context use from a helper callback, and
+-- the original error re-raised after the C call completed.
+
+local cui = import "cui"
+local layout = import "cui.layout"
+local test = import "test"
+local off = import "support.offscreen"
+local scopes = import "support.scopes"
+
+-- Three top-level siblings 1 -> 2 -> 3 (C: 0 -> 1 -> 2).
+local function siblings(): {scopes.Node}
+  return { scopes.Node(-1, -1, 1, 0), scopes.Node(-1, -1, 2, 0), scopes.Node(-1, -1, -1, 0) }
+end
+
+local function order(nodes: {scopes.Node}, root: integer): string
+  local s = ""
+  local n = root
+  while n >= 0 do
+    s = s .. (n + 1)
+    n = nodes[n + 1].next_sibling
+  end
+  return s
+end
+
+local function operation_of(err: value): string
+  if err is cui.Error then return (err as cui.Error).operation end
+  return "<not a cui.Error>"
+end
+
+function test_compare_sees_1_based_nodes_and_sorts_stably(_: test.Context)
+  const nodes = siblings()
+  local seen_min = 99
+  local seen_max = -99
+  const root = scopes.tree_sort(nodes, 0, function (a: integer, b: integer): integer
+    if a < seen_min then seen_min = a end
+    if b < seen_min then seen_min = b end
+    if a > seen_max then seen_max = a end
+    if b > seen_max then seen_max = b end
+    return b - a -- descending
+  end)
+  test.assert(seen_min == 1 and seen_max == 3, "compare saw nodes 1..3, got " .. seen_min .. ".." .. seen_max)
+  test.assert(order(nodes, root) == "321", "sorted descending, got " .. order(nodes, root))
+end
+
+function test_nested_helper_call_is_refused_and_reported(_: test.Context)
+  const nodes = siblings()
+  local inner_error: value = nil
+  local caught: value = nil
+  local calls = 0
+  do
+    scopes.tree_sort(nodes, 0, function (a: integer, b: integer): integer
+      calls = calls + 1
+      do
+        scopes.tree_sort(siblings(), 0, function (x: integer, y: integer): integer return x - y end)
+      catch
+        inner_error = error
+        raise error, traceback
+      end
+      return a - b
+    end)
+  catch
+    caught = error
+  end
+  test.assert(operation_of(inner_error) == "callback.reentry", "the nested helper call was refused")
+  test.assert(caught == inner_error, "the original error is re-raised after the sort completed")
+  test.assert(calls == 1, "no compare ran after the failure (later calls are refused), got " .. calls)
+  test.assert(order(nodes, 0) == "123", "equal (refused) comparisons keep the stable order")
+  -- The guard is gone afterwards.
+  test.assert(order(nodes, scopes.tree_sort(nodes, 0, function (a: integer, b: integer): integer return a - b end))
+    == "123", "a later helper call works")
+end
+
+function test_helper_callback_cannot_touch_a_captured_idle_context(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local caught: value = nil
+  do
+    scopes.tree_sort(siblings(), 0, function (a: integer, b: integer): integer
+      ui:begin_frame() -- an idle offscreen Context the closure captured
+      return a - b
+    end)
+  catch
+    caught = error
+  end
+  test.assert(operation_of(caught) == "callback.reentry", "a frame transition from a helper callback raises")
+  test.assert(not ui:is_closed(), "the Context is untouched")
+  ui:frame(function (u: cui.Context) layout.column { ui = u, body = function () end } end)
+  test.assert(#ui:render_rgba() > 0, "and fully usable afterwards")
+end
+
+function test_helper_callback_cannot_build_widgets_in_an_open_frame(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local caught: value = nil
+  local queried = 0.0
+  ui:frame(function (u: cui.Context)
+    do
+      scopes.tree_sort(siblings(), 0, function (a: integer, b: integer): integer
+        queried = u:dpi_scale() -- queries stay allowed
+        layout.begin_column(u)
+        return a - b
+      end)
+    catch
+      caught = error
+    end
+    test.assert(scopes.depth(u) == 0, "the refused begin pushed nothing")
+  end)
+  test.assert(operation_of(caught) == "callback.reentry", "a widget call from a helper callback raises")
+  test.assert(queried == 1.0, "the query ran")
+end
+
+function test_helper_failure_keeps_its_value_and_trace(_: test.Context)
+  local caught: value = "untouched"
+  do
+    scopes.tree_sort(siblings(), 0, function (_a: integer, _b: integer): integer raise false end)
+  catch
+    caught = error
+  end
+  test.assert(caught == false, "raise false comes back as false")
+end

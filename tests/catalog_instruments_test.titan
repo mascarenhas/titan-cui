@@ -1,0 +1,160 @@
+--- Generated cui.instruments bindings over real CUI calls: in/out arrays with a capacity,
+-- axis-label callbacks at paint time, 1-based indexes, printf-format and capacity preflight.
+
+local cui = import "cui"
+local gc = import "gc"
+local instruments = import "cui.instruments"
+local icons = import "cui.icons"
+local layout = import "cui.layout"
+local theme = import "cui.theme"
+local test = import "test"
+local off = import "support.offscreen"
+
+function test_event_track_keeps_times_and_selection(_: test.Context)
+  const ui = off.context(640, 240)
+  defer ui:close()
+  const times: {float} = { 8.0, 10.75, 12.25 }
+  local selected = 2
+  local result: instruments.EventTrackResult? = nil
+  off.frames(ui, 3, function (u: cui.Context)
+    layout.column { ui = u, pad = 16.0, body = function ()
+      const r, s = instruments.event_track { ui = u, id = "cups", times = times, capacity = 12, min = 6.0, max = 24.0,
+                                             selected = selected }
+      selected = s
+      result = r
+    end }
+  end)
+  test.assert(#times == 3, "the times came back with their count, got " .. #times)
+  test.assert(times[1] == 8.0 and times[2] == 10.75 and times[3] == 12.25, "the times came back unchanged")
+  test.assert(selected == 2, "the selection is 1-based and round-trips, got " .. selected)
+  const r? = result
+  test.assert(r ~= nil and not r.changed and r.added == 0 and r.removed == 0, "no edit: nothing added or removed")
+end
+
+function test_event_track_capacity_preflight(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const times: {float} = { 1.0, 2.0, 3.0 }
+  off.expect_error("instruments.event_track", function ()
+    ui:frame(function (u: cui.Context)
+      instruments.event_track { ui = u, id = "t", times = times, capacity = 2, min = 0.0, max = 4.0 }
+    end)
+  end)
+  off.expect_error("instruments.event_track", function ()
+    ui:frame(function (u: cui.Context)
+      instruments.event_track { ui = u, id = "t", times = {}, capacity = -1, min = 0.0, max = 4.0 }
+    end)
+  end)
+  test.assert(#times == 3 and times[3] == 3.0, "a refused call never touched the array")
+  ui:frame(function (u: cui.Context)
+    instruments.event_track { ui = u, id = "t", times = times, capacity = 3, min = 0.0, max = 4.0 }
+  end)
+end
+
+function test_dot_chart_labels_run_while_painting(_: test.Context)
+  const ui = off.context(900, 400)
+  defer ui:close()
+  local labels = 0
+  local hovered = -1
+  const series: {instruments.DotSeries} = {
+    { values = { 1.0, 3.0, 2.0, 5.0, 4.0, 6.0 }, name = "caffeine" },
+    { values = { 0.0, 1.0, 1.0, 2.0, 2.0, 3.0 }, name = "limit", accent = true },
+  }
+  off.frames(ui, 2, function (u: cui.Context)
+    layout.column { ui = u, pad = 16.0, body = function ()
+      const r = instruments.dot_chart { ui = u, id = "mg", series = series, count = 6, height = 200.0,
+                                        x_min = 0.0, x_max = 6.0, x_units = cui.AXIS_NUMBER,
+                                        x_label = function (x: float): string labels = labels + 1; return "h" .. x end,
+                                        value_label = function (v: float): string labels = labels + 1; return v .. " mg" end }
+      hovered = r.hovered
+    end }
+  end)
+  test.assert(labels > 0, "the label callbacks ran")
+  test.assert(hovered == 0, "no hover is 0 (CUI's -1, 1-based), got " .. hovered)
+  test.assert(off.count_foreground(ui:render_rgba(), theme.resolve(ui, cui.COLOR_BACKGROUND), 2) > 0, "the chart drew")
+end
+
+function test_dot_chart_checks_series_and_format(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  off.expect_error("instruments.dot_chart", function ()   -- each series holds `count` values
+    ui:frame(function (u: cui.Context)
+      instruments.dot_chart { ui = u, id = "c", series = { { values = { 1.0, 2.0 } } }, count = 3 }
+    end)
+  end)
+  off.expect_error("instruments.dot_chart", function ()   -- the value format prints one double
+    ui:frame(function (u: cui.Context)
+      instruments.dot_chart { ui = u, id = "c", series = { { values = { 1.0 } } }, count = 1, format = "%s" }
+    end)
+  end)
+  local raised: value = nil
+  do
+    ui:frame(function (u: cui.Context)
+      instruments.dot_chart { ui = u, id = "c", series = { { values = { 1.0, 2.0 } } }, count = 2,
+                              x_label = function (_: float): string raise "label failed" end }
+    end)
+  catch
+    raised = error
+  end
+  test.assert(raised == "label failed", "a label callback's error is raised after the call")
+  ui:frame(function (u: cui.Context)   -- the next frame is clean
+    instruments.dot_chart { ui = u, id = "c", series = { { values = { 1.0, 2.0 } } }, count = 2 }
+  end)
+end
+
+function test_toolbar_radio_index_is_one_based(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local index = 2
+  local changed_seen = false
+  off.frames(ui, 2, function (u: cui.Context)
+    instruments.toolbar_group(u, function ()
+      const changed, i = instruments.toolbar_radio { ui = u, id = "tool", icons = { icons.PLUS, icons.MINUS, icons.X },
+                                                     index = index, labels = { "Add", "Remove", "Close" } }
+      index = i
+      changed_seen = changed_seen or changed
+    end)
+  end)
+  test.assert(index == 2 and not changed_seen, "the index round-trips 1-based, got " .. index)
+  off.expect_error("instruments.toolbar_radio", function ()   -- labels are parallel to icons
+    ui:frame(function (u: cui.Context)
+      instruments.toolbar_radio { ui = u, id = "tool", icons = { icons.PLUS }, labels = { "a", "b" } }
+    end)
+  end)
+end
+
+function test_readout_and_dot_display_draw(_: test.Context)
+  const ui = off.context(480, 200)
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    layout.column { ui = u, pad = 16.0, gap = 8.0, body = function ()
+      instruments.readout { ui = u, label = "Peak", value = "201", unit = "mg", detail = "at 13:00" }
+      instruments.dot_display { ui = u, text = "11:00", pitch = 3.0 }
+    end }
+  end)
+  test.assert(off.count_foreground(ui:render_rgba(), theme.resolve(ui, cui.COLOR_BACKGROUND), 2) > 0, "both drew")
+end
+
+--- Binding addendum §6: a warmed call that fills `into` allocates nothing on the Titan heap
+-- (its marshalling lives in the frame arena). The exact byte count is logged.
+function test_into_form_allocates_nothing_when_warm(t: test.Context)
+  const ui = off.context(640, 300)
+  defer ui:close()
+  const series = { instruments.DotSeries { values = { 1.0, 3.0, 2.0, 5.0 }, name = "mg" } }
+  const into = instruments.DotChartResult { hovered = 0, x = 0.0, value = 0.0, clicked = false }
+  ui:begin_frame()
+  for _ = 1, 8 do   -- warm: first-use allocations (state, arena growth) happen here
+    instruments.dot_chart { ui = ui, id = "warm", series = series, count = 4, height = 120.0, into = into }
+  end
+  gc.collect()
+  gc.pause()
+  const before = gc.count()
+  for _ = 1, 64 do
+    instruments.dot_chart { ui = ui, id = "warm", series = series, count = 4, height = 120.0, into = into }
+  end
+  const after = gc.count()
+  gc.resume()
+  ui:end_frame()
+  t:log("dot_chart into: " .. (after - before) .. " bytes over 64 warm calls")
+  test.assert(after - before == 0, "a warmed into-form call allocates nothing, got " .. (after - before) .. " bytes")
+end

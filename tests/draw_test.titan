@@ -186,27 +186,47 @@ function test_raising_paint_propagates_from_end_frame(_: test.Context)
   test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 50), RED, 2), "the next frame paints normally")
 end
 
--- Clips left pushed by a raising paint are popped; they never clip an independent canvas.
+-- Clips left pushed by a paint are popped when it returns or raises; they never clip an
+-- independent canvas.
 function test_clips_are_owned_by_their_paint(_: test.Context)
   const ui = off.context()
   defer ui:close()
   local extra = "none"
+  ui:frame(function (u: cui.Context)
+    draw.canvas(u, "a", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, _w: float, _h: float)
+      d:push_clip(0.0, 0.0, 1.0, 1.0) -- left pushed: popped when this paint returns
+    end)
+    draw.canvas(u, "b", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
+      d:rect(0.0, 0.0, w, h, RED)
+      do d:pop_clip() catch extra = (error as cui.Error).operation end
+    end)
+  end)
+  test.assert(extra == "draw.clip", "an unmatched pop_clip raises draw.clip, got " .. extra)
+  test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 150), RED, 2), "the second canvas is not clipped")
+  -- A paint that raises with a clip pushed: later paints of that frame are refused (design §4.7),
+  -- and the next frame paints unclipped.
+  local later = false
   do
     ui:frame(function (u: cui.Context)
       draw.canvas(u, "a", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, _w: float, _h: float)
         d:push_clip(0.0, 0.0, 1.0, 1.0)
         raise "leave the clip pushed"
       end)
-      draw.canvas(u, "b", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
-        d:rect(0.0, 0.0, w, h, RED)
-        do d:pop_clip() catch extra = (error as cui.Error).operation end
+      draw.canvas(u, "b", cui.px(100.0), cui.px(100.0), function (_: draw.DrawList, _w: float, _h: float)
+        later = true
       end)
     end)
   catch
     test.assert(error == "leave the clip pushed", "the first paint's error propagates")
   end
-  test.assert(extra == "draw.clip", "an unmatched pop_clip raises draw.clip, got " .. extra)
-  test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 150), RED, 2), "the second canvas is not clipped")
+  test.assert(not later, "a paint after the failure did not run")
+  ui:frame(function (u: cui.Context)
+    draw.canvas(u, "a", cui.px(100.0), cui.px(100.0), nil, false, false)
+    draw.canvas(u, "b", cui.px(100.0), cui.px(100.0), function (d: draw.DrawList, w: float, h: float)
+      d:rect(0.0, 0.0, w, h, RED)
+    end)
+  end)
+  test.assert(off.near(off.pixel(ui:render_rgba(), 480, 50, 150), RED, 2), "the next frame paints unclipped")
 end
 
 -- P1D-5: textures closed during a frame live until nothing reads that frame's draw data.

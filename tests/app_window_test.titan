@@ -298,6 +298,40 @@ function test_window_dimensions_validated(_: test.Context)
   test.assert(not window:is_closed(), "rejected sizes leave the App open")
 end
 
+-- Design §2.6: window material, title bar and placement methods on a live App.
+function test_window_material_and_placement(_: test.Context)
+  const window = create_app("placement", 300, 200)
+  defer window:close()
+  settle(window, 2, label_body)
+  test.assert(window:backdrop() == app.BACKDROP_NONE, "no material was requested")
+  window:set_backdrop_opacity(128)
+  test.assert(window:backdrop_opacity() == 128, "the opacity is kept for a later translucent switch")
+  off.expect_error("app.set_backdrop_opacity", function () window:set_backdrop_opacity(256) end)
+  off.expect_error("app.set_backdrop_opacity", function () window:set_backdrop_opacity(-1) end)
+  test.assert(window:backdrop_opacity() == 128, "a refused opacity changes nothing")
+  test.assert(not window:custom_title_bar(), "the system draws the title bar")
+  test.assert(not window:set_custom_title_bar(true) and not window:custom_title_bar(),
+    "a custom title bar is Windows-only")
+  off.expect_error("app.set_position", function () window:set_position(1 << 40, 0) end)
+  window:set_position(40, 30)
+  settle(window, 2, label_body)
+  const p = window:placement()
+  if window:backend() == "wayland" then
+    -- the compositor decides: cage (the test compositor) maximizes every window
+    test.assert(p.state == app.WINDOW_NORMAL or p.state == app.WINDOW_MAXIMIZED,
+      "a normal or compositor-maximized window, got state " .. p.state)
+    test.assert(not p.has_position, "Wayland windows cannot place themselves") -- cage also sizes them
+  else
+    test.assert(p.state == app.WINDOW_NORMAL, "a normal window, got state " .. p.state)
+    test.assert(p.width == 300 and p.height == 200, "the normal size, got " .. p.width .. "x" .. p.height)
+  end
+  if window:backend() == "headless" then
+    test.assert(p.has_position and p.x == 40 and p.y == 30, "headless keeps the requested place")
+  end
+  window:close()
+  off.expect_error("app.closed", function () window:placement() end)
+end
+
 -- P1C-2: a closure scope body cannot end, capture, or close the App's frame.
 function test_app_transitions_refused_inside_scopes(_: test.Context)
   const window = create_app("scopes")

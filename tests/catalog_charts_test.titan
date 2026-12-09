@@ -1,0 +1,133 @@
+--- Generated cui.charts bindings over real CUI calls: record arrays, grid extents with
+-- stepwise overflow guards, parallel labels, 1-based link indexes and format preflight.
+
+local cui = import "cui"
+local charts = import "cui.charts"
+local layout = import "cui.layout"
+local theme = import "cui.theme"
+local test = import "test"
+local off = import "support.offscreen"
+
+local function drew(ui: cui.Context): boolean
+  return off.count_foreground(ui:render_rgba(), theme.resolve(ui, cui.COLOR_BACKGROUND), 2) > 0
+end
+
+function test_line_and_bar_charts_draw_series(_: test.Context)
+  const ui = off.context(640, 480)
+  defer ui:close()
+  const series: {charts.Series} = {
+    { name = "reads", values = { 3.0, 5.0, 4.0, 7.0, 6.0 } },
+    { name = "writes", values = { 1.0, 2.0, 2.0, 3.0, 2.5 }, color = cui.rgb(0x7747ff) },
+  }
+  ui:frame(function (u: cui.Context)
+    layout.column { ui = u, pad = 16.0, gap = 8.0, body = function ()
+      charts.line_chart { ui = u, id = "l", series = series, height = 180.0, labels = { "m", "t", "w", "t", "f" },
+                          annotations = { { kind = cui.ANNOTATION_X, x = 2.0, label = "deploy" } } }
+      charts.bar_chart { ui = u, id = "b", series = series, height = 180.0, stacked = true }
+    end }
+  end)
+  test.assert(drew(ui), "the charts drew")
+end
+
+function test_heatmap_extent_and_overflow_guards(_: test.Context)
+  const ui = off.context(480, 320)
+  defer ui:close()
+  local hovered = -1
+  ui:frame(function (u: cui.Context)
+    hovered = charts.heatmap { ui = u, id = "h", values = { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 }, rows = 2, cols = 3,
+                               row_labels = { "a", "b" }, col_labels = { "x", "y", "z" } }
+  end)
+  test.assert(hovered == 0, "no hovered cell is 0, got " .. hovered)
+  off.expect_error("charts.heatmap", function ()   -- values must hold rows * cols entries
+    ui:frame(function (u: cui.Context)
+      charts.heatmap { ui = u, id = "h", values = { 1.0, 2.0, 3.0 }, rows = 2, cols = 3 }
+    end)
+  end)
+  off.expect_error("charts.heatmap", function ()   -- the product is guarded before it is formed
+    ui:frame(function (u: cui.Context)
+      charts.heatmap { ui = u, id = "h", values = {}, rows = 70000, cols = 70000 }
+    end)
+  end)
+  off.expect_error("charts.heatmap", function ()   -- 2^32 * 2^32 wraps to 0 = #values without the guard
+    ui:frame(function (u: cui.Context)
+      charts.heatmap { ui = u, id = "h", values = {}, rows = 1 << 32, cols = 1 << 32 }
+    end)
+  end)
+  off.expect_error("charts.heatmap", function ()
+    ui:frame(function (u: cui.Context)
+      charts.heatmap { ui = u, id = "h", values = {}, rows = -1, cols = 0 }
+    end)
+  end)
+  off.expect_error("charts.heatmap", function ()   -- labels are parallel to the rows
+    ui:frame(function (u: cui.Context)
+      charts.heatmap { ui = u, id = "h", values = { 1.0, 2.0 }, rows = 2, cols = 1, row_labels = { "only one" } }
+    end)
+  end)
+  ui:frame(function (u: cui.Context)   -- the next frame is clean
+    charts.heatmap { ui = u, id = "h", values = { 1.0 }, rows = 1, cols = 1 }
+  end)
+end
+
+function test_sankey_links_use_one_based_nodes(_: test.Context)
+  const ui = off.context(640, 360)
+  defer ui:close()
+  local picked = -1
+  ui:frame(function (u: cui.Context)
+    picked = charts.sankey { ui = u, id = "s", nodes = { "visits", "signups", "churn" },
+                             links = { { from = 1, to = 2, value = 30.0 }, { from = 1, to = 3, value = 70.0 } },
+                             node_colors = { cui.rgb(0x2266ff), cui.rgb(0x22aa55), cui.rgb(0xdd4433) } }
+  end)
+  test.assert(picked == 0 and drew(ui), "the diagram drew with nothing picked")
+  off.expect_error("charts.sankey", function ()   -- node colors are parallel to the nodes
+    ui:frame(function (u: cui.Context)
+      charts.sankey { ui = u, id = "s", nodes = { "a", "b" }, links = { { from = 1, to = 2, value = 1.0 } },
+                      node_colors = { cui.rgb(0x2266ff) } }
+    end)
+  end)
+end
+
+function test_formats_print_one_double(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const items: {cui.VizItem} = { { label = "a", value = 3.0 }, { label = "b", value = 1.0 } }
+  ui:frame(function (u: cui.Context)
+    charts.bar_list { ui = u, id = "ok", items = items, format = "%.1f%%" }
+  end)
+  off.expect_error("charts.bar_list", function ()
+    ui:frame(function (u: cui.Context) charts.bar_list { ui = u, id = "x", items = items, format = "%d" } end)
+  end)
+  off.expect_error("charts.bar_list", function ()
+    ui:frame(function (u: cui.Context) charts.bar_list { ui = u, id = "x", items = items, format = "%f %f" } end)
+  end)
+end
+
+function test_empty_arrays_are_null_with_count_zero(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    charts.sparkline(u, {}, cui.px(120), 24.0, cui.rgb(0x2266ff))
+    charts.bar_list { ui = u, id = "empty", items = {} }
+    charts.split_bar { ui = u, id = "split", items = {} }
+  end)
+end
+
+--- A clicked item comes back 1-based in `items` order, even when the bars are sorted largest
+-- first (fact-check: every `int` return is classified; bar_list returns C's `order[rank]`).
+function test_bar_list_click_returns_the_item_one_based(_: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  const items: {cui.VizItem} = { { label = "a", value = 1.0 }, { label = "b", value = 5.0 },
+                                 { label = "c", value = 3.0 } }
+  local area = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  local clicked = -1
+  const body = function (u: cui.Context)
+    const k = charts.bar_list { ui = u, id = "bars", items = items }
+    area = u:rect_of(u:make_id("bars"))
+    if k ~= 0 then clicked = k end
+  end
+  off.frames(ui, 2, body)
+  test.assert(area.h > 100.0, "the bars have a size")
+  -- rows are 34 points with a 6 point gap (cui_viz.c:1447); sorted: b, c, a
+  off.click(ui, area.x + area.w / 2.0, area.y + 40.0 + 17.0, body)
+  test.assert(clicked == 3, "the second bar is c, item 3 of `items`, got " .. clicked)
+end

@@ -1,0 +1,199 @@
+--- Tier 1 bindings closing the design §2.6 gaps: 1-based touch queries, key and click-on-press
+-- queries, custom-component helpers, localized strings (S-R retention) and `draw.texture_of`.
+
+local cui = import "cui.titan"
+local drawp = import "cui.draw.titan"
+local gc = import "gc"
+local theme = import "cui.theme"
+local test = import "test"
+local off = import "support.offscreen"
+
+local const NO_TOUCH: float = -1000000.0
+
+function test_touch_queries_use_1_based_fingers(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:input_touch(2, true, 30.0, 40.0)
+  ui:frame(function (u: cui.Context)
+    test.assert(u:touch_count() == 1, "one touch")
+    test.assert(u:touch_down(2) and u:touch_pressed(2), "finger 2 is down and landed this frame")
+    test.assert(not u:touch_down(1) and not u:touch_down(3), "no other finger")
+    const p = u:touch_pos(2)
+    test.assert(p.x == 30.0 and p.y == 40.0, "finger 2's position")
+    const first = u:touch_pos(0)
+    test.assert(first.x == 30.0 and first.y == 40.0, "0 reads the first active touch")
+    test.assert(u:touch_pos(1).x == NO_TOUCH, "a finger with no touch")
+    test.assert(not u:touch_down(11) and not u:touch_down(-1) and u:touch_pos(11).x == NO_TOUCH,
+      "invalid fingers answer no touch")
+  end)
+  ui:input_touch(2, false, 30.0, 40.0)
+  ui:frame(function (u: cui.Context)
+    test.assert(u:touch_count() == 0 and not u:touch_down(2), "lifted")
+    test.assert(u:touch_released(2) and u:touch_released(0), "finger 2 lifted this frame")
+    test.assert(u:touch_pos(2).y == 40.0, "a lifted finger keeps its position for that frame")
+  end)
+end
+
+function test_input_queries(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:input_key(cui.KEY_A, true, 0)
+  ui:frame(function (u: cui.Context)
+    test.assert(u:key_down(cui.KEY_A) and u:key_action_down(cui.KEY_A), "a held key nothing blocked")
+    test.assert(not u:key_action_down(cui.KEY_B), "a key that is up")
+    test.assert(not u:key_action_down(0) and not u:key_action_down(cui.KEY_COUNT), "out-of-range keys are up")
+    test.assert(not u:input_repeated(), "no route is running")
+    test.assert(u:dropped_file_count() == 0 and not u:file_drag_active(), "no files")
+    test.assert(u:title_bar_hit_test(10.0, 10.0) == cui.TITLE_BAR_NONE, "no title bar was built")
+  end)
+  ui:input_key(cui.KEY_A, false, 0)
+end
+
+function test_click_on_press_scope_nests_and_restores(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    test.assert(not u:is_click_on_press(), "off by default")
+    u:click_on_press_scope(true, function ()
+      test.assert(u:is_click_on_press(), "on inside the scope")
+      u:click_on_press_scope(false, function () test.assert(not u:is_click_on_press(), "nested off") end)
+      test.assert(u:is_click_on_press(), "restored to the outer scope")
+    end)
+    test.assert(not u:is_click_on_press(), "restored after the scope")
+    do
+      u:click_on_press_scope(true, function () raise "body failed" end)
+    catch
+      test.assert(error == "body failed", "the body error propagates")
+    end
+    test.assert(not u:is_click_on_press(), "restored after a raising body")
+  end)
+end
+
+function test_animate_moves_toward_its_target(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local first = -1.0
+  local later = -1.0
+  ui:frame(function (u: cui.Context) first = drawp.animate(u, u:make_id("fade"), 0.0) end)
+  for _ = 1, 3 do
+    ui:frame(function (u: cui.Context) later = drawp.animate(u, u:make_id("fade"), 1.0) end, 0.016)
+  end
+  test.assert(first == 0.0, "the first value is the target")
+  test.assert(later > 0.0 and later < 1.0, "moving toward the new target, got " .. later)
+  local spring = -1.0
+  ui:frame(function (u: cui.Context) spring = drawp.animate_spring(u, u:make_id("s"), 5.0, 0.3, 0.2) end)
+  test.assert(spring == 5.0, "a new spring starts at its target")
+end
+
+function test_wheel_region_takes_the_wheel(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local got: cui.Vec2? = nil
+  const body = function (u: cui.Context)
+    const zoom = u:make_id("zoom")
+    drawp.canvas(u, "plot", cui.px(200.0), cui.px(200.0), function (d: drawp.DrawList, w: float, h: float)
+      d:wheel_region(zoom, 0.0, 0.0, w, h)
+    end)
+    const delta? = drawp.wheel_take(u, zoom)
+    if delta ~= nil then got = delta end
+  end
+  ui:input_mouse_move(50.0, 50.0)
+  off.frames(ui, 2, body)
+  test.assert(got == nil, "no wheel yet")
+  ui:input_scroll(0.0, 2.0)
+  ui:frame(body)
+  const delta = got as cui.Vec2
+  test.assert(delta.y == 2.0, "the canvas region took the wheel")
+end
+
+function test_component_focus_helpers(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local has_input = false
+  ui:input_focus(true) -- component input needs a focused window
+  off.frames(ui, 2, function (u: cui.Context)
+    const id = u:make_id("plot")
+    drawp.canvas(u, "plot", cui.px(100.0), cui.px(100.0), nil, true, true)
+    drawp.request_component_focus(u, id)
+    test.assert(not drawp.focus_visible(u, u:make_id("nothing")), "no ring on an unfocused id")
+  end)
+  local focused = false
+  ui:frame(function (u: cui.Context)
+    has_input = drawp.component_has_input(u, u:make_id("plot"))
+    focused = u:focused_id() == u:make_id("plot")
+  end)
+  test.assert(focused, "the requested component has keyboard focus")
+  test.assert(has_input, "a canvas with component_input can take input")
+end
+
+function test_strings_round_trip_and_are_copied(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  test.assert(theme.strings(ui) == nil, "English by default")
+  const days = { "Lu", "Ma", "Me", "Je", "Ve", "Sa", "Di" }
+  const mine = theme.Strings { weekday_min = days, today = "Aujourd'hui" }
+  theme.set_strings(ui, mine)
+  days[1] = "changed"
+  mine.today = "changed"
+  gc.collect()
+  for k = 1, 2000 do days[#days + 1] = "garbage " .. k end
+  gc.collect()
+  const back = theme.strings(ui) as theme.Strings
+  const min = back.weekday_min as {string}
+  test.assert(min[1] == "Lu" and min[7] == "Di" and back.today == "Aujourd'hui", "CUI kept the copy made at install")
+  test.assert(back.month == nil and back.weekday == nil, "unset lists stay English")
+  theme.set_strings(ui, nil)
+  test.assert(theme.strings(ui) == nil, "nil restores English")
+end
+
+function test_strings_validation_is_atomic(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  theme.set_strings(ui, theme.Strings { today = "Hoy" })
+  off.expect_error("theme.set_strings", function ()
+    theme.set_strings(ui, theme.Strings { today = "Hoy!", month = { "enero" } })
+  end)
+  off.expect_error("theme.set_strings", function ()
+    theme.set_strings(ui, theme.Strings { today = "bad\0" })
+  end)
+  const back = theme.strings(ui) as theme.Strings
+  test.assert(back.today == "Hoy", "a refused table leaves the installed one in place")
+end
+
+function test_replaced_strings_live_until_the_frame_end_barrier(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  theme.set_strings(ui, theme.Strings { today = "one" })
+  ui:begin_frame()
+  theme.set_strings(ui, theme.Strings { today = "two" })
+  test.assert(#ui.retired_strings == 1, "the replaced table is retained while the frame may still read it")
+  gc.collect()
+  ui:end_frame()
+  test.assert(#ui.retired_strings == 0, "and released at the frame-end barrier")
+  test.assert((theme.strings(ui) as theme.Strings).today == "two", "the replacement is installed")
+end
+
+function test_texture_of_refuses_other_contexts_and_closed_images(_: test.Context)
+  const a = off.context()
+  defer a:close()
+  const b = off.context()
+  defer b:close()
+  const img = drawp.create_image(a, 1, 1, "\255\0\0\255")
+  a:frame(function (u: cui.Context)
+    test.assert(drawp.texture_of(u, img, "test.op") > 0, "the owner gets its texture")
+  end)
+  b:frame(function (u: cui.Context)
+    off.expect_error("image.context", function () drawp.texture_of(u, img, "test.op") end)
+  end)
+  img:close()
+  a:frame(function (u: cui.Context)
+    off.expect_error("image.closed", function () drawp.texture_of(u, img, "test.op") end)
+  end)
+end
+
+function test_emoji_font_rejects_bytes_that_are_not_a_font(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  test.assert(not theme.load_emoji_font(ui, "short"), "too short to be a font")
+  test.assert(not theme.load_emoji_font(ui, "this is not a TrueType or OpenType font at all"), "not a font")
+end

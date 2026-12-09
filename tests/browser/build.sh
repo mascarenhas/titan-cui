@@ -10,10 +10,11 @@
 #   OUT/../libcui-browser.a (for SDKs whose browser library mode cannot link
 #   a provider that imports the standard library).
 #
-# Images go to OUT/www/<name>.mjs; OUT/web/ is examples/web/index.html staged
-# with the todo-cui image and the bindings modules (BINDINGS, default
-# gen/browser). Needs titanc 0.6.5 with the browser SDK on
-# PATH and WASI_SDK_PATH; the build profile is the browser SDK's own.
+# Images go to OUT/www/<name>.mjs. The example pages as a host deploys them
+# (examples/web/<example>/ with the example's image and the bindings modules)
+# are `make browser-examples`, not this script. Needs titanc 0.6.5 with the
+# browser SDK on PATH and WASI_SDK_PATH; the build profile is the browser
+# SDK's own.
 set -eu
 out=${1:?usage: tests/browser/build.sh OUT [provider|source]}
 mode=${2:-provider}
@@ -47,12 +48,3 @@ for f in "$root"/tests/browser/apps/gl_*.titan; do
   n=$(basename "$f" .titan)
   image "bw-$n" "$root/tests/browser/apps" "$n"
 done
-
-# examples/web as a host would deploy it.
-bindings=${BINDINGS:-$root/gen/browser}
-rm -rf "$out/web"
-mkdir -p "$out/web/cui"
-cp "$root/examples/web/index.html" "$out/web/"
-for f in mjs wasm wasm.trace wasm.map worker.mjs sqlite3.wasm; do cp "$out/www/todo-cui.$f" "$out/web/"; done
-cp "$bindings/cui.bindings.mjs" "$bindings/cui-panel.bindings.mjs" "$bindings/cui-webgl.bindings.mjs" "$out/web/cui/"
-echo "web: $out/web/index.html"
