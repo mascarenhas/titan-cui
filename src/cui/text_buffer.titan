@@ -9,6 +9,13 @@ record TextBuffer
   local buf: owned char[]
   local cap: integer
   local const max_cap: integer
+  local leased: boolean               -- lent to a callback-capable CUI call (P3C-1)
+end
+
+local function check_unleased(self: TextBuffer, operation: string)
+  if self.leased then
+    fail("text_buffer.leased", operation .. " while the buffer is lent to a CUI call (from one of its callbacks)")
+  end
 end
 
 -- Largest n <= limit such that byte n+1 of text does not continue a UTF-8 sequence.
@@ -44,7 +51,7 @@ function TextBuffer.new(text: string?, capacity: integer?, max_capacity: integer
   const buf: owned char[] = foreign char.new_array(cap)
   const limit = #initial < cap - 1 and #initial or cap - 1
   store_text(buf, initial, utf8_prefix(initial, limit))
-  return { buf = buf, cap = cap, max_cap = max_cap }
+  return { buf = buf, cap = cap, max_cap = max_cap, leased = false }
 end
 
 --- The current text (copied up to the terminator).
@@ -83,9 +90,11 @@ local function TextBuffer:resize(new_cap: integer)
   self.cap = new_cap
 end
 
---- Replace the text; grows up to `max_capacity`, then truncates at a UTF-8 boundary.
+--- Replace the text; grows up to `max_capacity`, then truncates at a UTF-8 boundary. Raises
+-- `cui.Error` `text_buffer.leased` while the buffer is lent to a callback-capable CUI edit.
 -- @param text New text.
 function TextBuffer:set(text: string)
+  check_unleased(self, "TextBuffer:set")
   const needed = #text + 1
   if needed > self.cap and self.cap < self.max_cap then
     local new_cap = self.cap
@@ -98,13 +107,18 @@ function TextBuffer:set(text: string)
   store_text(self.buf, text, utf8_prefix(text, limit))
 end
 
---- Clear the text.
+--- Clear the text. Raises `cui.Error` `text_buffer.leased` while the buffer is lent to a
+-- callback-capable CUI edit.
 function TextBuffer:clear()
+  check_unleased(self, "TextBuffer:clear")
   self.buf[0] = 0
 end
 
 -- Provider-private accessors for generated wrappers (via import "cui.titan").
+-- Refused while the buffer is lent (#391): a widget of another Context, reached from a callback
+-- of the borrowing call, would edit it and then `after_edit` could replace the storage C holds.
 local function TextBuffer:c_ptr(): foreign *char
+  check_unleased(self, "a CUI call using this TextBuffer")
   const p: foreign *char = self.buf
   return p
 end
@@ -113,11 +127,35 @@ local function TextBuffer:c_cap(): integer
   return self.cap
 end
 
---- After CUI edited the buffer: grow for the next frame when more than half full.
+--- Lend the storage to a CUI call that can call back into Titan (P3C-1): C keeps writing this
+-- exact allocation until it returns, so until `unlease` the buffer cannot be replaced, cleared or
+-- resized. Raises `text_buffer.leased` when it is already lent. Pair with `defer buf:unlease()`,
+-- and call `after_lease` once the call returned.
+local function TextBuffer:lease(operation: string): foreign *char
+  check_unleased(self, operation)
+  self.leased = true
+  const p: foreign *char = self.buf
+  return p
+end
+
+--- End a lease (idempotent, never raises).
+local function TextBuffer:unlease()
+  self.leased = false
+end
+
+--- After CUI edited the buffer: grow for the next frame when more than half full. Refused while
+-- the buffer is lent: growing replaces the storage.
 local function TextBuffer:after_edit()
+  check_unleased(self, "TextBuffer growth")
   if self.cap < self.max_cap and self:len() * 2 > self.cap then
     local new_cap = self.cap * 2
     if new_cap > self.max_cap then new_cap = self.max_cap end
     self:resize(new_cap)
   end
+end
+
+--- End the lease after the C call returned, then grow as `after_edit`.
+local function TextBuffer:after_lease()
+  self.leased = false
+  self:after_edit()
 end

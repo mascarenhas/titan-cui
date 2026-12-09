@@ -6,6 +6,10 @@
 local cui = import "cui.titan"
 local strings = import "string"
 
+local function c_int(op: string, what: string, n: integer)
+  if n < -2147483648 or n > 2147483647 then cui.fail(op, what .. " is out of range for a C int (got " .. n .. ")") end
+end
+
 local function check_text(op: string, what: string, s: string)
   if strings.find(s, "\0", 1, true) ~= nil then cui.fail(op, what .. " contains a NUL byte") end
 end
@@ -646,7 +650,8 @@ end
 function otp_input(ui: cui.Context, id: string, code: cui.TextBuffer, length: integer): boolean
   const op = "inputs.otp_input"
   const raw = cui.raw_of(ui)
-  if code:capacity() < length + 1 then cui.fail(op, "code needs a capacity of at least length + 1") end
+  c_int(op, "length", length)
+  if length > 0 and code:capacity() < length + 1 then cui.fail(op, "code needs a capacity of at least length + 1") end
   const r = ffi.cui_otp_input(raw, cui.cstr(raw, op, id), code:c_ptr(), length)
   code:after_edit()
   return r

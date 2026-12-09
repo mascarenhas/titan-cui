@@ -50,6 +50,16 @@ local helper_failed: boolean = false
 local helper_error: value = nil
 local helper_trace: string? = nil
 local helper_compare: (function(integer, integer): integer)? = nil
+-- Writable borrows of the running helper call (P3C-1): the array, its length and the identity of
+-- every element when the call started. A callback can change what the array holds, so copy-back
+-- uses only what `helper_borrowed` confirms is still the storage C was given.
+local helper_active: boolean = false
+local const helper_borrows: {value} = {}
+local const helper_borrow_what: {string} = {}
+local const helper_borrow_len: {integer} = {}
+local const helper_borrow_first: {integer} = {}
+local const helper_elems: {value} = {}
+local helper_broken: string? = nil
 
 --- The Context with a live publication under `serial`, if any.
 local function owner_of(serial: integer): Context?
@@ -621,21 +631,83 @@ end
 
 --- Start a helper call: refuses (`callback.reentry`) inside a helper callback, then clears the
 -- helper latch. Pair with `defer helper_end()` and, after copy-back, `helper_rethrow(op)`.
+-- Drop the helper call's borrows and closure (allocation-free, never raises).
+local function helper_clear()
+  for k = #helper_borrows, 1, -1 do
+    const first = helper_borrow_first[k]
+    for i = first + helper_borrow_len[k] - 1, first, -1 do helper_elems[i] = nil end
+    helper_borrows[k] = nil
+    helper_borrow_what[k] = nil
+    helper_borrow_len[k] = nil
+    helper_borrow_first[k] = nil
+  end
+  helper_broken = nil
+  helper_compare = nil
+  helper_active = false
+end
+
 local function helper_begin(op: string)
   if helper_depth > 0 then fail("callback.reentry", op .. " inside a helper callback") end
+  helper_clear()
   helper_failed = false
   helper_error = nil
   helper_trace = nil
   helper_dispatch.refused = 0
+  helper_active = true
 end
 
---- Forget the helper call's closures (from the caller's `defer`; never raises).
+--- End the helper call: drop its borrows and closure. Register it with `defer` as the very next
+-- statement after `helper_begin` (never raises).
 local function helper_end()
-  helper_compare = nil
+  helper_clear()
+end
+
+--- Snapshot a writable borrow of `items` for the running helper call: its length and the
+-- identity of every element, before C (and any callback) runs. Raises `op` outside a helper call
+-- or when this call already borrows the same array.
+local function helper_borrow(op: string, what: string, items: {value})
+  if not helper_active then fail(op, "helper_borrow outside a helper call") end
+  for k = 1, #helper_borrows do
+    if helper_borrows[k] == items then fail(op, what .. " is borrowed twice by this call") end
+  end
+  const k = #helper_borrows + 1
+  local first = 1
+  if k > 1 then first = helper_borrow_first[k - 1] + helper_borrow_len[k - 1] end
+  const n = #items
+  for i = 1, n do helper_elems[first + i - 1] = items[i] end
+  helper_borrows[k] = items
+  helper_borrow_what[k] = what
+  helper_borrow_len[k] = n
+  helper_borrow_first[k] = first
+end
+
+--- The `k`-th borrowed array (registration order) when its length and every element are still
+-- the ones snapshotted; nil otherwise (skip its copy-back: `helper_rethrow` reports it).
+local function helper_borrowed(k: integer): {value}?
+  const items: {value} = helper_borrows[k]
+  const n = helper_borrow_len[k]
+  local ok = #items == n
+  if ok then
+    const first = helper_borrow_first[k]
+    for i = 1, n do
+      const a = items[i]
+      const b = helper_elems[first + i - 1]
+      if not (a == b or (a ~= a and b ~= b)) then
+        ok = false
+        break
+      end
+    end
+  end
+  if ok then return items end
+  if helper_broken == nil then
+    helper_broken = helper_borrow_what[k] .. " changed during the call (its length or an element was replaced)"
+  end
+  return nil
 end
 
 --- Consume the helper latch after copy-back: re-raise the first callback failure with its
--- original trace, or report refused callbacks as `callback.refused`.
+-- original trace, or report refused callbacks as `callback.refused`, or a borrowed array the
+-- call's callbacks changed (`op`).
 local function helper_rethrow(op: string)
   if helper_failed then
     const err = helper_error
@@ -650,6 +722,11 @@ local function helper_rethrow(op: string)
   if refused > 0 then
     helper_dispatch.refused = 0
     fail("callback.refused", op .. ": " .. refused .. " callback(s) could not enter Titan (state scope refused)")
+  end
+  const broken? = helper_broken
+  if broken ~= nil then
+    helper_broken = nil
+    fail(op, broken)
   end
 end
 

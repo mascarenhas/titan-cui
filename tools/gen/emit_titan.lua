@@ -352,8 +352,21 @@ local function member_to_c(ctx, lines, ind, it, src, dst, here, rec)
     end
     lines[#lines + 1] = ind .. "  " .. (capf and "local" or "const") .. " room = #" .. var
     if capf then
-      lines[#lines + 1] = ind .. "  const room_v? = " .. src .. "." .. capf
-      lines[#lines + 1] = ind .. "  if room_v ~= nil and room_v > room then room = room_v end"
+      -- the caller's capacity (addendum §4, P3C-2): never negative, never smaller than the array;
+      -- `0` is only legal where C reads it as "no room to add" (`zero = "read_only"`, cited)
+      lines[#lines + 1] = ind .. "  const room_v: integer = " .. src .. "." .. capf
+      lines[#lines + 1] = ind .. "  if room_v < 0 then cui.fail(op, \"" .. capf .. " must not be negative (got \" .. room_v .. \")\") end"
+      if it.zero == "read_only" then
+        lines[#lines + 1] = ind .. "  if room_v > 0 then"
+        lines[#lines + 1] = ind .. "    if room_v < #" .. var .. " then cui.fail(op, \"" .. capf .. " (\" .. room_v .. \") is smaller than #" ..
+          it.tname .. " (\" .. #" .. var .. " .. \")\") end"
+        lines[#lines + 1] = ind .. "    room = room_v"
+        lines[#lines + 1] = ind .. "  end"
+      else
+        lines[#lines + 1] = ind .. "  if room_v < #" .. var .. " then cui.fail(op, \"" .. capf .. " (\" .. room_v .. \") is smaller than #" ..
+          it.tname .. " (\" .. #" .. var .. " .. \")\") end"
+        lines[#lines + 1] = ind .. "  room = room_v"
+      end
     end
     lines[#lines + 1] = ind .. "  if room > 0 then"
     lines[#lines + 1] = ind .. "    const a = cui.arena_alloc(raw, cui.check_extent(op, \"" .. it.tname .. "\", room, foreign " ..
@@ -448,7 +461,7 @@ end
 local function new_builder(ctx, p, here)
   return { ctx = ctx, p = p, here = here, params = {}, checks = {}, pre = {}, args = {}, hidden = {},
            post = {}, rets = {}, outs = {}, need_op = false, helper = p.helper, into = nil, ind = "  ",
-           keep_fields = {}, keep_post = {}, borrows = {} }
+           keep_fields = {}, keep_post = {}, borrows = {}, lease = {} }
 end
 
 -- A value captured at begin for the family's end (a field of the module's `<Family>Keep`).
@@ -470,6 +483,9 @@ local function line(b, section, text) local t = b[section]; t[#t + 1] = b.ind ..
 local out_ret_doc
 
 local function index_doc(it)
+  if it.index and it.index.kind == "index" and it.index.origin == 0 and it.index.none == false then
+    return "1-based"
+  end
   if it.index and it.index.kind == "index" and it.index.origin == 0 then
     if it.doc and it.doc:find("%f[%w]0%f[^%w.]") then return "1-based" end
     return "1-based, `0` for none"
@@ -602,6 +618,23 @@ local function pos_item(b, i, it)
     emit.len_source(b, it, n)
     line(b, "pre", "const " .. n .. "_c = " .. emit.array_expr(ctx, it, n, here, "\"" .. n .. "\""))
     b.args[i] = n .. "_c"
+    if b.helper and ctx.adapters[b.p.sym] then
+      -- a comparator may run inside C: snapshot the length and the elements before marshalling,
+      -- pass the snapshot, copy back only if the array is intact (P3C-1)
+      b.hborrows = (b.hborrows or 0) + 1
+      line(b, "lease", "const " .. n .. "_n = #" .. n)
+      line(b, "lease", "cui.helper_borrow(op, \"" .. n .. "\", " .. n .. ")")
+      for k, v in pairs(b.hidden) do if v == "#" .. n then b.hidden[k] = n .. "_n" end end
+      local first = #b.post + 1
+      emit.copy_back_array(b, it, n, n .. "_c", n .. "_n")
+      local lines = {}
+      for k = first, #b.post do lines[#lines + 1] = b.post[k]:gsub("^%s+", "") end
+      for k = #b.post, first, -1 do b.post[k] = nil end
+      line(b, "post", "if cui.helper_borrowed(" .. b.hborrows .. ") ~= nil then")
+      for _, l in ipairs(lines) do line(b, "post", "  " .. l) end
+      line(b, "post", "end")
+      return
+    end
     if it.keep then
       -- C writes it until the family's end: borrow it, copy it back at end
       emit.keep(b, n, "{" .. et .. "}", n, true)
@@ -697,12 +730,32 @@ local function pos_item(b, i, it)
     b.args[i] = pn .. ":c_ptr()"
     if it.need then
       b.need_op = true
-      line(b, "checks", "if " .. pn .. ":capacity() < " .. it.need .. " then cui.fail(op, \"" .. pn ..
+      -- every integer parameter in the expression is a C int before the arithmetic (P3C-2)
+      for word in it.need:gmatch("[%a_][%w_]*") do
+        for _, prm in ipairs(b.p.fn.params) do
+          if prm.name == word and (prm.type == "int" or prm.type == "size_t") then
+            need_local(b, "c_int")
+            line(b, "checks", "c_int(op, \"" .. word .. "\", " .. word .. ")")
+          end
+        end
+      end
+      local guard = it.when and (it.when .. " and ") or ""
+      line(b, "checks", "if " .. guard .. pn .. ":capacity() < " .. it.need .. " then cui.fail(op, \"" .. pn ..
         " needs a capacity of at least " .. it.need .. "\") end")
     else
       b.hidden[it.cap] = pn .. ":c_cap()"
     end
-    line(b, "post", pn .. ":after_edit()")
+    if ctx.adapters[b.p.sym] then
+      -- a callback may run inside C: lease the buffer so it can neither be replaced nor resized
+      -- while C holds its storage (P3C-1)
+      b.need_op = true
+      line(b, "lease", "const " .. pn .. "_p = " .. pn .. ":lease(op)")
+      line(b, "lease", "defer " .. pn .. ":unlease()")
+      b.args[i] = pn .. "_p"
+      line(b, "post", pn .. ":after_lease()")
+    else
+      line(b, "post", pn .. ":after_edit()")
+    end
     return
   end
   if cls == "callback" then
@@ -1039,8 +1092,22 @@ local function opt_item(b, it, opts_items)
     if kind == "parallel" then need("#" .. arg, "one entry per " .. arg)
     elseif kind == "fixed" then need(arg, arg .. " entries")
     elseif kind == "span" then
+      -- C's own int arithmetic on the range is checked whether or not the array is given (P3C-2):
+      -- both ends are C ints, C's normalized upper end and its count stay representable
       local lo, hi = arg:match("^([%w_]+),([%w_]+)$")
-      need(hi .. " - " .. lo .. " + 1", "one entry per value from " .. lo .. " to " .. hi)
+      local cnt = n .. "_span"
+      need_local(b, "c_int")
+      line(b, "checks", "c_int(op, \"" .. lo .. "\", " .. lo .. ")")
+      line(b, "checks", "c_int(op, \"" .. hi .. "\", " .. hi .. ")")
+      if it.at_least then
+        line(b, "checks", "local " .. cnt .. " = " .. hi .. " - " .. lo .. " + 1")
+        line(b, "checks", "if " .. cnt .. " < " .. it.at_least .. " then " .. cnt .. " = " .. it.at_least .. " end")
+      else
+        line(b, "checks", "const " .. cnt .. " = " .. hi .. " - " .. lo .. " + 1")
+      end
+      line(b, "checks", "c_int(op, \"the last value from " .. lo .. "\", " .. lo .. " + " .. cnt .. " - 1)")
+      line(b, "checks", "c_int(op, \"the number of values from " .. lo .. " to " .. hi .. "\", " .. cnt .. ")")
+      need(cnt, "one entry per value from " .. lo .. " to " .. hi .. (it.at_least and (" (at least " .. it.at_least .. ")") or ""))
     elseif kind == "param" and not countm then need(arg, "`" .. arg .. "` entries")
     elseif kind == "param" and countm then -- the count member is set below
     elseif not countm then ctx.errs.add("%s: opts array needs a length source", it.where or n) end
@@ -1121,6 +1188,9 @@ local function opt_item(b, it, opts_items)
   end
   if cls == "textbuffer" then
     add_param(b, n, "cui.TextBuffer?", "opt", join_doc(it.doc, "edited in place"))
+    if ctx.adapters[b.p.sym] then
+      ctx.errs.add("%s: an optional text buffer of a callback-capable call needs a lease", it.where or n)
+    end
     line(b, "pre", "if " .. n .. " ~= nil then")
     line(b, "pre", "  " .. o .. " = " .. n .. ":c_ptr()")
     line(b, "pre", "  o." .. it.cap .. " = " .. n .. ":c_cap()")
@@ -1369,6 +1439,33 @@ local function call_line(b)
 end
 
 -- A plain call (component, fixed view, helper).
+-- The begin-time extents a scope's middle call indexes (`overrides.scope_bounds`): each entry names
+-- the family, and the begin parameter whose value bounds this 1-based index.
+function emit.scope_bounds_of(ctx, p)
+  local out = {}
+  for _, it in ipairs(p.items) do
+    local sb = it.cname and types.ovget(ctx, "scope_bounds", p.view .. "." .. it.cname)
+    if sb then
+      if not sb.cite then ctx.errs.add("overrides.scope_bounds[%s.%s]: needs a cite", p.view, it.cname) end
+      if not (it.index and it.index.kind == "index") then
+        ctx.errs.add("overrides.scope_bounds[%s.%s]: the parameter is not a list index", p.view, it.cname)
+      end
+      out[#out + 1] = { family = sb.family, bound = sb.bound, param = it.tname or it.cname }
+    end
+  end
+  return out
+end
+
+-- The begin parameters a family keeps for its middle calls' bounds.
+local function bounds_for_family(ctx, name)
+  local out = {}
+  for unit, sb in pairs(ctx.ov.scope_bounds or {}) do
+    if sb.family == name then out[#out + 1] = sb.bound end
+  end
+  table.sort(out)
+  return out
+end
+
 function emit.plain_function(ctx, p, here)
   local b = emit.build(ctx, p, here)
   local name = p.tname
@@ -1386,14 +1483,28 @@ function emit.plain_function(ctx, p, here)
   local body = {}
   if b.helper then
     body[#body + 1] = "  const op = \"" .. op .. "\""
-    if b.adapter then body[#body + 1] = "  cui.helper_begin(op)" end
+    if b.adapter then
+      body[#body + 1] = "  cui.helper_begin(op)"
+      body[#body + 1] = "  defer cui.helper_end()"
+    end
   else
-    if b.need_op then body[#body + 1] = "  const op = \"" .. op .. "\"" end
+    local bounds = emit.scope_bounds_of(ctx, p)
+    if b.need_op or #bounds > 0 then body[#body + 1] = "  const op = \"" .. op .. "\"" end
     body[#body + 1] = "  const raw = cui.raw_of(ui)"
+    -- a middle call of an open scope, indexing an extent its begin fixed (P3C-2)
+    for k, sb in ipairs(bounds) do
+      local ev, kv = k == 1 and "e" or ("e" .. k), k == 1 and "keep" or ("keep" .. k)
+      body[#body + 1] = "  const " .. ev .. " = cui.scope_current(ui, \"" .. sb.family .. "\", op)"
+      body[#body + 1] = "  const " .. kv .. " = " .. ev .. ".targets[1] as " .. util.camel(sb.family) .. "Keep"
+      body[#body + 1] = "  if " .. sb.param .. " < 1 or " .. sb.param .. " > " .. kv .. "." .. sb.bound ..
+        " then cui.fail(op, \"" .. sb.param .. " must be 1 to the " .. sb.family .. "'s " .. sb.bound ..
+        " (got \" .. " .. sb.param .. " .. \")\") end"
+    end
   end
   append(body, b.checks)
+  append(body, b.lease)
   append(body, b.pre)
-  if b.helper and b.adapter then body[#body + 1] = "  defer cui.helper_end()" end
+
   if b.adapter and not b.helper then body[#body + 1] = "  cui.host_begin(ui)" end
   body[#body + 1] = call_line(b)
   append(body, b.post)
@@ -1580,6 +1691,14 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
       return "0"
     end))
   end
+  for _, bound in ipairs(bounds_for_family(ctx, name)) do
+    local found = false
+    for _, prm in ipairs(bb.params) do if prm.name == bound then found = true end end
+    if not found then ctx.errs.add("overrides.scope_bounds: %s is not a parameter of begin_%s", bound, name) end
+    local dup = false
+    for _, f in ipairs(bb.keep_fields) do if f.name == bound then dup = true end end
+    if not dup then emit.keep(bb, bound, "integer", bound) end
+  end
   local keep = #bb.keep_fields > 0
   local keep_type = util.camel(name) .. "Keep"
   local end_call = be.call
@@ -1591,13 +1710,41 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   local bparams = emit.param_list(bb, nil, "cui." .. here .. "." .. bname)
   local eparams = emit.param_list(be, nil, "cui." .. here .. "." .. ename)
 
+  -- the family's unwinder: only its C end, result discarded (I-1 R2); families sharing a C end
+  -- share it
+  local unwind = "unwind_" .. pe.sym:gsub("^cui_", "")
+  do
+    ctx.mod.unwinders = ctx.mod.unwinders or {}
+    if not ctx.mod.unwinders[unwind] then
+      local uargs = {}
+      if be.adapter then uargs[#uargs + 1] = "ui" end
+      uargs[#uargs + 1] = "cui.scope_raw(ui)"
+      local cargs = {}
+      for k = 2, #pe.fn.params do
+        local t = pe.fn.params[k].type
+        if t:match("%*$") then cargs[#cargs + 1] = "nil"
+        else ctx.errs.add("%s: the unwinder cannot pass the scalar end parameter %s", pe.sym, pe.fn.params[k].name) end
+      end
+      for _, a in ipairs(cargs) do uargs[#uargs + 1] = a end
+      local callee = be.adapter and ("cui.call_" .. pe.sym) or ("ffi." .. pe.sym)
+      ctx.mod.unwinders[unwind] = {
+        "local function " .. unwind .. "(ui: cui.Context)",
+        "  " .. callee .. "(" .. table.concat(uargs, ", ") .. ")",
+        "end",
+      }
+    end
+  end
+
   -- the begin body (shared by the pair and the closure); `opened` names the admission
-  local function begin_body(op_name)
+  local function begin_body(op_name, managed)
     local body = {}
     body[#body + 1] = "  const op = \"" .. op_name .. "\""
-    body[#body + 1] = "  const e = cui.scope_reserve(ui, \"" .. name .. "\", op)"
+    body[#body + 1] = "  const e = cui.scope_reserve(ui, \"" .. name .. "\", op, " .. unwind .. ")"
+    body[#body + 1] = "  const serial = cui.scope_serial(e)"
+    body[#body + 1] = "  defer cui.scope_settle(e, serial)"
     body[#body + 1] = "  const raw = cui.raw_of(ui)"
     append(body, bb.checks)
+    append(body, bb.lease)
     append(body, bb.pre)
     if dyn_borrows then body[#body + 1] = "  local borrowed = 0" end
     for _, bw in ipairs(bb.borrows) do
@@ -1627,21 +1774,10 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
       for _, f in ipairs(bb.keep_fields) do inits[#inits + 1] = f.name .. " = " .. f.init end
       body[#body + 1] = "  e.targets[1] = " .. keep_type .. " { " .. table.concat(inits, ", ") .. " }"
     end
-    if cb then body[#body + 1] = "  cui.host_begin(ui)" end
     if bb.need_r or if_true then body[#body + 1] = "  const r = " .. bb.call else body[#body + 1] = "  " .. bb.call end
     local opened = if_true and "r" or "true"
-    body[#body + 1] = "  cui.scope_opened(ui, e, " .. opened .. ")"
-    if cb then
-      body[#body + 1] = "  if cui.latched(ui) then"
-      if if_true then
-        body[#body + 1] = "    if r then " .. end_call .. " end"
-      else
-        body[#body + 1] = "    " .. end_call
-      end
-      body[#body + 1] = "    cui.scope_abort(ui, e)"
-      body[#body + 1] = "    cui.rethrow(ui)"
-      body[#body + 1] = "  end"
-    end
+    -- pushes (or releases when not opened); a callback failure during C begin unwinds and raises
+    body[#body + 1] = "  cui.scope_begun(ui, e, " .. opened .. ", " .. (managed and "true" or "false") .. ")"
     append(body, bb.post)
     return body
   end
@@ -1670,7 +1806,7 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   local endnote = if_true and "Call `" .. ename .. "` only when it returns true." or "Always pair it with `" .. ename .. "`."
   table.insert(out, #out, "-- " .. endnote)
   append(out, head_lines(bname, bparams, brets))
-  append(out, begin_body(bop))
+  append(out, begin_body(bop, false))
   local rl = return_line(brets)
   if rl then out[#out + 1] = rl end
   out[#out + 1] = "end"
@@ -1685,13 +1821,15 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   out[#out + 1] = "  const raw = cui.raw_of(ui)"
   append(out, be.checks)
   out[#out + 1] = "  const e = cui.scope_end(ui, \"" .. name .. "\", op)"
+  out[#out + 1] = "  const serial = cui.scope_serial(e)"
+  out[#out + 1] = "  defer cui.scope_settle(e, serial)"
+  append(out, be.lease)
   append(out, be.pre)
-  if cb then out[#out + 1] = "  cui.host_begin(ui)" end
   out[#out + 1] = call_line(be)
+  out[#out + 1] = "  cui.scope_ended(ui, e)"
   append(out, end_body("e", "  "))
   append(out, be.post)
-  out[#out + 1] = "  cui.scope_finish(e, op)"
-  if cb then out[#out + 1] = "  cui.rethrow(ui)" end
+  out[#out + 1] = "  cui.scope_finish(ui, e, op)"
   rl = return_line(erets)
   if rl then out[#out + 1] = rl end
   out[#out + 1] = "end"
@@ -1730,13 +1868,16 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   -- the end's own values use `re` (the begin's are `r`)
   local function rename(l) return (l:gsub("%f[%w_]r%f[^%w_]", "re")) end
   local ecall = rename(be.need_r and ("const r = " .. end_call) or end_call)
-  local ebody = begin_body(cop)
-  -- the end's marshalling runs before C begin: nothing allocates between begin and its defer
+  local ebody = begin_body(cop, true)
+  -- the end's marshalling runs before C begin: nothing that can raise runs between the body and C end
   local pos = #ebody
   for k = #ebody, 1, -1 do
-    if ebody[k]:find("cui.host_begin(ui)", 1, true) or ebody[k]:find(bb.call, 1, true) then pos = k - 1 end
+    if ebody[k]:find(bb.call, 1, true) then pos = k - 1 end
   end
-  for k, l in ipairs(be.pre) do table.insert(ebody, pos + k, l) end
+  local epre = {}
+  append(epre, be.lease)
+  append(epre, be.pre)
+  for k, l in ipairs(epre) do table.insert(ebody, pos + k, l) end
   append(out, ebody)
   local ind = "  "
   local ret_t = pe.fn.returns
@@ -1755,23 +1896,23 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
     out[#out + 1] = "  if r then"
     ind = "    "
   end
+  -- the body: a raise unwinds what it left open and this scope (no copy-back; its error stays
+  -- primary); on success the managed entry is ended by serial, never by family alone
   out[#out + 1] = ind .. "local ok = false"
   out[#out + 1] = ind .. "do"
-  out[#out + 1] = ind .. "  const gen = cui.enter_scope(ui)"
-  out[#out + 1] = ind .. "  defer do"
-  out[#out + 1] = ind .. "    cui.leave_scope(ui, gen)"
-  out[#out + 1] = ind .. "    const ended = cui.scope_end(ui, \"" .. name .. "\", op)"
-  if cb then out[#out + 1] = ind .. "    cui.host_begin(ui)" end
-  out[#out + 1] = ind .. "    " .. ecall:gsub("^const re = ", "re = ")
-  append(out, end_body("ended", ind .. "    ", true))
-  out[#out + 1] = ind .. "    if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end"
-  out[#out + 1] = ind .. "  end"
+  out[#out + 1] = ind .. "  cui.scope_body_enter(ui)"
+  out[#out + 1] = ind .. "  defer cui.scope_body_exit(ui, serial, ok)"
   out[#out + 1] = ind .. "  body()"
   out[#out + 1] = ind .. "  ok = true"
   out[#out + 1] = ind .. "end"
+  out[#out + 1] = ind .. "const ended = cui.scope_end_managed(ui, serial, op)"
+  out[#out + 1] = ind .. ecall:gsub("^const re = ", "re = ")
+  out[#out + 1] = ind .. "cui.scope_ended(ui, ended)"
+  append(out, end_body("ended", ind, true))
+  out[#out + 1] = ind .. "cui.scope_finish(ui, ended, op)"
   if if_true then out[#out + 1] = "  end" end
+  -- the end payload reads only C's result (`re`), released or not
   for _, l in ipairs(be.post) do out[#out + 1] = rename(l) end
-  if cb then out[#out + 1] = "  cui.rethrow(ui)" end
   local exprs = {}
   for _, r in ipairs(brets) do exprs[#exprs + 1] = r.expr end
   for _, r in ipairs(erets) do exprs[#exprs + 1] = rename(r.expr) end
@@ -1964,7 +2105,19 @@ function emit.record(ctx, sname, here)
         lines[#lines + 1] = ind .. "do"
         lines[#lines + 1] = ind .. "  const dst = " .. target .. "." .. it.tname
       end
-      lines[#lines + 1] = ind .. "  const cnt: integer = " .. countexpr
+      if it.class == "inout_array" then
+        -- C's count, bounded by the storage handed to it: the capacity, or the array itself
+        local capm = it.cap and it.cap:match("^param:(.+)$")
+        lines[#lines + 1] = ind .. "  local cnt: integer = " .. countexpr
+        lines[#lines + 1] = ind .. "  " .. (capm and "local" or "const") .. " room = #dst"
+        if capm then
+          lines[#lines + 1] = ind .. "  const cap_c: integer = c." .. capm
+          lines[#lines + 1] = ind .. "  if cap_c > room then room = cap_c end"
+        end
+        lines[#lines + 1] = ind .. "  if cnt < 0 then cnt = 0 elseif cnt > room then cnt = room end"
+      else
+        lines[#lines + 1] = ind .. "  const cnt: integer = " .. countexpr
+      end
       lines[#lines + 1] = ind .. "  for k = 1, cnt do dst[k] = " .. conv .. " end"
       lines[#lines + 1] = ind .. "  for k = #dst, cnt + 1, -1 do dst[k] = nil end"
       lines[#lines + 1] = ind .. "end"
@@ -2076,6 +2229,11 @@ local function h_array_helper(name, ttype, ctype)
 end
 
 local LOCAL_HELPERS = {
+  c_int = {
+    "local function c_int(op: string, what: string, n: integer)",
+    "  if n < -2147483648 or n > 2147483647 then cui.fail(op, what .. \" is out of range for a C int (got \" .. n .. \")\") end",
+    "end",
+  },
   h_alloc = {
     "local function h_alloc(keep: {value}, size: integer): foreign *void",
     "  if size <= 0 then return nil end",
@@ -2214,6 +2372,10 @@ function emit.module(ctx, here, order, plans, intro)
   for _, cb in ipairs(copier_blocks) do
     out[#out + 1] = ""
     append(out, cb)
+  end
+  for _, uname in ipairs(util.sorted_keys(ctx.mod.unwinders or {})) do
+    out[#out + 1] = ""
+    append(out, ctx.mod.unwinders[uname])
   end
   for _, rec in ipairs(ctx.mod.keep_records) do append(out, rec) end
   for _, rec in ipairs(recs) do

@@ -1,20 +1,39 @@
--- Typed scope stack of a Context (design §4.13, binding addendum §3). Provider-private; the
--- generated scope families and the hand layout families use it through `import "cui.titan"`.
+-- Typed scope stack of a Context (design §4.13, binding addendum §2.1 and §3). Provider-private;
+-- the generated scope families and the hand layout families use it through `import "cui.titan"`.
 --
--- Every begin/end family (both spellings) runs this protocol:
+-- An entry is PENDING from `scope_reserve` until C begin returned, OPEN (on the stack) until C
+-- end returned, then ENDED until released. Every entry carries a per-Context serial, so a
+-- closure form closes exactly its own entry, and an unwinder: a function that runs the family's
+-- C end (through its adapter when callback-capable) and nothing else, for recovery.
 --
---   begin:  e = scope_reserve(ui, family, op)   -- after raw_of; may raise; NOT pushed yet
---           validate, marshal, scope_borrow(...) -- may raise: nothing to undo
---           host_begin(ui); r = <C begin>        -- through its adapter when callback-capable
---           scope_opened(ui, e, opened)          -- never raises; pushes, or releases on false
---           if latched(ui) then (if opened: <C end> once; scope_abort(ui, e)) rethrow(ui) end
---   end:    e = scope_end(ui, family, op)        -- after raw_of; raises scope.mismatch (no C end)
---           host_begin(ui); p = <C end>          -- exactly once; its errors are latched
---           copy back (scope_borrowed for each borrow); materialize the payload
---           scope_finish(e, op)                  -- releases; raises a borrow violation
---           rethrow(ui)                          -- the first latched callback error, once
+--   begin:   e = scope_reserve(ui, family, op, unwind)  -- after nothing; may raise; not pushed
+--            serial = scope_serial(e)
+--            defer scope_settle(e, serial)              -- releases it if it never opened
+--            validate, marshal, scope_borrow(...), e.targets[i] = ...
+--            host_begin(ui); r = <C begin>             -- raise here: C begin did not run
+--            scope_begun(ui, e, opened, managed)        -- pushes or releases; raises a callback
+--                                                       -- failure after running C end once
+--            copy back begin outputs
+--   end:     e = scope_end(ui, family, op)              -- after raw_of; scope.mismatch: no C end
+--            defer scope_settle(e, scope_serial(e))
+--            r = <C end>                                -- raise here: C end did not run, e stays OPEN
+--            scope_ended(ui, e)                         -- pops (C end ran); never raises
+--            copy back (scope_borrowed per borrow); materialize
+--            scope_finish(ui, e, op)                    -- releases; raises the primary error
+--   closure: begin as above with managed = true, then
+--            local ok = false
+--            do
+--              scope_body_enter(ui)
+--              defer scope_body_exit(ui, serial, ok)   -- on a raise: unwinds leftovers and e
+--              body()
+--              ok = true
+--            end
+--            e = scope_end_managed(ui, serial, op)      -- unwinds leftovers; returns e (OPEN)
+--            r = <C end>; scope_ended(ui, e); copy back; materialize; scope_finish(ui, e, op)
 --
--- A frame cannot end, capture or close while an entry is open (`scope.unbalanced`).
+-- Error priority at a transition (the latch is always consumed): the body's own error, then the
+-- first callback failure, then refused callbacks, then a borrow violation, then a leftover scope
+-- (`scope.unbalanced`). End paths never clear the latch on entry; only begins call `host_begin`.
 
 local const MAX_SCOPE_DEPTH: integer = 64
 
@@ -23,13 +42,19 @@ local const SCOPE_PENDING: integer = 1
 local const SCOPE_OPEN: integer = 2
 local const SCOPE_ENDED: integer = 3
 
---- One open (or reserved) scope of a Context. Generated end code reads `slot` and `targets`,
+local function no_unwind(_ui: Context)
+end
+
+--- One reserved, open or ended scope of a Context. Generated code reads `slot` and `targets`,
 -- which its begin filled; everything else belongs to the protocol functions.
 local record ScopeEntry
   local family: string
   local op: string
+  local serial: integer
   local frame_gen: integer
   local state: integer
+  local managed: boolean                  -- opened by a closure form: only its body exit or end closes it
+  local unwind: function(Context)         -- runs the family's C end only (recovery)
   local slot: foreign *void               -- frame-arena storage captured at begin (generated)
   local const targets: {value}            -- copy-back targets captured at begin (generated)
   local const borrowed: {value}           -- writable borrows, in registration order
@@ -38,11 +63,13 @@ local record ScopeEntry
   local const borrowed_first: {integer}   -- first slot of the borrow's element snapshot in `elems`
   local const elems: {value}              -- element identities at registration
   local broken: string?                   -- first borrow violation found at end
+  local unbalanced: string?               -- scopes a closure body left open (closed at its end)
 end
 
 local function new_entry(): ScopeEntry
-  return { family = "", op = "", frame_gen = 0, state = SCOPE_FREE, slot = nil, targets = {}, borrowed = {},
-           borrowed_what = {}, borrowed_len = {}, borrowed_first = {}, elems = {}, broken = nil }
+  return { family = "", op = "", serial = 0, frame_gen = 0, state = SCOPE_FREE, managed = false,
+           unwind = no_unwind, slot = nil, targets = {}, borrowed = {}, borrowed_what = {}, borrowed_len = {},
+           borrowed_first = {}, elems = {}, broken = nil, unbalanced = nil }
 end
 
 -- Clears in place (Titan Arrays never shrink their storage): allocation-free, never raises.
@@ -60,17 +87,21 @@ local function scope_release(e: ScopeEntry)
     e.borrowed_len[k] = nil
     e.borrowed_first[k] = nil
   end
+  e.unwind = no_unwind
   e.slot = nil
   e.broken = nil
+  e.unbalanced = nil
+  e.managed = false
   e.state = SCOPE_FREE
 end
 
---- Reserve the entry of a family begin (§4.13 step 1): call it after `raw_of` and before
--- validating, marshalling or `scope_borrow`. The entry is not on the stack until
--- `scope_opened`, so a raise before C begin needs no cleanup (the next reserve reuses it).
--- Raises `scope.depth` beyond 64 open scopes (and the `raw_of` errors); allocates only the
--- first time a depth is reached.
-local function scope_reserve(ui: Context, family: string, op: string): ScopeEntry
+--- Reserve the entry of a family begin: call it first, before validating, marshalling or
+-- `scope_borrow`, and follow it with `defer scope_settle(e, scope_serial(e))`. A begin is an
+-- outer host operation, so this clears the callback latch. The entry is not on the stack until
+-- `scope_begun`. `unwind` runs the family's C end (and nothing else) when a body raises or leaves
+-- the scope open. Raises the `raw_of` errors and `scope.depth` beyond 64 open scopes; allocates
+-- only the first time a depth is reached.
+local function scope_reserve(ui: Context, family: string, op: string, unwind: function(Context)): ScopeEntry
   raw_of(ui)
   const depth = ui.scope_depth
   if depth >= MAX_SCOPE_DEPTH then
@@ -86,11 +117,27 @@ local function scope_reserve(ui: Context, family: string, op: string): ScopeEntr
     e = found
     scope_release(e)
   end
+  host_begin(ui)
+  ui.scope_serial = ui.scope_serial + 1
+  e.serial = ui.scope_serial
   e.family = family
   e.op = op
   e.frame_gen = ui.frame_gen
+  e.unwind = unwind
   e.state = SCOPE_PENDING
   return e
+end
+
+--- The ownership serial of `e` (unique per Context; capture it right after `scope_reserve`).
+local function scope_serial(e: ScopeEntry): integer
+  return e.serial
+end
+
+--- From the `defer` after `scope_reserve` or `scope_end` (never raises, allocation-free): releases
+-- `e` when it is still the acquisition `serial` and never opened (a raise before C begin) or has
+-- ended (a raise after C end). An OPEN entry is left alone: its C scope is still open.
+local function scope_settle(e: ScopeEntry, serial: integer)
+  if e.serial == serial and (e.state == SCOPE_PENDING or e.state == SCOPE_ENDED) then scope_release(e) end
 end
 
 local function borrows(e: ScopeEntry, items: {value}): boolean
@@ -128,29 +175,63 @@ local function scope_borrow(ui: Context, e: ScopeEntry, operation: string, what:
   e.borrowed_first[k] = first
 end
 
---- After C begin returned (allocation-free, never raises): `opened` pushes the reserved entry;
--- false (an `if_true` family refused admission) releases it, and C end must not run.
-local function scope_opened(ui: Context, e: ScopeEntry, opened: boolean)
+-- Clear the callback latch without raising (recovery: the error being propagated is primary).
+local function drop_latch(ui: Context)
+  ui.cb_failed = false
+  ui.cb_error = nil
+  ui.cb_trace = nil
+  ui.dispatch.refused = 0
+end
+
+-- Run the unwinders of the open entries above `floor`, innermost first, popping and releasing
+-- each after its C end ran. Stops at the first unwinder that raises (its C end did not run, so
+-- that entry and the ones below stay OPEN, matching CUI) and returns its error and trace.
+-- Appends the closed families to `names` when given.
+local function unwind_to(ui: Context, floor: integer, names: {string}?): (boolean, value, string)
+  while ui.scope_depth > floor do
+    const depth = ui.scope_depth
+    const e = ui.scope_entries[depth]
+    local failed = false
+    local err: value = nil
+    local trace = ""
+    do
+      e.unwind(ui)
+    catch
+      failed = true
+      err = error
+      trace = traceback
+    end
+    if failed then return false, err, trace end
+    if names ~= nil then names[#names + 1] = e.family end
+    ui.scope_depth = depth - 1
+    scope_release(e)
+  end
+  return true, nil, ""
+end
+
+--- After C begin returned. `opened` false (an `if_true` family refused admission) releases the
+-- entry and C end must not run; otherwise it is pushed, as managed for a closure form. When a
+-- callback failed or was refused during C begin, runs C end once through the entry's unwinder
+-- (if it opened), releases the entry, and raises the first failure (consumes the latch); copy
+-- back of begin outputs is skipped then.
+local function scope_begun(ui: Context, e: ScopeEntry, opened: boolean, managed: boolean)
   if opened then
     e.state = SCOPE_OPEN
+    e.managed = managed
     ui.scope_depth = ui.scope_depth + 1
   else
     scope_release(e)
   end
+  if ui.cb_failed or ui.dispatch.refused > 0 then
+    if opened then unwind_to(ui, ui.scope_depth - 1, nil) end
+    rethrow(ui)
+  end
 end
 
---- Undo an entry whose begin opened and latched a callback failure, after the caller ran C end
--- exactly once (binding addendum §3.1): pops it when it is innermost and releases it, with no
--- copy-back. Allocation-free, never raises.
-local function scope_abort(ui: Context, e: ScopeEntry)
-  const depth = ui.scope_depth
-  if e.state == SCOPE_OPEN and depth > 0 and ui.scope_entries[depth] == e then ui.scope_depth = depth - 1 end
-  scope_release(e)
-end
-
---- Raise `scope.mismatch` unless the innermost open scope is `family`, opened in this frame
--- (a family's middle calls, such as `split_next`). Pops nothing; call after `raw_of`.
-local function scope_check(ui: Context, family: string, op: string)
+--- The innermost open scope, which must be `family` and opened in this frame (a family's middle
+-- calls, such as `split_next` and `data_grid_row`, read its begin-time `targets`). Raises
+-- `scope.mismatch`; changes nothing. Call after `raw_of`.
+local function scope_current(ui: Context, family: string, op: string): ScopeEntry
   const depth = ui.scope_depth
   if depth == 0 then fail("scope.mismatch", op .. " without an open " .. family .. " scope") end
   const e = ui.scope_entries[depth]
@@ -160,19 +241,55 @@ local function scope_check(ui: Context, family: string, op: string)
   if e.frame_gen ~= ui.frame_gen then
     fail("scope.mismatch", op .. ": the innermost " .. family .. " scope was opened in another frame")
   end
+  return e
 end
 
---- Pop and return the innermost open entry of `family` (§4.13 step 4); call after `raw_of`.
--- Raises `scope.mismatch` (as `scope_check`), leaving the stack as it was: the caller must then
--- not call C end. Otherwise the caller calls C end exactly once, copies back from the entry,
--- then calls `scope_finish`.
+--- `scope_current` without the result.
+local function scope_check(ui: Context, family: string, op: string)
+  scope_current(ui, family, op)
+end
+
+--- The innermost open entry for a pair-spelled end: `family`, opened in this frame, and not
+-- managed by a closure form (which ends with its body). Raises `scope.mismatch`, leaving the
+-- stack as it was: then C end must not run. Changes nothing: the caller runs C end, then
+-- `scope_ended`. Call after `raw_of`.
 local function scope_end(ui: Context, family: string, op: string): ScopeEntry
-  scope_check(ui, family, op)
-  const depth = ui.scope_depth
-  const e = ui.scope_entries[depth]
-  ui.scope_depth = depth - 1
-  e.state = SCOPE_ENDED
+  const e = scope_current(ui, family, op)
+  if e.managed then
+    fail("scope.mismatch", op .. ": the innermost " .. family .. " scope belongs to a closure form, which ends it")
+  end
   return e
+end
+
+--- After a closure body completed: the closure's own entry `serial`, made innermost by first
+-- running the unwinders of any scopes the body left open (recorded for `scope.unbalanced` at
+-- `scope_finish`; callback failures while closing them are dropped). Raises `scope.mismatch`
+-- when the entry is gone, or the error of an unwinder that raised (the stack still matches CUI).
+local function scope_end_managed(ui: Context, serial: integer, op: string): ScopeEntry
+  const entries = ui.scope_entries
+  local index = ui.scope_depth
+  while index > 0 and entries[index].serial ~= serial do index = index - 1 end
+  if index == 0 then fail("scope.mismatch", op .. ": the closure's scope is no longer open") end
+  const e = entries[index]
+  if index < ui.scope_depth then
+    const names: {string} = {}
+    const ok, err, trace = unwind_to(ui, index, names)
+    drop_latch(ui)
+    if not ok then raise err, trace end
+    local list = names[1]
+    for i = 2, #names do list = list .. ", " .. names[i] end
+    e.unbalanced = op .. ": the body left " .. list .. " open; it was ended"
+  end
+  return e
+end
+
+--- C end of `e` returned (never raises, allocation-free): pops it and marks it ENDED.
+local function scope_ended(ui: Context, e: ScopeEntry)
+  const depth = ui.scope_depth
+  if e.state == SCOPE_OPEN and depth > 0 and ui.scope_entries[depth] == e then
+    ui.scope_depth = depth - 1
+    e.state = SCOPE_ENDED
+  end
 end
 
 -- Same element (NaN equals NaN: a float slot the body did not touch is unchanged).
@@ -203,12 +320,55 @@ local function scope_borrowed(e: ScopeEntry, k: integer): {value}?
   return nil
 end
 
---- Release an ended entry after copy-back, then raise `op` for a borrow violation found by
--- `scope_borrowed` (before the caller's `rethrow`: a violation wins over a callback error).
-local function scope_finish(e: ScopeEntry, op: string)
+--- Release an ended entry after copy-back, then raise the primary error of the transition, once:
+-- the first callback failure (original value and trace), refused callbacks (`callback.refused`),
+-- a borrow violation (`op`), or scopes a closure body left open (`scope.unbalanced`).
+local function scope_finish(ui: Context, e: ScopeEntry, op: string)
   const broken? = e.broken
+  const unbalanced? = e.unbalanced
   scope_release(e)
+  rethrow(ui)
   if broken ~= nil then fail(op, broken) end
+  if unbalanced ~= nil then fail("scope.unbalanced", unbalanced) end
+end
+
+--- Enter a generated closure body (pairs with `scope_body_exit`).
+local function scope_body_enter(ui: Context)
+  ui.scopes = ui.scopes + 1
+end
+
+--- From the body's `defer` (never raises). `completed` true leaves the entry for
+-- `scope_end_managed`; false (the body raised) closes, innermost first, the scopes the body
+-- left open and the closure's own entry `serial` through their unwinders, with no copy-back,
+-- and drops the callback failures of that cleanup: the body's error is primary.
+local function scope_body_exit(ui: Context, serial: integer, completed: boolean)
+  ui.scopes = ui.scopes - 1
+  if completed then return end
+  const entries = ui.scope_entries
+  local index = ui.scope_depth
+  while index > 0 and entries[index].serial ~= serial do index = index - 1 end
+  if index > 0 then unwind_to(ui, index - 1, nil) end
+  drop_latch(ui)
+end
+
+--- Close every open scope, innermost first, through the unwinders (frame recovery). Returns the
+-- closed families joined with ", " ("" for none), or raises the error of an unwinder that raised
+-- (those scopes stay open, matching CUI). Callback failures of this cleanup are dropped.
+local function scope_unwind_all(ui: Context): string
+  if ui.scope_depth == 0 then return "" end
+  const names: {string} = {}
+  const ok, err, trace = unwind_to(ui, 0, names)
+  drop_latch(ui)
+  if not ok then raise err, trace end
+  local list = names[1]
+  for i = 2, #names do list = list .. ", " .. names[i] end
+  return list
+end
+
+--- The native context for an unwinder (no state checks: the stack only holds entries of a live
+-- context, and recovery runs from the frame and body boundaries).
+local function scope_raw(ui: Context): foreign *cui_ctx
+  return ui.raw
 end
 
 --- Whether a callback failure or refusal is latched on `ui` (`rethrow` consumes it).
@@ -216,7 +376,8 @@ local function latched(ui: Context): boolean
   return ui.cb_failed or ui.dispatch.refused > 0
 end
 
---- Forget every scope (native teardown: the C context and its scopes are gone).
+--- Forget every scope without running C ends (native teardown, or frame recovery after an
+-- unwinder failed: `cui_end_frame` closes CUI's containers itself).
 local function reset_scopes(ui: Context)
   const entries = ui.scope_entries
   for d = 1, #entries do scope_release(entries[d]) end

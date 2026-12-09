@@ -44,12 +44,13 @@ local KNOWN_OVERRIDE_KEYS = {
   -- marshalling (§4)
   helper = true, callbacks = true, callback_ops = true, extent = true, index = true, format_kind = true,
   state_types = true, nullable = true, nonnull = true, suppress_opts = true, rename = true, nil_on_false = true,
-  retention = true, names = true, docs = true, doc_names = true,
+  retention = true, names = true, docs = true, doc_names = true, scope_bounds = true,
 }
 
 -- Per-unit keys whose every entry must change something (§3.2).
 local TRACKED = { "retention", "nil_on_false", "helper", "callbacks", "callback_ops", "extent", "index", "format_kind", "state_types",
-  "nullable", "nonnull", "suppress_opts", "rename", "structs", "typedefs", "names", "docs", "doc_names" }
+  "nullable", "nonnull", "suppress_opts", "rename", "structs", "typedefs", "names", "docs", "doc_names",
+  "scope_bounds" }
 
 local function parse_args(argv)
   local opts = { root = ".", check = false }
@@ -183,6 +184,10 @@ local function generate(opts)
     if e.kind == "gen" and e.class == "gen" and ctx.state_syms[s1] then
       plans[vname] = { kind = "state_op", module = e.module, state = ctx.state_syms[s1], calls = {} }
       used.helper[vname] = ov.helper[vname] and true or nil
+      -- the state type's constructor or method is the view's public function (coverage paths)
+      local spec = ov.state_types[ctx.state_syms[s1]]
+      local tname = spec.name .. (spec.new == s1 and ".new" or (":" .. (spec.ops or {})[s1]))
+      ctx.view_names[vname] = { "cui." .. e.module .. "." .. tname }
     elseif e.kind == "gen" and (e.class == "gen" or e.class == "fixed_view" or e.class == "scope") then
       ctx.errs = ctx.pending[e.module] and deferred or real_errs
       ctx.worklist = ctx.pending[e.module] and ctx.worklist_deferred or real_wl

@@ -1,0 +1,10 @@
+--- `cui.web.hud_target` without a page grant: the offscreen browser suite runs with no
+-- `cui-hud.bindings.mjs` composed, so the optional hit target is absent (P3C-8).
+
+local test = import "test"
+local web = import "cui.web"
+
+function test_hud_target_is_nil_when_the_page_composed_no_cui_hud(_: test.Context)
+  test.assert(web.hud_target() == nil, "no cui-hud.bindings.mjs: no hit target, and no raise")
+  test.assert(web.hud_target() == nil, "asking again is just as quiet")
+end

@@ -6,6 +6,8 @@ local cui = import "cui"
 local draw = import "cui.draw"
 local layout = import "cui.layout"
 local controls = import "cui.controls"
+local data = import "cui.data"
+local inputs = import "cui.inputs"
 local gc = import "gc"
 local strings = import "string"
 local test = import "test"
@@ -388,6 +390,44 @@ function test_file_browser_lists_through_the_closure(_: test.Context)
   test.assert(#asked > 0, "the browser listed through the Titan closure")
   test.assert(strings.find(asked[1], "virtual", 1, true) ~= nil, "for the browsed folder, got " .. asked[1])
   test.assert(not failed, "the folder was readable")
+end
+
+-- #391: while `file_browser` lends `path` to CUI, a widget of another Context reached from its
+-- listing callback must not get the same storage (its after_edit could replace it under C).
+function test_a_path_lent_to_file_browser_is_refused_to_a_nested_context(_: test.Context)
+  const a = off.context()
+  defer a:close()
+  const b = off.context()
+  defer b:close()
+  const path = cui.TextBuffer("/virtual/x", 16) -- more than half full: an edit would grow it
+  local listings = 0
+  const nested = function (_dir: string, _hidden: boolean): {cui.FileEntry}
+    listings = listings + 1
+    b:frame(function (u: cui.Context) inputs.input(u, "same", path) end)
+    return { cui.FileEntry("one.txt", false, 1, 0) }
+  end
+  local op = ""
+  do
+    a:frame(function (u: cui.Context) data.file_browser { ui = u, id = "fb", path = path, list = nested } end)
+  catch
+    op = operation_of(error)
+  end
+  test.assert(op == "text_buffer.leased", "the nested widget's refusal is what file_browser raises, got " .. op)
+  test.assert(listings == 1, "the first failure refused the later listings of that call")
+  -- Both contexts and the buffer are usable afterwards. The browser keeps its listing per
+  -- loaded path (cui_files.c `loaded`), so a new path makes it list again.
+  path:set("/elsewhere")
+  test.assert(path:text() == "/elsewhere", "the lease ended with the call")
+  local plain = 0
+  a:frame(function (u: cui.Context)
+    data.file_browser { ui = u, id = "fb", path = path, list = function (_d: string, _h: boolean): {cui.FileEntry}
+      plain = plain + 1
+      return { cui.FileEntry("one.txt", false, 1, 0) }
+    end }
+  end)
+  test.assert(plain == 1, "the next frame lists the new path through the closure, got " .. plain)
+  b:frame(function (u: cui.Context) inputs.input(u, "same", path) end)
+  test.assert(path:text() == "/elsewhere", "the other Context edits the buffer again")
 end
 
 -- §4.7: with a hook, a canvas and an image installed, every public Context method completes

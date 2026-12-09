@@ -14,6 +14,10 @@ local function c_tone_array(raw: foreign *cui_ctx, op: string, what: string, ite
   return a
 end
 
+local function unwind_toolbar_group_end(ui: cui.Context)
+  ffi.cui_toolbar_group_end(cui.scope_raw(ui))
+end
+
 --- Canvas controls: a floating rail of zoom controls over the previous component, at its end edge: zoom in,
 -- the zoom as a percentage (a click resets it to 100%), zoom out, fit, and toggles of your own (grid,
 -- layers). It drives a pan and zoom view, the same struct as the node editor's, so it works with a node
@@ -762,10 +766,12 @@ end
 -- @cui_origin include/cui/cui.h::cui_toolbar_group_begin
 function begin_toolbar_group(ui: cui.Context)
   const op = "instruments.toolbar_group"
-  const e = cui.scope_reserve(ui, "toolbar_group", op)
+  const e = cui.scope_reserve(ui, "toolbar_group", op, unwind_toolbar_group_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_toolbar_group_begin(raw)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_toolbar_group`.
@@ -774,8 +780,11 @@ function end_toolbar_group(ui: cui.Context)
   const op = "instruments.toolbar_group"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "toolbar_group", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_toolbar_group_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- A group of items: a raised well in the grouped style, set apart by separators in the others. The closure
@@ -783,22 +792,23 @@ end
 -- @param body builds the scope's content
 function toolbar_group(ui: cui.Context, body: function())
   const op = "instruments.toolbar_group"
-  const e = cui.scope_reserve(ui, "toolbar_group", op)
+  const e = cui.scope_reserve(ui, "toolbar_group", op, unwind_toolbar_group_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_toolbar_group_begin(raw)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "toolbar_group", op)
-      ffi.cui_toolbar_group_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_toolbar_group_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- The main action at the end of a grouped toolbar: a larger button filled with the text color.

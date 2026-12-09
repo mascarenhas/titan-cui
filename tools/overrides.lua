@@ -378,7 +378,7 @@ return {
     ["cui_data_grid_begin.first"] = { kind = "index", origin = 0 },
     ["cui_data_grid_begin.last"] = { kind = "end" },
     ["cui_data_grid_begin.row_count"] = { kind = "count" },
-    ["cui_data_grid_row.row"] = { kind = "index", origin = 0 },
+    ["cui_data_grid_row.row"] = { kind = "index", origin = 0, none = false },
     ["cui_diagnostic.column"] = { kind = "index", origin = 1 },
     ["cui_diff_opts.current"] = { kind = "index", origin = 0 },
     ["cui_diff_result.added"] = { kind = "count" },
@@ -722,11 +722,14 @@ return {
     ["cui_toggle_group_opts.icons"] = { len = "parallel:labels" },
     ["cui_palette_strip.colors"] = { len = "param:count", dir = "inout" },
     ["cui_split_button_opts.item_icons"] = { len = "parallel:items" },
-    ["cui_step_slider_opts.labels"] = { len = "span:min,max" },        -- labels[*value - min] (cui_creative.c:627)
+    -- labels[*value - min] after C turns max <= min into min + 1 (cui_creative.c:597-598,627)
+    ["cui_step_slider_opts.labels"] = { len = "span:min,max", at_least = 2 },
     ["cui_emoji_picker_opts.group_names"] = { len = "fixed:10" },
     ["cui_fader_opts.meter"] = { len = "param:meter_channels" },
     ["cui_gradient_slider_opts.color_out"] = { dir = "out", single = true, cite = "cui.h:4212, cui_creative.c:523 (*o->color_out = c)" },
-    ["cui_otp_input.code"] = { cap = "min:length + 1" },            -- cui.h:1340 "code must hold length + 1 bytes"
+    -- cui.h:1340 "code must hold length + 1 bytes"; a length <= 0 draws nothing and never touches code
+    -- (cui_extras.c:311)
+    ["cui_otp_input.code"] = { cap = "min:length + 1", when = "length > 0" },
     ["cui_signature_points.points"] = { dir = "borrowed", len = "return" },   -- state points, copied at once
     ["cui_signature_points.stroke_ends"] = { dir = "borrowed", len = "out:stroke_count" },  -- static buffer
     -- charts
@@ -785,8 +788,10 @@ return {
     ["cui_diff_words.new_line"] = { len = "bytes:new_len" },
     ["cui_diff_words.old_ranges"] = { len = "param:cap", dir = "out", written = "out:old_count" },
     ["cui_diff_words.new_ranges"] = { len = "param:cap", dir = "out", written = "out:new_count" },
-    ["cui_timeline_track.keys"] = { len = "param:key_count", cap = "param:key_capacity", dir = "inout" },
-    ["cui_timeline_track.key_selected"] = { len = "parallel:keys", cap = "param:key_capacity", dir = "inout" },
+    -- key_capacity 0: no room, a double click adds no key (cui.h:4378, cui_timeline.c:613)
+    ["cui_timeline_track.keys"] = { len = "param:key_count", cap = "param:key_capacity", dir = "inout", zero = "read_only" },
+    ["cui_timeline_track.key_selected"] = { len = "parallel:keys", cap = "param:key_capacity", dir = "inout",
+      zero = "read_only" },
     ["cui_timeline_track.clips"] = { len = "param:clip_count", dir = "inout" },
     ["cui_histogram_series.counts"] = { len = "param:buckets" },        -- the time_histogram call's `buckets`
     ["cui_keymap_opts.categories"] = { len = "param:category_count" },
@@ -889,6 +894,12 @@ return {
   -- Titan prose for C names the catalog's docs use (prose.lua translates enum values, icons,
   -- bound functions and records by itself; these are the rest).
   -- C pointer parameters that accept NULL, so the Titan parameter is optional
+  -- a scope's middle call indexing an extent fixed by its begin (P3C-2): checked against the open
+  -- scope's begin-time value before C
+  scope_bounds = {
+    ["cui_data_grid_row.row"] = { family = "data_grid", bound = "row_count",
+      cite = "cui_grid.c:304-335 (b->o.selected[row] and the cursor written for the row)" },
+  },
   nullable = {
     ["cui_code_editor_find.query"] = true,   -- cui.h:1945 NULL closes the find bar
   },
@@ -908,6 +919,9 @@ return {
   -- a function summary (`<view>`) or a record summary (`<struct>`). Used where the C doc says
   -- something the Titan binding does differently (fact-check F28-F32).
   docs = {
+    ["cui_data_grid_row.row"] = "a row of the open grid, 1 to the `row_count` its begin was given",
+    ["cui_timeline_track.key_capacity"] = "room for keys: at least `#keys`, or `0` for none (a double click then adds no key); never negative",
+    ["cui_step_slider_opts.labels"] = "one label per step from `min` to `max`; when `max <= min` there are two steps (`min` and `min + 1`), so two labels",
 ["cui_checklist.return"] = "the step whose action button was clicked (1-based), or `0`",
     ["cui_reactions.return"] = "the reaction that changed (1-based), or `0`",
     ["cui_speed_dial.return"] = "the chosen action (1-based), or `0`",

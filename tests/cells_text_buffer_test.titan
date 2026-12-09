@@ -67,3 +67,38 @@ function test_text_buffer_after_edit_growth(_: test.Context)
   test.assert(t:capacity() > before, "after_edit doubles a buffer more than half full")
   test.assert(t:text() == "abcdefghi", "contents survive growth")
 end
+
+local function operation_of(op: function()): string
+  do
+    op()
+  catch
+    if error is cui.Error then return (error as cui.Error).operation end
+    return "<not a cui.Error>"
+  end
+  return "<none>"
+end
+
+function test_a_leased_text_buffer_keeps_its_storage_until_released(_: test.Context)
+  const t = cui.TextBuffer("abcdefghi", 16, 1024)
+  const p = t:lease("test.lease")
+  -- What a callback of the borrowing CUI call might try (P3C-1): every replacement is refused.
+  test.assert(operation_of(function () t:set("replacement text longer than sixteen bytes") end) == "text_buffer.leased",
+    "set is refused while lent")
+  test.assert(operation_of(function () t:clear() end) == "text_buffer.leased", "clear is refused while lent")
+  test.assert(operation_of(function () t:lease("test.lease2") end) == "text_buffer.leased", "a second lease is refused")
+  test.assert(operation_of(function () t:c_ptr() end) == "text_buffer.leased", "another CUI edit is refused")
+  test.assert(operation_of(function () t:after_edit() end) == "text_buffer.leased", "growth is refused")
+  test.assert(t:capacity() == 16, "the storage C writes was not replaced")
+  p[0] = 120 -- C writes through the lent pointer: the buffer shows it
+  test.assert(t:text() == "xbcdefghi", "the lent pointer is the buffer's storage, got " .. t:text())
+  t:after_lease()
+  test.assert(t:capacity() > 16, "after_lease grows a buffer more than half full")
+  test.assert(t:text() == "xbcdefghi", "contents survive the growth")
+  t:set("free again")
+  test.assert(t:text() == "free again", "writes work once the lease ended")
+  const q = t:lease("test.lease")
+  t:unlease()
+  t:unlease() -- idempotent
+  t:clear()
+  test.assert(t:is_empty() and q ~= nil, "unlease ends the lease")
+end

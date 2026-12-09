@@ -5,6 +5,42 @@
 -- @module cui.overlay
 local cui = import "cui.titan"
 
+local function unwind_context_menu_end(ui: cui.Context)
+  ffi.cui_context_menu_end(cui.scope_raw(ui))
+end
+
+local function unwind_dialog_end(ui: cui.Context)
+  ffi.cui_dialog_end(cui.scope_raw(ui))
+end
+
+local function unwind_dialog_footer_end(ui: cui.Context)
+  ffi.cui_dialog_footer_end(cui.scope_raw(ui))
+end
+
+local function unwind_expandable_card_end(ui: cui.Context)
+  ffi.cui_expandable_card_end(cui.scope_raw(ui))
+end
+
+local function unwind_hover_card_end(ui: cui.Context)
+  ffi.cui_hover_card_end(cui.scope_raw(ui))
+end
+
+local function unwind_menu_end(ui: cui.Context)
+  ffi.cui_menu_end(cui.scope_raw(ui))
+end
+
+local function unwind_popover_end(ui: cui.Context)
+  ffi.cui_popover_end(cui.scope_raw(ui))
+end
+
+local function unwind_sheet_end(ui: cui.Context)
+  ffi.cui_sheet_end(cui.scope_raw(ui))
+end
+
+local function unwind_veil_end(ui: cui.Context)
+  ffi.cui_veil_end(cui.scope_raw(ui))
+end
+
 --- C struct `overlay.Command`.
 -- @cui_origin include/cui/cui.h::cui_command
 record Command
@@ -135,10 +171,12 @@ end
 -- @cui_origin include/cui/cui.h::cui_context_menu_begin
 function begin_context_menu(ui: cui.Context, id: string): boolean
   const op = "overlay.context_menu"
-  const e = cui.scope_reserve(ui, "context_menu", op)
+  const e = cui.scope_reserve(ui, "context_menu", op, unwind_context_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const r = ffi.cui_context_menu_begin(raw, cui.cstr(raw, op, id))
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   return r
 end
 
@@ -148,8 +186,11 @@ function end_context_menu(ui: cui.Context)
   const op = "overlay.context_menu"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "context_menu", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_context_menu_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Context menu: opens on right click over the previous component. The closure form of
@@ -157,23 +198,24 @@ end
 -- @param body builds the scope's content
 function context_menu(ui: cui.Context, id: string, body: function()): boolean
   const op = "overlay.context_menu"
-  const e = cui.scope_reserve(ui, "context_menu", op)
+  const e = cui.scope_reserve(ui, "context_menu", op, unwind_context_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const r = ffi.cui_context_menu_begin(raw, cui.cstr(raw, op, id))
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "context_menu", op)
-        ffi.cui_context_menu_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_context_menu_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r
 end
@@ -196,7 +238,9 @@ function begin_dialog(ui: cui.Context, title: string, open: boolean?, open_cell:
                       width: float?, no_close_button: boolean, persistent: boolean, draggable: boolean,
                       resizable: boolean): (boolean, boolean)
   const op = "overlay.dialog"
-  const e = cui.scope_reserve(ui, "dialog", op)
+  const e = cui.scope_reserve(ui, "dialog", op, unwind_dialog_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
   local open_p: foreign *bool = nil
@@ -214,7 +258,7 @@ function begin_dialog(ui: cui.Context, title: string, open: boolean?, open_cell:
   o.draggable = draggable
   o.resizable = resizable
   const r = ffi.cui_dialog_begin(raw, cui.cstr(raw, op, title), open_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   const open_r: boolean = open_p[0]
   return r, open_r
 end
@@ -225,8 +269,11 @@ function end_dialog(ui: cui.Context)
   const op = "overlay.dialog"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "dialog", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_dialog_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Modal dialog. The closure form of `begin_dialog`/`end_dialog`: `body` runs only when the scope opens.
@@ -246,7 +293,9 @@ function dialog(ui: cui.Context, title: string, body: function(), open: boolean?
                 description: string?, width: float?, no_close_button: boolean, persistent: boolean,
                 draggable: boolean, resizable: boolean): (boolean, boolean)
   const op = "overlay.dialog"
-  const e = cui.scope_reserve(ui, "dialog", op)
+  const e = cui.scope_reserve(ui, "dialog", op, unwind_dialog_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
   local open_p: foreign *bool = nil
@@ -264,21 +313,20 @@ function dialog(ui: cui.Context, title: string, body: function(), open: boolean?
   o.draggable = draggable
   o.resizable = resizable
   const r = ffi.cui_dialog_begin(raw, cui.cstr(raw, op, title), open_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   const open_r: boolean = open_p[0]
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "dialog", op)
-        ffi.cui_dialog_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_dialog_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r, open_r
 end
@@ -288,10 +336,12 @@ end
 -- @cui_origin include/cui/cui.h::cui_dialog_footer_begin
 function begin_dialog_footer(ui: cui.Context)
   const op = "overlay.dialog_footer"
-  const e = cui.scope_reserve(ui, "dialog_footer", op)
+  const e = cui.scope_reserve(ui, "dialog_footer", op, unwind_dialog_footer_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_dialog_footer_begin(raw)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_dialog_footer`.
@@ -300,30 +350,34 @@ function end_dialog_footer(ui: cui.Context)
   const op = "overlay.dialog_footer"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "dialog_footer", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_dialog_footer_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- A right-aligned row for dialog actions. The closure form of `begin_dialog_footer`/`end_dialog_footer`.
 -- @param body builds the scope's content
 function dialog_footer(ui: cui.Context, body: function())
   const op = "overlay.dialog_footer"
-  const e = cui.scope_reserve(ui, "dialog_footer", op)
+  const e = cui.scope_reserve(ui, "dialog_footer", op, unwind_dialog_footer_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_dialog_footer_begin(raw)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "dialog_footer", op)
-      ffi.cui_dialog_footer_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_dialog_footer_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- Expandable card: a card whose header opens a body with a height spring.
@@ -341,7 +395,9 @@ function begin_expandable_card(ui: cui.Context, title: string, open: boolean?, o
                                description: string?, icon: string?, badge: string?,
                                badge_tone: cui.Tone?): (boolean, boolean)
   const op = "overlay.expandable_card"
-  const e = cui.scope_reserve(ui, "expandable_card", op)
+  const e = cui.scope_reserve(ui, "expandable_card", op, unwind_expandable_card_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
   local open_p: foreign *bool = nil
@@ -357,7 +413,7 @@ function begin_expandable_card(ui: cui.Context, title: string, open: boolean?, o
   if badge ~= nil then o.badge = cui.cstr(raw, op, badge) end
   if badge_tone ~= nil then o.badge_tone = badge_tone end
   const r = ffi.cui_expandable_card_begin(raw, cui.cstr(raw, op, title), open_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   const open_r: boolean = open_p[0]
   return r, open_r
 end
@@ -368,8 +424,11 @@ function end_expandable_card(ui: cui.Context)
   const op = "overlay.expandable_card"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "expandable_card", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_expandable_card_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Expandable card: a card whose header opens a body with a height spring. The closure form of
@@ -387,7 +446,9 @@ function expandable_card(ui: cui.Context, title: string, body: function(), open:
                          description: string?, icon: string?, badge: string?,
                          badge_tone: cui.Tone?): (boolean, boolean)
   const op = "overlay.expandable_card"
-  const e = cui.scope_reserve(ui, "expandable_card", op)
+  const e = cui.scope_reserve(ui, "expandable_card", op, unwind_expandable_card_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
   local open_p: foreign *bool = nil
@@ -403,21 +464,20 @@ function expandable_card(ui: cui.Context, title: string, body: function(), open:
   if badge ~= nil then o.badge = cui.cstr(raw, op, badge) end
   if badge_tone ~= nil then o.badge_tone = badge_tone end
   const r = ffi.cui_expandable_card_begin(raw, cui.cstr(raw, op, title), open_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   const open_r: boolean = open_p[0]
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "expandable_card", op)
-        ffi.cui_expandable_card_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_expandable_card_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r, open_r
 end
@@ -454,14 +514,16 @@ end
 function begin_hover_card(ui: cui.Context, id: string, placement: cui.Placement?, width: float?,
                           delay: float?): boolean
   const op = "overlay.hover_card"
-  const e = cui.scope_reserve(ui, "hover_card", op)
+  const e = cui.scope_reserve(ui, "hover_card", op, unwind_hover_card_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_hover_card_opts.new()
   if placement ~= nil then o.placement = placement end
   if width ~= nil then o.width = width end
   if delay ~= nil then o.delay = delay end
   const r = ffi.cui_hover_card_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   return r
 end
 
@@ -471,8 +533,11 @@ function end_hover_card(ui: cui.Context)
   const op = "overlay.hover_card"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "hover_card", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_hover_card_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Hover card: rich content that appears when the pointer rests on the previous component, and stays while
@@ -487,27 +552,28 @@ end
 function hover_card(ui: cui.Context, id: string, body: function(), placement: cui.Placement?, width: float?,
                     delay: float?): boolean
   const op = "overlay.hover_card"
-  const e = cui.scope_reserve(ui, "hover_card", op)
+  const e = cui.scope_reserve(ui, "hover_card", op, unwind_hover_card_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_hover_card_opts.new()
   if placement ~= nil then o.placement = placement end
   if width ~= nil then o.width = width end
   if delay ~= nil then o.delay = delay end
   const r = ffi.cui_hover_card_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "hover_card", op)
-        ffi.cui_hover_card_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_hover_card_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r
 end
@@ -526,7 +592,9 @@ end
 function begin_menu(ui: cui.Context, label: string, icon: string?, variant: cui.ButtonVariant?,
                     placement: cui.Placement?, width: float?, icon_only: boolean): boolean
   const op = "overlay.menu"
-  const e = cui.scope_reserve(ui, "menu", op)
+  const e = cui.scope_reserve(ui, "menu", op, unwind_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_menu_opts.new()
   if icon ~= nil then o.icon = cui.cstr(raw, op, icon) end
@@ -535,7 +603,7 @@ function begin_menu(ui: cui.Context, label: string, icon: string?, variant: cui.
   if width ~= nil then o.width = width end
   o.icon_only = icon_only
   const r = ffi.cui_menu_begin(raw, cui.cstr(raw, op, label), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   return r
 end
 
@@ -545,8 +613,11 @@ function end_menu(ui: cui.Context)
   const op = "overlay.menu"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "menu", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_menu_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Dropdown menu: a button that opens a menu. The closure form of `begin_menu`/`end_menu`: `body` runs only
@@ -563,7 +634,9 @@ end
 function menu(ui: cui.Context, label: string, body: function(), icon: string?, variant: cui.ButtonVariant?,
               placement: cui.Placement?, width: float?, icon_only: boolean): boolean
   const op = "overlay.menu"
-  const e = cui.scope_reserve(ui, "menu", op)
+  const e = cui.scope_reserve(ui, "menu", op, unwind_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_menu_opts.new()
   if icon ~= nil then o.icon = cui.cstr(raw, op, icon) end
@@ -572,20 +645,19 @@ function menu(ui: cui.Context, label: string, body: function(), icon: string?, v
   if width ~= nil then o.width = width end
   o.icon_only = icon_only
   const r = ffi.cui_menu_begin(raw, cui.cstr(raw, op, label), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "menu", op)
-        ffi.cui_menu_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_menu_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r
 end
@@ -642,7 +714,9 @@ end
 function begin_popover(ui: cui.Context, id: string, placement: cui.Placement?, width: float?, pad: float?,
                        gap: float?): boolean
   const op = "overlay.popover"
-  const e = cui.scope_reserve(ui, "popover", op)
+  const e = cui.scope_reserve(ui, "popover", op, unwind_popover_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_popover_opts.new()
   if placement ~= nil then o.placement = placement end
@@ -650,7 +724,7 @@ function begin_popover(ui: cui.Context, id: string, placement: cui.Placement?, w
   if pad ~= nil then o.pad = pad end
   if gap ~= nil then o.gap = gap end
   const r = ffi.cui_popover_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   return r
 end
 
@@ -660,8 +734,11 @@ function end_popover(ui: cui.Context)
   const op = "overlay.popover"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "popover", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_popover_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Popover anchored to the previous component. The closure form of `begin_popover`/`end_popover`: `body` runs
@@ -676,7 +753,9 @@ end
 function popover(ui: cui.Context, id: string, body: function(), placement: cui.Placement?, width: float?, pad: float?,
                  gap: float?): boolean
   const op = "overlay.popover"
-  const e = cui.scope_reserve(ui, "popover", op)
+  const e = cui.scope_reserve(ui, "popover", op, unwind_popover_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_popover_opts.new()
   if placement ~= nil then o.placement = placement end
@@ -684,20 +763,19 @@ function popover(ui: cui.Context, id: string, body: function(), placement: cui.P
   if pad ~= nil then o.pad = pad end
   if gap ~= nil then o.gap = gap end
   const r = ffi.cui_popover_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "popover", op)
-        ffi.cui_popover_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_popover_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r
 end
@@ -747,7 +825,9 @@ end
 function begin_sheet(ui: cui.Context, title: string, open: boolean?, open_cell: cui.Bool?, side: cui.Side?,
                      size: float?, description: string?): (boolean, boolean)
   const op = "overlay.sheet"
-  const e = cui.scope_reserve(ui, "sheet", op)
+  const e = cui.scope_reserve(ui, "sheet", op, unwind_sheet_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
   local open_p: foreign *bool = nil
@@ -762,7 +842,7 @@ function begin_sheet(ui: cui.Context, title: string, open: boolean?, open_cell: 
   if size ~= nil then o.size = size end
   if description ~= nil then o.description = cui.cstr(raw, op, description) end
   const r = ffi.cui_sheet_begin(raw, cui.cstr(raw, op, title), open_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   const open_r: boolean = open_p[0]
   return r, open_r
 end
@@ -773,8 +853,11 @@ function end_sheet(ui: cui.Context)
   const op = "overlay.sheet"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "sheet", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_sheet_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- The closure form of `begin_sheet`/`end_sheet`: `body` runs only when the scope opens.
@@ -788,7 +871,9 @@ end
 function sheet(ui: cui.Context, title: string, body: function(), open: boolean?, open_cell: cui.Bool?,
                side: cui.Side?, size: float?, description: string?): (boolean, boolean)
   const op = "overlay.sheet"
-  const e = cui.scope_reserve(ui, "sheet", op)
+  const e = cui.scope_reserve(ui, "sheet", op, unwind_sheet_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
   local open_p: foreign *bool = nil
@@ -803,21 +888,20 @@ function sheet(ui: cui.Context, title: string, body: function(), open: boolean?,
   if size ~= nil then o.size = size end
   if description ~= nil then o.description = cui.cstr(raw, op, description) end
   const r = ffi.cui_sheet_begin(raw, cui.cstr(raw, op, title), open_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   const open_r: boolean = open_p[0]
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "sheet", op)
-        ffi.cui_sheet_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_sheet_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r, open_r
 end
@@ -919,7 +1003,9 @@ function begin_veil(ui: cui.Context, id: string, revealed: boolean?, revealed_ce
                     hint: string?, toggle: boolean, radius: float?, color: cui.Color?,
                     width: cui.Size?): (boolean, boolean)
   const op = "overlay.veil"
-  const e = cui.scope_reserve(ui, "veil", op)
+  const e = cui.scope_reserve(ui, "veil", op, unwind_veil_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if revealed ~= nil and revealed_cell ~= nil then cui.fail(op, "pass revealed or revealed_cell, not both") end
   local revealed_p: foreign *bool = nil
@@ -937,7 +1023,7 @@ function begin_veil(ui: cui.Context, id: string, revealed: boolean?, revealed_ce
   if color ~= nil then o.color = cui.c_color(color) end
   if width ~= nil then o.width = cui.c_size(width) end
   const r = ffi.cui_veil_begin_ex(raw, cui.cstr(raw, op, id), revealed_p, o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
   const revealed_r: boolean = revealed_p[0]
   return r, revealed_r
 end
@@ -948,8 +1034,11 @@ function end_veil(ui: cui.Context)
   const op = "overlay.veil"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "veil", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_veil_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Veil: covers what is built inside it (a picture, a secret such as an API key, a spoiler) with a slowly
@@ -968,7 +1057,9 @@ function veil(ui: cui.Context, id: string, body: function(), revealed: boolean?,
               label: string?, hint: string?, toggle: boolean, radius: float?, color: cui.Color?,
               width: cui.Size?): (boolean, boolean)
   const op = "overlay.veil"
-  const e = cui.scope_reserve(ui, "veil", op)
+  const e = cui.scope_reserve(ui, "veil", op, unwind_veil_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if revealed ~= nil and revealed_cell ~= nil then cui.fail(op, "pass revealed or revealed_cell, not both") end
   local revealed_p: foreign *bool = nil
@@ -986,19 +1077,18 @@ function veil(ui: cui.Context, id: string, body: function(), revealed: boolean?,
   if color ~= nil then o.color = cui.c_color(color) end
   if width ~= nil then o.width = cui.c_size(width) end
   const r = ffi.cui_veil_begin_ex(raw, cui.cstr(raw, op, id), revealed_p, o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   const revealed_r: boolean = revealed_p[0]
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "veil", op)
-      ffi.cui_veil_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_veil_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
   return r, revealed_r
 end

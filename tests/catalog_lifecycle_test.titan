@@ -1,0 +1,281 @@
+--- Generated families and helpers against the R2 runtime (P3C-1, P3C-3, P3C-4): arrays and text
+-- buffers a callback could change while C holds them, scope transitions that must release what
+-- they hold on every path, and closure scopes that end their own entry.
+
+local cui = import "cui"
+local data = import "cui.data"
+local gc = import "gc"
+local test = import "test"
+local off = import "support.offscreen"
+local scopes = import "support.scopes"
+local strings = import "string"
+
+local function tree(): {data.TreeNode}
+  return {
+    data.TreeNode { parent = 0, first_child = 2, next_sibling = 0, flags = cui.TREE_HAS_CHILDREN | cui.TREE_OPEN },
+    data.TreeNode { parent = 1, first_child = 0, next_sibling = 3, flags = 0 },
+    data.TreeNode { parent = 1, first_child = 0, next_sibling = 0, flags = 0 },
+  }
+end
+
+local function descending(a: integer, b: integer): integer return b - a end
+
+------------------------------------------------------------------------------------------ P3C-1
+
+function test_tree_sort_refuses_a_comparator_that_grows_the_array(_: test.Context)
+  const nodes = tree()
+  off.expect_error("data.tree_sort", function ()
+    data.tree_sort(nodes, 1, function (a: integer, b: integer): integer
+      if #nodes == 3 then nodes[4] = data.TreeNode { parent = 0, first_child = 0, next_sibling = 0, flags = 0 } end
+      return b - a
+    end)
+  end)
+  test.assert(#nodes == 4, "the comparator's own append stays")
+  test.assert(nodes[1].first_child == 2 and nodes[2].next_sibling == 3, "nothing was copied back")
+  nodes[4] = nil
+  data.tree_sort(nodes, 1, descending)
+  test.assert(nodes[1].first_child == 3 and nodes[3].next_sibling == 2, "the next call sorts")
+end
+
+function test_tree_sort_refuses_a_replaced_record(_: test.Context)
+  const nodes = tree()
+  const old = nodes[2]
+  const fresh = data.TreeNode { parent = 1, first_child = 0, next_sibling = 3, flags = 0 }
+  off.expect_error("data.tree_sort", function ()
+    data.tree_sort(nodes, 1, function (a: integer, b: integer): integer
+      nodes[2] = fresh
+      return b - a
+    end)
+  end)
+  test.assert(nodes[2] == fresh and fresh.next_sibling == 3, "the replacement was not written")
+  test.assert(old.next_sibling == 3, "nor the record it replaced")
+  test.assert(nodes[1].first_child == 2 and nodes[3].next_sibling == 0, "nor any other record")
+end
+
+function test_tree_sort_comparator_error_outranks_the_violation(_: test.Context)
+  const nodes = tree()
+  local caught: value = nil
+  do
+    data.tree_sort(nodes, 1, function (_a: integer, _b: integer): integer
+      nodes[4] = data.TreeNode { parent = 0, first_child = 0, next_sibling = 0, flags = 0 }
+      raise "cmp failed"
+    end)
+  catch
+    caught = error
+  end
+  test.assert(caught == "cmp failed", "the comparator's own error is primary")
+  nodes[4] = nil
+  data.tree_sort(nodes, 1, descending)
+  test.assert(nodes[1].first_child == 3, "the next call sorts")
+end
+
+function test_file_browser_leases_its_path_to_the_list_callback(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const path = cui.TextBuffer("/virtual")
+  local tried = 0
+  local got = "<no error>"
+  const meddling = function (_dir: string, _hidden: boolean): {cui.FileEntry}
+    tried = tried + 1
+    path:set("/elsewhere")
+    return {}
+  end
+  ui:frame(function (u: cui.Context)
+    data.file_browser { ui = u, id = "fb", path = path, list = meddling }
+  catch
+    if error is cui.Error then got = (error as cui.Error).operation end
+  end)
+  test.assert(tried >= 1, "the list callback ran")
+  test.assert(got == "text_buffer.leased", "the callback could not replace the path C holds, got " .. got)
+  test.assert(path:text() == "/virtual", "the path is intact, got " .. path:text())
+  local listed = 0
+  const honest = function (_dir: string, _hidden: boolean): {cui.FileEntry}
+    listed = listed + 1
+    return { cui.FileEntry("one.txt", false, 1, 0) }
+  end
+  -- a fresh browser (CUI keeps the failed listing of "fb" until its folder changes)
+  off.frames(ui, 2, function (u: cui.Context) data.file_browser { ui = u, id = "fb2", path = path, list = honest } end)
+  test.assert(listed >= 1, "the next frame lists normally")
+  path:set("/after")
+  test.assert(path:text() == "/after", "the lease ended with the call")
+end
+
+function test_file_picker_leases_its_output_to_the_list_callback(_: test.Context)
+  const ui = off.context(800, 700)
+  defer ui:close()
+  const out = cui.TextBuffer("kept.txt")
+  local tried = 0
+  local got = "<no error>"
+  const meddling = function (_dir: string, _hidden: boolean): {cui.FileEntry}
+    tried = tried + 1
+    out:clear()
+    return {}
+  end
+  ui:frame(function (u: cui.Context)
+    data.file_picker { ui = u, id = "fp", out = out, open = true, start = "/virtual", list = meddling }
+  catch
+    if error is cui.Error then got = (error as cui.Error).operation end
+  end)
+  test.assert(tried >= 1, "the picker listed through the callback")
+  test.assert(got == "text_buffer.leased", "the callback could not clear the output C holds, got " .. got)
+  test.assert(out:text() == "kept.txt", "the output is intact, got " .. out:text())
+  local listed = 0
+  const honest = function (_dir: string, _hidden: boolean): {cui.FileEntry}
+    listed = listed + 1
+    return { cui.FileEntry("one.txt", false, 1, 0) }
+  end
+  local still_open = false
+  off.frames(ui, 2, function (u: cui.Context)
+    const _, now_open = data.file_picker { ui = u, id = "fp2", out = out, open = true, start = "/virtual",
+                                           list = honest }
+    still_open = now_open
+  end)
+  test.assert(listed >= 1 and still_open, "the next picker lists normally")
+  out:set("after.txt")
+  test.assert(out:text() == "after.txt", "the lease ended with the call")
+end
+
+------------------------------------------------------------------------------------------ P3C-3
+
+local function failing_begin(ui: cui.Context, w: {value: value})
+  const nodes = tree()
+  w[1] = nodes
+  ui:frame(function (u: cui.Context)
+    -- the id is marshalled after the family's kept arrays were installed
+    off.expect_error("data.tree_table", function ()
+      data.begin_tree_table { ui = u, id = "bad\0id", columns = { data.GridColumn { title = "Name" } }, nodes = nodes }
+    end)
+    test.assert(scopes.depth(u) == 0 and scopes.retained(u) == 0, "nothing stays reserved")
+  end)
+end
+
+function test_a_failed_begin_keeps_no_owners(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const w: {value: value} = {}
+  gc.weak(w)
+  failing_begin(ui, w)
+  -- no later reservation at that depth: the release cannot come from reuse
+  for _ = 1, 3 do gc.collect() end
+  test.assert(w[1] == nil, "the failed begin released its arrays")
+end
+
+function test_end_callback_failure_outranks_a_violated_borrow(_: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  const nodes = {
+    data.TreeNode { parent = 0, first_child = 2, next_sibling = 0, flags = cui.TREE_HAS_CHILDREN | cui.TREE_OPEN },
+    data.TreeNode { parent = 1, first_child = 0, next_sibling = 3, flags = 0 },
+    data.TreeNode { parent = 1, first_child = 0, next_sibling = 0, flags = 0 },
+  }
+  const names = { "proj", "a.titan", "b.titan" }
+  local armed = false
+  local labels = 0
+  const label = function (n: integer): string
+    labels = labels + 1
+    if armed then raise "label failed" end
+    return names[n]
+  end
+  local area = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  local caught: value = nil
+  local arm = false
+  const body = function (u: cui.Context)
+    data.begin_tree_table { ui = u, id = "files", columns = { data.GridColumn { title = "Name" } }, nodes = nodes,
+                            draggable = true, label = label }
+    while true do
+      const n = data.tree_table_row(u)
+      if n == 0 then break end
+      data.tree_table_name(u, names[n], "")
+    end
+    if arm then
+      armed = true
+      nodes[3] = data.TreeNode { parent = 1, first_child = 0, next_sibling = 0, flags = 0 }   -- the borrow breaks
+    end
+    do
+      data.end_tree_table(u)
+    catch
+      caught = error
+    end
+    armed = false
+    area = u:rect_of(u:make_id("files"))
+  end
+  off.frames(ui, 3, body)
+  -- start dragging row 3: while a drag is on, the end draws the ghost through `label`
+  const x = area.x + 120.0
+  const row = function (n: integer): float return area.y + 40.0 + 32.0 * (n - 1) + 16.0 end
+  ui:input_mouse_move(x, row(3))
+  ui:frame(body)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  ui:frame(body)
+  for step = 1, 8 do
+    ui:input_mouse_move(x, row(3) - 4.0 * step)
+    ui:frame(body)
+  end
+  test.assert(caught == nil, "no failure before arming")
+  const before = labels
+  arm = true
+  ui:frame(body)
+  arm = false
+  test.assert(labels > before, "the end called the label during the drag")
+  test.assert(caught == "label failed", "the callback's own error is primary, got " .. strings.tostring(caught))
+  test.assert(scopes.depth(ui) == 0 and scopes.retained(ui) == 0, "the failed end released its entry")
+  caught = nil
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  off.frames(ui, 2, body)
+  test.assert(caught == nil, "the next frames run clean")
+end
+
+------------------------------------------------------------------------------------------ P3C-4
+
+function test_closure_end_refuses_a_manual_end_of_its_entry(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const order = { 1, 2, 3 }
+  ui:frame(function (u: cui.Context)
+    data.reorder { ui = u, id = "list", order = order, body = function ()
+      off.expect_error("scope.mismatch", function () data.end_reorder(u) end)
+    end }
+    test.assert(scopes.depth(u) == 0, "the closure ended its own entry")
+  end)
+end
+
+function test_closure_left_open_same_family_is_unwound_and_reported(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const outer = { 1, 2, 3 }
+  const inner = { 1, 2 }
+  ui:frame(function (u: cui.Context)
+    off.expect_error("scope.unbalanced", function ()
+      data.reorder { ui = u, id = "outer", order = outer, body = function ()
+        data.begin_reorder { ui = u, id = "inner", order = inner }   -- never ended
+      end }
+    end)
+    test.assert(scopes.depth(u) == 0 and scopes.retained(u) == 0, "both entries are gone")
+  end)
+  off.frames(ui, 2, function (u: cui.Context)
+    data.reorder { ui = u, id = "outer", order = outer, body = function () end }
+  end)
+  test.assert(outer[1] == 1 and outer[3] == 3, "the order is intact")
+end
+
+function test_closure_body_error_stays_primary(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const order = { 1, 2, 3 }
+  local caught: value = nil
+  ui:frame(function (u: cui.Context)
+    do
+      data.reorder { ui = u, id = "list", order = order, body = function ()
+        data.begin_reorder { ui = u, id = "inner", order = { 1 } }
+        raise "body failed"
+      end }
+    catch
+      caught = error
+    end
+    test.assert(scopes.depth(u) == 0, "the body's leftover and the closure entry were unwound")
+  end)
+  test.assert(caught == "body failed", "the body's error is primary, got " .. strings.tostring(caught))
+  off.frames(ui, 2, function (u: cui.Context)
+    data.reorder { ui = u, id = "list", order = order, body = function () end }
+  end)
+end

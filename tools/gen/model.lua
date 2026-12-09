@@ -196,6 +196,32 @@ function model.load(opts)
     if not abi.structs[name] then errs.add("%s: catalog struct not declared in C", name) end
   end
 
+  -- Enum constants (P3C-7): every C enum constant is in the catalog, in the same named or
+  -- unnamed group and with the same value, and the catalog lists no constant C lacks. The
+  -- emitters are driven by the catalog lists, so a catalog omission would silently drop one.
+  local cat_enum = {}
+  for name, e in pairs(api.enums) do
+    for _, v in ipairs(e.values) do cat_enum[v.name] = { group = name, value = v.value } end
+  end
+  for _, e in ipairs(api.unnamed_enums or {}) do
+    local group = "<unnamed " .. ((e.values[1] or {}).name or "?") .. ">"
+    for _, v in ipairs(e.values) do cat_enum[v.name] = { group = group, value = v.value } end
+  end
+  local c_enum = {}
+  for group, g in pairs(abi.enums) do
+    for _, k in ipairs(g.constants) do
+      c_enum[k.name] = true
+      local ce = cat_enum[k.name]
+      if not ce then errs.add("enum constant %s (%s): in C but not in the catalog", k.name, group)
+      elseif ce.value ~= k.value then
+        errs.add("enum constant %s: catalog value %s, C value %s", k.name, tostring(ce.value), tostring(k.value))
+      elseif ce.group ~= group then errs.add("enum constant %s: catalog group %s, C group %s", k.name, ce.group, group) end
+    end
+  end
+  for name, ce in pairs(cat_enum) do
+    if not c_enum[name] then errs.add("enum constant %s (%s): in the catalog but not in C", name, ce.group) end
+  end
+
   -- Typedefs and opaque handles.
   for name, t in pairs(abi.typedefs) do m.typedefs[name] = { name = name, type = canon(t.type), header = t.header } end
   for _, name in ipairs(abi.opaque) do m.opaque[name] = true end

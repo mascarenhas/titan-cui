@@ -799,7 +799,7 @@ true when the row was clicked
 function data_grid_row(ui: cui.Context, row: integer): boolean
 ```
 
-- `row`: 1-based, `0` for none
+- `row`: a row of the open grid, 1 to the `row_count` its begin was given; 1-based
 
 C: `cui_data_grid_row` (`cui.h`). Wrapper result allocations: none.
 

@@ -21,6 +21,10 @@ local function h_float_array(keep: {value}, op: string, what: string, items: {fl
   return a
 end
 
+local function unwind_reasoning_end(ui: cui.Context)
+  ffi.cui_reasoning_end(cui.scope_raw(ui))
+end
+
 --- Model picker: the current model on a button; a list with details opens.
 -- @cui_origin include/cui/cui.h::cui_model
 record Model
@@ -376,14 +380,16 @@ end
 -- @cui_origin include/cui/cui.h::cui_reasoning_begin
 function begin_reasoning(ui: cui.Context, id: string, thinking: boolean, seconds: float?, title: string?): boolean
   const op = "ai.reasoning"
-  const e = cui.scope_reserve(ui, "reasoning", op)
+  const e = cui.scope_reserve(ui, "reasoning", op, unwind_reasoning_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_reasoning_opts.new()
   o.thinking = thinking
   if seconds ~= nil then o.seconds = seconds end
   if title ~= nil then o.title = cui.cstr(raw, op, title) end
   const r = ffi.cui_reasoning_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   return r
 end
 
@@ -393,8 +399,11 @@ function end_reasoning(ui: cui.Context)
   const op = "ai.reasoning"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "reasoning", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_reasoning_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Reasoning: a model's thinking. The closure form of `begin_reasoning`/`end_reasoning`: `body` runs only
@@ -406,27 +415,28 @@ end
 function reasoning(ui: cui.Context, id: string, body: function(), thinking: boolean, seconds: float?,
                    title: string?): boolean
   const op = "ai.reasoning"
-  const e = cui.scope_reserve(ui, "reasoning", op)
+  const e = cui.scope_reserve(ui, "reasoning", op, unwind_reasoning_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_reasoning_opts.new()
   o.thinking = thinking
   if seconds ~= nil then o.seconds = seconds end
   if title ~= nil then o.title = cui.cstr(raw, op, title) end
   const r = ffi.cui_reasoning_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "reasoning", op)
-        ffi.cui_reasoning_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_reasoning_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r
 end

@@ -359,7 +359,7 @@ function types.classify_slot_inner(ctx, scope, slots, i, opt, consumed, s, where
     local nxt = slots[i + 1]
     local need = ext and ext.cap and ext.cap:match("^min:(.+)$")
     if need then
-      item.class, item.need = "textbuffer", need
+      item.class, item.need, item.when = "textbuffer", need, ext.when
       return item
     end
     local capn = ext and ext.cap and ext.cap:match("^param:(.+)$") or (nxt and nxt.type == "size_t" and nxt.name)
@@ -443,6 +443,8 @@ function types.classify_slot_inner(ctx, scope, slots, i, opt, consumed, s, where
     if ext then
       item.cap, item.written, item.total, item.empty = ext.cap, ext.written, ext.total, ext.empty
       item.nul = ext.nul
+      item.at_least = ext.at_least
+      item.zero = ext.zero
     end
     local lp = len:match("^param:(.+)$")
     if lp then

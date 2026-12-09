@@ -5,6 +5,42 @@
 -- @module cui.planning
 local cui = import "cui.titan"
 
+local function unwind_board_end(ui: cui.Context)
+  ffi.cui_board_end(cui.scope_raw(ui))
+end
+
+local function unwind_board_item_end(ui: cui.Context)
+  ffi.cui_board_item_end(cui.scope_raw(ui))
+end
+
+local function unwind_board_menu_end(ui: cui.Context)
+  ffi.cui_board_menu_end(cui.scope_raw(ui))
+end
+
+local function unwind_kanban_card_end(ui: cui.Context)
+  ffi.cui_kanban_card_end(cui.scope_raw(ui))
+end
+
+local function unwind_kanban_column_end(ui: cui.Context)
+  ffi.cui_kanban_column_end(cui.scope_raw(ui))
+end
+
+local function unwind_kanban_end(ui: cui.Context)
+  ffi.cui_kanban_end(cui.scope_raw(ui), nil)
+end
+
+local function unwind_node_content_end(ui: cui.Context)
+  ffi.cui_node_content_end(cui.scope_raw(ui))
+end
+
+local function unwind_node_editor_end(ui: cui.Context)
+  ffi.cui_node_editor_end(cui.scope_raw(ui))
+end
+
+local function unwind_node_end(ui: cui.Context)
+  ffi.cui_node_end(cui.scope_raw(ui))
+end
+
 --- What a board's context menu was opened on: an item or a line (their ids, `-1` when not one), and the
 -- canvas point. A right click opens it (selecting what it was on), as does Shift+F10 for the selected item or
 -- line.
@@ -339,7 +375,9 @@ function begin_board(ui: cui.Context, id: string, view: cui.NodeView, width: cui
                      min_zoom: float?, max_zoom: float?, snap: float?, no_grid: boolean, minimap: boolean,
                      drag_selects: boolean, read_only: boolean, no_connect: boolean): boolean
   const op = "planning.board"
-  const e = cui.scope_reserve(ui, "board", op)
+  const e = cui.scope_reserve(ui, "board", op, unwind_board_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   cui.keep_for_frame(ui, view)
   local o = foreign cui_board_opts.new()
@@ -354,7 +392,7 @@ function begin_board(ui: cui.Context, id: string, view: cui.NodeView, width: cui
   o.read_only = read_only
   o.no_connect = no_connect
   const r = ffi.cui_board_begin_ex(raw, cui.cstr(raw, op, id), view.c, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   return r
 end
 
@@ -364,8 +402,11 @@ function end_board(ui: cui.Context)
   const op = "planning.board"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "board", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_board_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- The closure form of `begin_board`/`end_board`: `body` runs only when the scope opens.
@@ -384,7 +425,9 @@ function board(ui: cui.Context, id: string, view: cui.NodeView, body: function()
                min_zoom: float?, max_zoom: float?, snap: float?, no_grid: boolean, minimap: boolean,
                drag_selects: boolean, read_only: boolean, no_connect: boolean): boolean
   const op = "planning.board"
-  const e = cui.scope_reserve(ui, "board", op)
+  const e = cui.scope_reserve(ui, "board", op, unwind_board_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   cui.keep_for_frame(ui, view)
   local o = foreign cui_board_opts.new()
@@ -399,20 +442,19 @@ function board(ui: cui.Context, id: string, view: cui.NodeView, body: function()
   o.read_only = read_only
   o.no_connect = no_connect
   const r = ffi.cui_board_begin_ex(raw, cui.cstr(raw, op, id), view.c, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "board", op)
-        ffi.cui_board_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_board_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r
 end
@@ -437,7 +479,9 @@ function begin_board_item(ui: cui.Context, item_id: integer, rect: cui.Rect, fil
                           border: cui.Color?, border_width: float?, radius: float?, pad: float?, min_width: float?,
                           min_height: float?, fixed_size: boolean, locked: boolean): (boolean, cui.Rect)
   const op = "planning.board_item"
-  const e = cui.scope_reserve(ui, "board_item", op)
+  const e = cui.scope_reserve(ui, "board_item", op, unwind_board_item_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const rect_p = cui.arena_alloc(raw, foreign cui_rect.sizeof) as foreign *cui_rect
   rect_p[0] = foreign cui_rect { x = rect.x, y = rect.y, w = rect.w, h = rect.h }
@@ -453,7 +497,7 @@ function begin_board_item(ui: cui.Context, item_id: integer, rect: cui.Rect, fil
   o.fixed_size = fixed_size
   o.locked = locked
   const r = ffi.cui_board_item_begin_ex(raw, item_id, rect_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   return r, cui.rect_of_c(rect_p[0])
 end
 
@@ -463,8 +507,11 @@ function end_board_item(ui: cui.Context)
   const op = "planning.board_item"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "board_item", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_board_item_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- An item at `rect` in canvas points, moved and resized in place. The closure form of
@@ -487,7 +534,9 @@ function board_item(ui: cui.Context, item_id: integer, body: function(), rect: c
                     tone: cui.Tone?, border: cui.Color?, border_width: float?, radius: float?, pad: float?,
                     min_width: float?, min_height: float?, fixed_size: boolean, locked: boolean): (boolean, cui.Rect)
   const op = "planning.board_item"
-  const e = cui.scope_reserve(ui, "board_item", op)
+  const e = cui.scope_reserve(ui, "board_item", op, unwind_board_item_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const rect_p = cui.arena_alloc(raw, foreign cui_rect.sizeof) as foreign *cui_rect
   rect_p[0] = foreign cui_rect { x = rect.x, y = rect.y, w = rect.w, h = rect.h }
@@ -503,20 +552,19 @@ function board_item(ui: cui.Context, item_id: integer, body: function(), rect: c
   o.fixed_size = fixed_size
   o.locked = locked
   const r = ffi.cui_board_item_begin_ex(raw, item_id, rect_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "board_item", op)
-        ffi.cui_board_item_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_board_item_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r, cui.rect_of_c(rect_p[0])
 end
@@ -708,11 +756,13 @@ end
 -- @cui_origin include/cui/cui.h::cui_board_menu_begin
 function begin_board_menu(ui: cui.Context, id: string, target: BoardTarget): boolean
   const op = "planning.board_menu"
-  const e = cui.scope_reserve(ui, "board_menu", op)
+  const e = cui.scope_reserve(ui, "board_menu", op, unwind_board_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local target_c = c_board_target(raw, op, target)
   const r = ffi.cui_board_menu_begin(raw, cui.cstr(raw, op, id), target_c)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   fill_board_target(target, target_c)
   return r
 end
@@ -723,8 +773,11 @@ function end_board_menu(ui: cui.Context)
   const op = "planning.board_menu"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "board_menu", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_board_menu_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- The context menu of board `id` (after planning.end_board): true while it is open, with what it is for in
@@ -734,25 +787,26 @@ end
 -- @param body builds the scope's content
 function board_menu(ui: cui.Context, id: string, target: BoardTarget, body: function()): boolean
   const op = "planning.board_menu"
-  const e = cui.scope_reserve(ui, "board_menu", op)
+  const e = cui.scope_reserve(ui, "board_menu", op, unwind_board_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local target_c = c_board_target(raw, op, target)
   const r = ffi.cui_board_menu_begin(raw, cui.cstr(raw, op, id), target_c)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   fill_board_target(target, target_c)
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "board_menu", op)
-        ffi.cui_board_menu_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_board_menu_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r
 end
@@ -798,10 +852,12 @@ end
 -- @cui_origin include/cui/cui.h::cui_kanban_begin
 function begin_kanban(ui: cui.Context, id: string)
   const op = "planning.kanban"
-  const e = cui.scope_reserve(ui, "kanban", op)
+  const e = cui.scope_reserve(ui, "kanban", op, unwind_kanban_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_kanban_begin(raw, cui.cstr(raw, op, id))
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_kanban`.
@@ -810,9 +866,12 @@ function end_kanban(ui: cui.Context): (boolean, KanbanMove)
   const op = "planning.kanban"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "kanban", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   local move_c = foreign cui_kanban_move.new()
   const r = ffi.cui_kanban_end(raw, move_c)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
   return r, kanban_move_of_c(move_c)
 end
 
@@ -820,24 +879,25 @@ end
 -- @param body builds the scope's content
 function kanban(ui: cui.Context, id: string, body: function()): (boolean, KanbanMove)
   const op = "planning.kanban"
-  const e = cui.scope_reserve(ui, "kanban", op)
+  const e = cui.scope_reserve(ui, "kanban", op, unwind_kanban_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local move_c = foreign cui_kanban_move.new()
   ffi.cui_kanban_begin(raw, cui.cstr(raw, op, id))
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local re: boolean = false
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "kanban", op)
-      re = ffi.cui_kanban_end(raw, move_c)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  re = ffi.cui_kanban_end(raw, move_c)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
   return re, kanban_move_of_c(move_c)
 end
 
@@ -846,10 +906,12 @@ end
 -- @cui_origin include/cui/cui.h::cui_kanban_card_begin
 function begin_kanban_card(ui: cui.Context, card_id: integer): boolean
   const op = "planning.kanban_card"
-  const e = cui.scope_reserve(ui, "kanban_card", op)
+  const e = cui.scope_reserve(ui, "kanban_card", op, unwind_kanban_card_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const r = ffi.cui_kanban_card_begin(raw, card_id)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
   return r
 end
 
@@ -859,30 +921,34 @@ function end_kanban_card(ui: cui.Context)
   const op = "planning.kanban_card"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "kanban_card", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_kanban_card_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- true when clicked The closure form of `begin_kanban_card`/`end_kanban_card`.
 -- @param body builds the scope's content
 function kanban_card(ui: cui.Context, card_id: integer, body: function()): boolean
   const op = "planning.kanban_card"
-  const e = cui.scope_reserve(ui, "kanban_card", op)
+  const e = cui.scope_reserve(ui, "kanban_card", op, unwind_kanban_card_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const r = ffi.cui_kanban_card_begin(raw, card_id)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "kanban_card", op)
-      ffi.cui_kanban_card_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_kanban_card_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
   return r
 end
 
@@ -895,14 +961,16 @@ end
 function begin_kanban_column(ui: cui.Context, title: string, card_count: integer, dot: cui.Color?, limit: integer?,
                              width: float?): boolean
   const op = "planning.kanban_column"
-  const e = cui.scope_reserve(ui, "kanban_column", op)
+  const e = cui.scope_reserve(ui, "kanban_column", op, unwind_kanban_column_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_kanban_column_opts.new()
   if dot ~= nil then o.dot = cui.c_color(dot) end
   if limit ~= nil then o.limit = limit end
   if width ~= nil then o.width = width end
   const r = ffi.cui_kanban_column_begin_ex(raw, cui.cstr(raw, op, title), card_count, o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
   return r
 end
 
@@ -912,8 +980,11 @@ function end_kanban_column(ui: cui.Context)
   const op = "planning.kanban_column"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "kanban_column", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_kanban_column_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- true: "+" clicked The closure form of `begin_kanban_column`/`end_kanban_column`.
@@ -924,26 +995,27 @@ end
 function kanban_column(ui: cui.Context, title: string, card_count: integer, body: function(), dot: cui.Color?,
                        limit: integer?, width: float?): boolean
   const op = "planning.kanban_column"
-  const e = cui.scope_reserve(ui, "kanban_column", op)
+  const e = cui.scope_reserve(ui, "kanban_column", op, unwind_kanban_column_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_kanban_column_opts.new()
   if dot ~= nil then o.dot = cui.c_color(dot) end
   if limit ~= nil then o.limit = limit end
   if width ~= nil then o.width = width end
   const r = ffi.cui_kanban_column_begin_ex(raw, cui.cstr(raw, op, title), card_count, o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "kanban_column", op)
-      ffi.cui_kanban_column_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_kanban_column_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
   return r
 end
 
@@ -1011,7 +1083,9 @@ end
 function begin_node(ui: cui.Context, node_id: integer, title: string, x: float?, x_cell: cui.Float?, y: float?,
                     y_cell: cui.Float?, width: float?, icon: string?): (boolean, float, float)
   const op = "planning.node"
-  const e = cui.scope_reserve(ui, "node", op)
+  const e = cui.scope_reserve(ui, "node", op, unwind_node_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if x ~= nil and x_cell ~= nil then cui.fail(op, "pass x or x_cell, not both") end
   if y ~= nil and y_cell ~= nil then cui.fail(op, "pass y or y_cell, not both") end
@@ -1033,7 +1107,7 @@ function begin_node(ui: cui.Context, node_id: integer, title: string, x: float?,
   if width ~= nil then o.width = width end
   if icon ~= nil then o.icon = cui.cstr(raw, op, icon) end
   const r = ffi.cui_node_begin_ex(raw, node_id, x_p, y_p, cui.cstr(raw, op, title), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
   const x_r: float = x_p[0]
   const y_r: float = y_p[0]
   return r, x_r, y_r
@@ -1045,8 +1119,11 @@ function end_node(ui: cui.Context)
   const op = "planning.node"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "node", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_node_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- A node at canvas position (`x`, `y`), updated while it is dragged. The closure form of
@@ -1063,7 +1140,9 @@ end
 function node(ui: cui.Context, node_id: integer, title: string, body: function(), x: float?, x_cell: cui.Float?,
               y: float?, y_cell: cui.Float?, width: float?, icon: string?): (boolean, float, float)
   const op = "planning.node"
-  const e = cui.scope_reserve(ui, "node", op)
+  const e = cui.scope_reserve(ui, "node", op, unwind_node_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if x ~= nil and x_cell ~= nil then cui.fail(op, "pass x or x_cell, not both") end
   if y ~= nil and y_cell ~= nil then cui.fail(op, "pass y or y_cell, not both") end
@@ -1085,21 +1164,20 @@ function node(ui: cui.Context, node_id: integer, title: string, body: function()
   if width ~= nil then o.width = width end
   if icon ~= nil then o.icon = cui.cstr(raw, op, icon) end
   const r = ffi.cui_node_begin_ex(raw, node_id, x_p, y_p, cui.cstr(raw, op, title), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   const x_r: float = x_p[0]
   const y_r: float = y_p[0]
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "node", op)
-      ffi.cui_node_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_node_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
   return r, x_r, y_r
 end
 
@@ -1108,10 +1186,12 @@ end
 -- @cui_origin include/cui/cui.h::cui_node_content_begin
 function begin_node_content(ui: cui.Context)
   const op = "planning.node_content"
-  const e = cui.scope_reserve(ui, "node_content", op)
+  const e = cui.scope_reserve(ui, "node_content", op, unwind_node_content_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_node_content_begin(raw)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_node_content`.
@@ -1120,30 +1200,34 @@ function end_node_content(ui: cui.Context)
   const op = "planning.node_content"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "node_content", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_node_content_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- A row for ordinary components. The closure form of `begin_node_content`/`end_node_content`.
 -- @param body builds the scope's content
 function node_content(ui: cui.Context, body: function())
   const op = "planning.node_content"
-  const e = cui.scope_reserve(ui, "node_content", op)
+  const e = cui.scope_reserve(ui, "node_content", op, unwind_node_content_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_node_content_begin(raw)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "node_content", op)
-      ffi.cui_node_content_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_node_content_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- CUI component.
@@ -1181,7 +1265,9 @@ function begin_node_editor(ui: cui.Context, id: string, view: cui.NodeView, widt
                            min_zoom: float?, max_zoom: float?, no_grid: boolean, minimap: boolean,
                            plain: boolean): boolean
   const op = "planning.node_editor"
-  const e = cui.scope_reserve(ui, "node_editor", op)
+  const e = cui.scope_reserve(ui, "node_editor", op, unwind_node_editor_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   cui.keep_for_frame(ui, view)
   local o = foreign cui_node_editor_opts.new()
@@ -1193,7 +1279,7 @@ function begin_node_editor(ui: cui.Context, id: string, view: cui.NodeView, widt
   o.minimap = minimap
   o.plain = plain
   const r = ffi.cui_node_editor_begin_ex(raw, cui.cstr(raw, op, id), view.c, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   return r
 end
 
@@ -1203,8 +1289,11 @@ function end_node_editor(ui: cui.Context)
   const op = "planning.node_editor"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "node_editor", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_node_editor_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- The closure form of `begin_node_editor`/`end_node_editor`: `body` runs only when the scope opens.
@@ -1220,7 +1309,9 @@ function node_editor(ui: cui.Context, id: string, view: cui.NodeView, body: func
                      height: cui.Size?, min_zoom: float?, max_zoom: float?, no_grid: boolean, minimap: boolean,
                      plain: boolean): boolean
   const op = "planning.node_editor"
-  const e = cui.scope_reserve(ui, "node_editor", op)
+  const e = cui.scope_reserve(ui, "node_editor", op, unwind_node_editor_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   cui.keep_for_frame(ui, view)
   local o = foreign cui_node_editor_opts.new()
@@ -1232,20 +1323,19 @@ function node_editor(ui: cui.Context, id: string, view: cui.NodeView, body: func
   o.minimap = minimap
   o.plain = plain
   const r = ffi.cui_node_editor_begin_ex(raw, cui.cstr(raw, op, id), view.c, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "node_editor", op)
-        ffi.cui_node_editor_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_node_editor_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r
 end

@@ -5,15 +5,21 @@
 -- @module cui.planning
 local cui = import "cui.titan"
 
+local function unwind_kanban_card_end(ui: cui.Context)
+  ffi.cui_kanban_card_end(cui.scope_raw(ui))
+end
+
 --- true when clicked
 -- Always pair it with `end_kanban_card`.
 -- @cui_origin include/cui/cui.h::cui_kanban_card_begin
 function begin_kanban_card(ui: cui.Context, card_id: integer): boolean
   const op = "planning.kanban_card"
-  const e = cui.scope_reserve(ui, "kanban_card", op)
+  const e = cui.scope_reserve(ui, "kanban_card", op, unwind_kanban_card_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const r = ffi.cui_kanban_card_begin(raw, card_id)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
   return r
 end
 
@@ -23,29 +29,33 @@ function end_kanban_card(ui: cui.Context)
   const op = "planning.kanban_card"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "kanban_card", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_kanban_card_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- true when clicked The closure form of `begin_kanban_card`/`end_kanban_card`.
 -- @param body builds the scope's content
 function kanban_card(ui: cui.Context, card_id: integer, body: function()): boolean
   const op = "planning.kanban_card"
-  const e = cui.scope_reserve(ui, "kanban_card", op)
+  const e = cui.scope_reserve(ui, "kanban_card", op, unwind_kanban_card_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const r = ffi.cui_kanban_card_begin(raw, card_id)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "kanban_card", op)
-      ffi.cui_kanban_card_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_kanban_card_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
   return r
 end

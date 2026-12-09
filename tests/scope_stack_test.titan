@@ -95,8 +95,10 @@ function test_failing_validation_before_c_begin_rolls_the_reservation_back(_: te
     layout.column { ui = u, body = function ()
       const before = scopes.tree_table_c_ends()
       off.expect_error("test.begin_tree_table", function ()
-        scopes.begin_tree_table(u, "bad\0id", nodes, nil, nil, false)
+        scopes.begin_tree_table(u, "bad\0id", nodes, scopes.Cursor(1), nil, false, nil)
       end)
+      -- P3C-3: released at the failing boundary, not when a later begin reuses the slot.
+      test.assert(scopes.retained(u) == 0, "the failed begin holds no borrow, snapshot or target")
       test.assert(scopes.depth(u) == 1, "the failed begin left only the column")
       test.assert(scopes.tree_table_c_ends() == before, "no C end for a begin that never ran")
       scopes.tree_table(u, "files", nodes, function () scopes.tree_table_rows(u, NAMES) end, nil, nil, false, nil)
@@ -111,29 +113,30 @@ function test_callback_failure_at_begin_runs_c_end_once_then_raises(_: test.Cont
   const nodes = sample_nodes()
   local caught: value = nil
   local body_ran = false
-  local label_calls = 0
+  local end_calls = 0
   const before = scopes.tree_table_c_ends()
   do
     ui:frame(function (u: cui.Context)
       scopes.tree_table(u, "files", nodes, function () body_ran = true end, nil,
+        function (_: integer): string raise "label failed in begin" end, true,
         function (_: integer): string
-          label_calls = label_calls + 1
-          raise "label failed in begin"
-        end, true, nil)
+          end_calls = end_calls + 1
+          return "ghost"
+        end)
     end)
   catch
     caught = error
   end
   test.assert(caught == "label failed in begin", "the begin callback's error is raised")
-  test.assert(label_calls == 1, "the cleanup end's callback was refused, not run (it cannot mask the error)")
+  test.assert(end_calls == 0, "the cleanup end's callback was refused, not run (it cannot mask the error)")
   test.assert(not body_ran, "the body never ran")
   test.assert(scopes.tree_table_c_ends() == before + 1, "C end ran exactly once")
   test.assert(scopes.depth(ui) == 0, "the entry was popped")
   -- The pair spelling: the user's end never runs, the fixture already ended the C scope.
   do
     ui:frame(function (u: cui.Context)
-      scopes.begin_tree_table(u, "files", nodes, nil, function (_: integer): string raise "again" end, true)
-      scopes.end_tree_table(u, nil)
+      scopes.begin_tree_table(u, "files", nodes, nil, function (_: integer): string raise "again" end, true, nil)
+      scopes.end_tree_table(u)
     end)
   catch
     caught = error
@@ -230,16 +233,16 @@ function test_borrowed_array_changes_skip_copy_back_and_raise(_: test.Context)
     op = e.operation
     message = e.message
   end
-  test.assert(op == "test.end_tree_table", "the end raises, got " .. op)
+  test.assert(op == "test.tree_table", "the closure's end raises, got " .. op)
   test.assert(message == "nodes changed while borrowed (its length or an element was replaced)", message)
   test.assert(replaced.flags == 0, "no copy-back into a replaced element")
   op = ""
   do
     ui:frame(function (u: cui.Context)
-      scopes.begin_tree_table(u, "files", nodes, nil, nil, false)
+      scopes.begin_tree_table(u, "files", nodes, nil, nil, false, nil)
       scopes.tree_table_rows(u, NAMES)
       nodes[#nodes + 1] = scopes.Node(-1, -1, -1, 0) -- the length changed
-      scopes.end_tree_table(u, nil)
+      scopes.end_tree_table(u)
     end)
   catch
     op = (error as cui.Error).operation
@@ -255,13 +258,13 @@ function test_duplicate_writable_borrows_are_refused(_: test.Context)
   const nodes = sample_nodes()
   const before = scopes.tree_table_c_ends()
   ui:frame(function (u: cui.Context)
-    scopes.begin_tree_table(u, "outer", nodes, nil, nil, false)
+    scopes.begin_tree_table(u, "outer", nodes, nil, nil, false, nil)
     off.expect_error("test.begin_tree_table", function ()
-      scopes.begin_tree_table(u, "inner", nodes, nil, nil, false)
+      scopes.begin_tree_table(u, "inner", nodes, nil, nil, false, nil)
     end)
     test.assert(scopes.depth(u) == 1, "the refused begin pushed nothing")
     scopes.tree_table_rows(u, NAMES)
-    scopes.end_tree_table(u, nil)
+    scopes.end_tree_table(u)
     off.expect_error("test.borrow_twice", function () scopes.borrow_twice(u, nodes) end)
     test.assert(scopes.depth(u) == 0, "a refused borrow pushed nothing")
     -- Once released, the same array can be borrowed again.
@@ -269,3 +272,166 @@ function test_duplicate_writable_borrows_are_refused(_: test.Context)
   end)
   test.assert(scopes.tree_table_c_ends() == before + 2, "one C end per opened table")
 end
+
+function test_end_with_a_failing_callback_and_a_changed_borrow_raises_the_callback_error(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const nodes = sample_nodes()
+  nodes[1].flags = 4
+  const replaced = scopes.Node(-1, 2, 1, 0)
+  local caught: value = nil
+  do
+    ui:frame(function (u: cui.Context)
+      scopes.begin_tree_table(u, "files", nodes, nil, nil, false,
+        function (_: integer): string raise "ghost failed" end)
+      scopes.tree_table_rows(u, NAMES)
+      nodes[1] = replaced
+      scopes.end_tree_table(u)
+    end)
+  catch
+    caught = error
+  end
+  test.assert(caught == "ghost failed", "the callback failure is primary over the borrow violation")
+  test.assert(replaced.flags == 0, "no copy-back into the changed array")
+  test.assert(scopes.depth(ui) == 0 and scopes.retained(ui) == 0, "the entry was released")
+  -- The latch was consumed: nothing stale surfaces in the next frame.
+  ui:frame(function (u: cui.Context)
+    scopes.tree_table(u, "files", nodes, function () scopes.tree_table_rows(u, NAMES) end, nil, nil, false, nil)
+    controls.label(u, "next frame")
+  end)
+end
+
+function test_an_end_that_fails_before_c_end_leaves_its_scope_open(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const nodes = sample_nodes()
+  const before = scopes.tree_table_c_ends()
+  ui:frame(function (u: cui.Context)
+    scopes.begin_tree_table(u, "files", nodes, nil, nil, false, nil)
+    scopes.tree_table_rows(u, NAMES)
+    local caught: value = nil
+    do
+      scopes.end_tree_table_unpublished(u)
+    catch
+      caught = error
+    end
+    test.assert(caught == "publication refused before C end", "the failure propagates")
+    test.assert(scopes.depth(u) == 1, "not popped: the C scope is still open")
+    test.assert(scopes.tree_table_c_ends() == before, "C end did not run")
+    scopes.end_tree_table(u)
+    test.assert(scopes.depth(u) == 0, "the retry closed it")
+  end)
+  test.assert(scopes.tree_table_c_ends() == before + 1, "C end ran exactly once")
+end
+
+local function caught_operation(op: function()): string
+  do
+    op()
+  catch
+    if error is cui.Error then return (error as cui.Error).operation end
+    return "<not a cui.Error>"
+  end
+  return "<none>"
+end
+
+function test_a_closure_ends_the_leftover_pairs_of_its_body_then_its_own_scope(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:begin_frame()
+  const before = scopes.probe_unwinds()
+  test.assert(caught_operation(function ()
+    scopes.probe(ui, function () scopes.begin_probe(ui) end)
+  end) == "scope.unbalanced", "a same-family leftover is reported")
+  test.assert(scopes.probe_unwinds() == before + 1, "the leftover was ended through its own unwinder")
+  test.assert(scopes.depth(ui) == 0, "and the closure ended its own entry")
+  test.assert(caught_operation(function ()
+    layout.column { ui = ui, body = function () layout.begin_column(ui) end }
+  end) == "scope.unbalanced", "the same for a nested column left open")
+  test.assert(scopes.depth(ui) == 0, "both columns are closed")
+  ui:end_frame()
+  test.assert(#ui:render_rgba() > 0, "the frame ended normally")
+end
+
+function test_a_raising_body_closes_leftovers_and_its_own_scope_and_keeps_its_error(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:begin_frame()
+  const before = scopes.probe_unwinds()
+  local caught: value = nil
+  do
+    scopes.probe(ui, function ()
+      scopes.begin_probe(ui)
+      scopes.begin_probe(ui)
+      raise "body failed"
+    end)
+  catch
+    caught = error
+  end
+  test.assert(caught == "body failed", "the body error propagates, not a scope error")
+  test.assert(scopes.probe_unwinds() == before + 3, "two leftovers and the closure's own entry were ended")
+  test.assert(scopes.depth(ui) == 0, "the stack is empty")
+  caught = nil
+  do
+    layout.card { ui = ui, body = function ()
+      scopes.begin_probe(ui)
+      layout.begin_column(ui)
+      raise "card body failed"
+    end }
+  catch
+    caught = error
+  end
+  test.assert(caught == "card body failed", "a different-family leftover never replaces the body error")
+  test.assert(scopes.depth(ui) == 0, "everything the body opened was closed")
+  controls.label(ui, "still usable")
+  ui:end_frame()
+  ui:frame(function (u: cui.Context) layout.column { ui = u, body = function () controls.label(u, "next") end } end)
+end
+
+function test_a_closure_scope_cannot_be_ended_as_a_pair(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:begin_frame()
+  layout.column { ui = ui, body = function ()
+    test.assert(caught_operation(function () layout.end_column(ui) end) == "scope.mismatch",
+      "end_column refuses the closure's entry")
+    test.assert(scopes.depth(ui) == 1, "the closure's column is still open")
+    -- Had the pair end been accepted, this begin would reuse the closure's slot.
+    layout.begin_column(ui)
+    layout.end_column(ui)
+  end }
+  test.assert(scopes.depth(ui) == 0, "the closure ended its own column normally")
+  scopes.probe(ui, function ()
+    test.assert(caught_operation(function () scopes.end_probe(ui) end) == "scope.mismatch", "the same for any family")
+    test.assert(scopes.depth(ui) == 1, "the probe is still open")
+  end)
+  test.assert(caught_operation(function ()
+    layout.column { ui = ui, body = function () layout.end_column(ui) end }
+  end) == "scope.mismatch", "the refusal propagates as the body's error")
+  test.assert(scopes.depth(ui) == 0, "and the closure closed its entry on the way out")
+  ui:end_frame()
+end
+
+function test_context_frame_ends_the_frame_when_its_body_raises_with_pairs_open(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  local caught: value = nil
+  do
+    ui:frame(function (u: cui.Context)
+      layout.begin_column(u)
+      scopes.begin_probe(u)
+      raise "frame body failed"
+    end)
+  catch
+    caught = error
+  end
+  test.assert(caught == "frame body failed", "the body error propagates")
+  test.assert(scopes.depth(ui) == 0, "the open pairs were closed")
+  test.assert(#ui:render_rgba() > 0, "the frame ended")
+  test.assert(caught_operation(function ()
+    ui:frame(function (u: cui.Context) layout.begin_row(u) end)
+  end) == "scope.unbalanced", "a body that returns with a pair open is reported")
+  test.assert(scopes.depth(ui) == 0, "after the row was closed")
+  test.assert(#ui:render_rgba() > 0, "and that frame ended too")
+  ui:frame(function (u: cui.Context) controls.label(u, "next frame") end)
+end
+

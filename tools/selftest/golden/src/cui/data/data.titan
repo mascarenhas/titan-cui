@@ -13,6 +13,10 @@ local function h_alloc(keep: {value}, size: integer): foreign *void
   return p as foreign *void
 end
 
+local function unwind_tree_table_end(ui: cui.Context)
+  cui.call_cui_tree_table_end(ui, cui.scope_raw(ui))
+end
+
 local record TreeTableKeep
   const nodes: {TreeNode}
   const nodes_c: foreign *cui_tree_node
@@ -646,10 +650,14 @@ function tree_sort(nodes: {TreeNode}, root: integer, cmp: function(integer, inte
   const op = "data.tree_sort"
   const keep: {value} = {}
   cui.helper_begin(op)
-  const nodes_c = hc_tree_node_array(keep, op, "nodes", nodes)
   defer cui.helper_end()
-  const r = cui.call_cui_tree_sort(nodes_c, #nodes, root - 1, cui.compare_user(cmp))
-  for k = 1, #nodes do fill_tree_node(nodes[k], nodes_c[k - 1]) end
+  const nodes_n = #nodes
+  cui.helper_borrow(op, "nodes", nodes)
+  const nodes_c = hc_tree_node_array(keep, op, "nodes", nodes)
+  const r = cui.call_cui_tree_sort(nodes_c, nodes_n, root - 1, cui.compare_user(cmp))
+  if cui.helper_borrowed(1) ~= nil then
+    for k = 1, nodes_n do fill_tree_node(nodes[k], nodes_c[k - 1]) end
+  end
   cui.helper_rethrow(op)
   return r + 1
 end
@@ -673,7 +681,9 @@ function begin_tree_table(ui: cui.Context, id: string, columns: {GridColumn}, no
                           guides: boolean, label: (function(integer): string)?, draggable: boolean,
                           can_drop: (function(integer, integer): boolean)?)
   const op = "data.tree_table"
-  const e = cui.scope_reserve(ui, "tree_table", op)
+  const e = cui.scope_reserve(ui, "tree_table", op, unwind_tree_table_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const nodes_c = c_tree_node_array(raw, op, "nodes", nodes)
   local o = foreign cui_tree_table_opts.new()
@@ -702,14 +712,8 @@ function begin_tree_table(ui: cui.Context, id: string, columns: {GridColumn}, no
   end
   cui.scope_borrow(ui, e, op, "nodes", nodes)
   e.targets[1] = TreeTableKeep { nodes = nodes, nodes_c = nodes_c, cursor_p = cursor_p }
-  cui.host_begin(ui)
   cui.call_cui_tree_table_begin_ex(ui, raw, cui.cstr(raw, op, id), c_grid_column_array(raw, op, "columns", columns), #columns, nodes_c, #nodes, o)
-  cui.scope_opened(ui, e, true)
-  if cui.latched(ui) then
-    cui.call_cui_tree_table_end(ui, raw)
-    cui.scope_abort(ui, e)
-    cui.rethrow(ui)
-  end
+  cui.scope_begun(ui, e, true, false)
   if sort ~= nil and sort_p ~= nil then fill_table_sort(sort, sort_p[0]) end
 end
 
@@ -722,8 +726,10 @@ function end_tree_table(ui: cui.Context, into: TreeTableEvents?): (TreeTableEven
   const op = "data.tree_table"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "tree_table", op)
-  cui.host_begin(ui)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const r = cui.call_cui_tree_table_end(ui, raw)
+  cui.scope_ended(ui, e)
   const keep = e.targets[1] as TreeTableKeep
   if cui.scope_borrowed(e, 1) ~= nil then for k = 1, #keep.nodes do fill_tree_node(keep.nodes[k], keep.nodes_c[k - 1]) end end
   local cursor_r: integer = 0
@@ -735,8 +741,7 @@ function end_tree_table(ui: cui.Context, into: TreeTableEvents?): (TreeTableEven
   else
     res = tree_table_events_of_c(r)
   end
-  cui.scope_finish(e, op)
-  cui.rethrow(ui)
+  cui.scope_finish(ui, e, op)
   return res, cursor_r
 end
 
@@ -762,7 +767,9 @@ function tree_table(ui: cui.Context, id: string, columns: {GridColumn}, nodes: {
                     can_drop: (function(integer, integer): boolean)?,
                     into: TreeTableEvents?): (TreeTableEvents, integer)
   const op = "data.tree_table"
-  const e = cui.scope_reserve(ui, "tree_table", op)
+  const e = cui.scope_reserve(ui, "tree_table", op, unwind_tree_table_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const nodes_c = c_tree_node_array(raw, op, "nodes", nodes)
   local o = foreign cui_tree_table_opts.new()
@@ -791,33 +798,25 @@ function tree_table(ui: cui.Context, id: string, columns: {GridColumn}, nodes: {
   end
   cui.scope_borrow(ui, e, op, "nodes", nodes)
   e.targets[1] = TreeTableKeep { nodes = nodes, nodes_c = nodes_c, cursor_p = cursor_p }
-  cui.host_begin(ui)
   cui.call_cui_tree_table_begin_ex(ui, raw, cui.cstr(raw, op, id), c_grid_column_array(raw, op, "columns", columns), #columns, nodes_c, #nodes, o)
-  cui.scope_opened(ui, e, true)
-  if cui.latched(ui) then
-    cui.call_cui_tree_table_end(ui, raw)
-    cui.scope_abort(ui, e)
-    cui.rethrow(ui)
-  end
+  cui.scope_begun(ui, e, true, true)
   if sort ~= nil and sort_p ~= nil then fill_table_sort(sort, sort_p[0]) end
   local re = foreign cui_tree_table_events.new()
   local cursor_r: integer = 0
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "tree_table", op)
-      cui.host_begin(ui)
-      re = cui.call_cui_tree_table_end(ui, raw)
-      const keep = ended.targets[1] as TreeTableKeep
-      if cui.scope_borrowed(ended, 1) ~= nil then for k = 1, #keep.nodes do fill_tree_node(keep.nodes[k], keep.nodes_c[k - 1]) end end
-      if keep.cursor_p ~= nil then cursor_r = keep.cursor_p[0] + 1 end
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  re = cui.call_cui_tree_table_end(ui, raw)
+  cui.scope_ended(ui, ended)
+  const keep = ended.targets[1] as TreeTableKeep
+  if cui.scope_borrowed(ended, 1) ~= nil then for k = 1, #keep.nodes do fill_tree_node(keep.nodes[k], keep.nodes_c[k - 1]) end end
+  if keep.cursor_p ~= nil then cursor_r = keep.cursor_p[0] + 1 end
+  cui.scope_finish(ui, ended, op)
   local res: TreeTableEvents
   if into ~= nil then
     fill_tree_table_events(into, re)
@@ -825,7 +824,6 @@ function tree_table(ui: cui.Context, id: string, columns: {GridColumn}, nodes: {
   else
     res = tree_table_events_of_c(re)
   end
-  cui.rethrow(ui)
   return res, cursor_r
 end
 

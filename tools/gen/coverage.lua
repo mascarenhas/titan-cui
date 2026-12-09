@@ -62,19 +62,43 @@ end
 ------------------------------------------------------------------------------------------ sources
 
 -- Public and local function blocks of a Titan source text (column-0 `function`/`end` style),
--- with the C symbols and root adapters each references.
+-- with the C symbols and root adapters each references and the functions it calls: plain
+-- `name(` in its own module, `alias.name(` through the file's imports, `:name(` methods in its
+-- own module and in root `cui` (Context).
+local KEYWORDS = util.set({ "if", "elseif", "while", "until", "return", "and", "or", "not", "function", "in", "local",
+  "then", "do", "else", "end", "for", "repeat", "case", "when" })
 local function function_blocks(text)
   local blocks, cur = {}, nil
+  local imports = {}
+  for alias, mod in text:gmatch('local%s+([%a_][%w_]*)%s*=%s*import%s+"([%w_.]+)"') do
+    imports[alias] = (mod:gsub("%.titan$", ""))
+  end
   for line in (text .. "\n"):gmatch("(.-)\n") do
-    local name = line:match("^function%s+([%w_.:]+)%s*%(") 
+    local name = line:match("^function%s+([%w_.:]+)%s*%(")
     local lname = line:match("^local%s+function%s+([%w_.:]+)%s*%(")
-    if name or lname then
-      cur = { name = name or lname, public = name ~= nil, ffi = {}, adapters = {} }
+    local header = name or lname
+    if header then
+      cur = { name = header, short = header:match("([%w_]+)$"), public = name ~= nil, ffi = {}, adapters = {},
+              calls = {}, imports = imports }
       blocks[#blocks + 1] = cur
     end
     if cur then
       for sym in line:gmatch("ffi%.(cui_[%w_]+)") do cur.ffi[sym] = true end
       for sym in line:gmatch("cui%.call_(cui_[%w_]+)") do cur.adapters[sym] = true end
+      local body = header and line:gsub("^[^(]*%(", "(", 1) or line
+      for pos, callee in body:gmatch("()([%a_][%w_]*)%s*%(") do
+        if not KEYWORDS[callee] then
+          local before = body:sub(1, pos - 1)
+          local alias = before:match("([%a_][%w_]*)%.$")
+          if alias then
+            if alias ~= "ffi" and imports[alias] then cur.calls[#cur.calls + 1] = { module = imports[alias], name = callee } end
+          elseif before:match(":$") then
+            cur.calls[#cur.calls + 1] = { method = true, name = callee }
+          elseif not before:match("[%w_.]$") then
+            cur.calls[#cur.calls + 1] = { name = callee }
+          end
+        end
+      end
       if line:match("^end%s*$") then cur = nil end
     end
   end
@@ -95,6 +119,143 @@ local function module_of_path(path)
   local dir = rel:match("^([%w_]+)/")
   if dir then return "cui." .. dir end
   return "cui"
+end
+
+coverage.target_of = target_of
+coverage.module_of_path = module_of_path
+
+------------------------------------------------------------------------------------------ paths
+
+-- The call graph of every scanned block, per target: `reaches(fn, sym, target)` holds when the
+-- public function `fn` (full name, e.g. `cui.data.prop_vec2`) reaches `ffi.<sym>` (or its root
+-- adapter) through functions compiled for that target; `entries(sym, target, module)` lists the
+-- public functions (of `module` when it has any) that do.
+function coverage.prove(blocks)
+  local by_module = {}     -- module -> short name -> blocks
+  local by_full = {}
+  local module_targets = {}
+  for _, b in ipairs(blocks) do
+    by_module[b.module] = by_module[b.module] or {}
+    local list = by_module[b.module][b.short] or {}
+    list[#list + 1] = b
+    by_module[b.module][b.short] = list
+    by_full[b.full] = by_full[b.full] or {}
+    table.insert(by_full[b.full], b)
+    module_targets[b.module] = module_targets[b.module] or { native = false, browser = false }
+    if b.target ~= "browser" then module_targets[b.module].native = true end
+    if b.target ~= "native" then module_targets[b.module].browser = true end
+  end
+  local function applies(b, target) return b.target == "shared" or b.target == target end
+  local function callees(b, call, target)
+    local out = {}
+    local mods
+    if call.module then mods = { call.module }
+    elseif call.method then mods = { b.module, "cui" }
+    else mods = { b.module } end
+    for _, mod in ipairs(mods) do
+      for _, c in ipairs((by_module[mod] or {})[call.name] or {}) do
+        if applies(c, target) then out[#out + 1] = c end
+      end
+    end
+    return out
+  end
+  local memo = { native = {}, browser = {} }
+  local function syms_of(b, target)
+    local hit = memo[target][b]
+    if hit then return hit end
+    local seen, set, stack = { [b] = true }, {}, { b }
+    while #stack > 0 do
+      local x = table.remove(stack)
+      for sym in pairs(x.ffi) do set[sym] = true end
+      for sym in pairs(x.adapters) do set[sym] = true end
+      for _, call in ipairs(x.calls) do
+        for _, c in ipairs(callees(x, call, target)) do
+          if not seen[c] then seen[c] = true; stack[#stack + 1] = c end
+        end
+      end
+    end
+    memo[target][b] = set
+    return set
+  end
+  local P = { module_targets = module_targets }
+  function P.public_block(full, target)
+    for _, b in ipairs(by_full[full] or {}) do
+      if b.public and applies(b, target) then return b end
+    end
+    return nil
+  end
+  function P.block_module(full)
+    local list = by_full[full]
+    return list and list[1].module or nil
+  end
+  function P.reaches(full, sym, target)
+    for _, b in ipairs(by_full[full] or {}) do
+      if b.public and applies(b, target) and syms_of(b, target)[sym] then return true end
+    end
+    return false
+  end
+  function P.entries(sym, target, module)
+    local own, any = {}, {}
+    for _, b in ipairs(blocks) do
+      if b.public and applies(b, target) and syms_of(b, target)[sym] then
+        any[b.full] = true
+        if b.module == module then own[b.full] = true end
+      end
+    end
+    local list = util.sorted_keys(next(own) and own or any)
+    return list
+  end
+  return P
+end
+
+-- The public path of every required view, per target its module is built for:
+-- * a generated view: one of its own functions (`fns`) reaches each of its C symbols, so a
+--   sibling view on the same symbol (prop_vec2/3/4) cannot stand in for it;
+-- * a hand view: where a symbol is compiled in, some public function reaches it, through
+--   however many private helpers.
+-- `reached(sym, target)` says whether any function on the target references the symbol.
+function coverage.view_paths(specs, proof, reached, errs)
+  local rows = {}
+  for _, v in ipairs(specs) do
+    if #v.syms > 0 and v.kind == "gen" and (v.class == "gen" or v.class == "scope" or v.class == "fixed_view") then
+      local fns = v.fns or {}
+      if #fns == 0 then errs.add("view %s: no generated function", v.name) end
+      local row = {}
+      for _, target in ipairs({ "native", "browser" }) do
+        if (proof.module_targets[v.module] or {})[target] then
+          local list = {}
+          for _, sym in ipairs(v.syms) do
+            local found = false
+            for _, fname in ipairs(fns) do
+              if proof.reaches(fname, sym, target) then found = true; list[#list + 1] = fname end
+            end
+            if not found then
+              errs.add("view %s: none of %s reaches %s on %s", v.name, table.concat(fns, ", "), sym, target)
+            end
+          end
+          row[target] = util.sorted_keys(util.set(list))
+        end
+      end
+      rows[v.name] = row
+    elseif #v.syms > 0 and v.kind == "hand" and (v.class == "hand" or v.class == "scope" or v.class == "scope_part") then
+      local row = {}
+      for _, target in ipairs({ "native", "browser" }) do
+        local list = {}
+        for _, sym in ipairs(v.syms) do
+          if reached(sym, target) then
+            local entries = proof.entries(sym, target, v.module)
+            if #entries == 0 then
+              errs.add("hand view %s: %s is reached on %s only through private functions", v.name, sym, target)
+            end
+            for _, f in ipairs(entries) do list[#list + 1] = f end
+          end
+        end
+        if #list > 0 then row[target] = util.sorted_keys(util.set(list)) end
+      end
+      rows[v.name] = row
+    end
+  end
+  return rows
 end
 
 ------------------------------------------------------------------------------------------ build
@@ -130,11 +291,14 @@ function coverage.build(ctx, outputs, hand_sources)
     prov[sym][target] = prov[sym][target] or {}
     table.insert(prov[sym][target], e)
   end
+  local all_blocks = {}
   local function scan(path, text, generated)
     local target = target_of(path)
     local mod = module_of_path(path)
     for _, b in ipairs(function_blocks(text)) do
       local fname = mod .. "." .. b.name
+      b.full, b.module, b.target, b.path = fname, mod, target, path
+      if not (generated and path:match("adapters%.titan$")) then all_blocks[#all_blocks + 1] = b end
       for sym in pairs(b.ffi) do
         if not (generated and path:match("adapters%.titan$")) then
           edge(sym, target, { fn = fname, public = b.public, via = "ffi" })
@@ -171,7 +335,7 @@ function coverage.build(ctx, outputs, hand_sources)
 
   -- views
   local counts = { views = {}, symbols = {}, opts_structs = {}, data_structs = {}, typedefs = {}, pages = {},
-                   modules = {} }
+                   modules = {}, enums = {} }
   local function bump(t, k) t[k] = (t[k] or 0) + 1 end
   for _, vname in ipairs(m.view_names) do
     local e = c.view[vname]
@@ -229,6 +393,49 @@ function coverage.build(ctx, outputs, hand_sources)
   end
   counts.gaps = gaps
   counts.native_only_c = neutral_rows
+
+  -- per-view, per-target public paths (P3C-7)
+  local proof = coverage.prove(all_blocks)
+  local specs = {}
+  for _, vname in ipairs(m.view_names) do
+    local e = c.view[vname]
+    local syms = {}
+    for _, sym in ipairs(m.views[vname].symbols) do
+      local sc = c.symbol[sym]
+      if sc and sc.class == "bound" then syms[#syms + 1] = sym end
+    end
+    specs[#specs + 1] = { name = vname, kind = e.kind, class = e.class, module = cov.views[vname].module, syms = syms,
+                          fns = ctx.view_names[vname] }
+  end
+  local paths = coverage.view_paths(specs, proof, function(sym, target)
+    local p = prov[sym] or {}
+    return p.shared ~= nil or p[target] ~= nil
+  end, errs)
+  for vname, row in pairs(paths) do cov.views[vname].paths = row end
+  -- a native-only symbol: its public entries exist on the browser too (the neutral method), or
+  -- their module is native-only (an explicit absence)
+  for _, sym in ipairs(m.fn_names) do
+    local row = cov.symbols[sym]
+    if row.status == "native_only_c" then
+      local entries = proof.entries(sym, "native", nil)
+      local twins, absent = {}, {}
+      for _, f in ipairs(entries) do
+        local b = proof.public_block(f, "browser")
+        if b then twins[#twins + 1] = f
+        else
+          local mod = f:match("^(cui[%w_.]-)%.[%w_]+[.:]?[%w_]*$") or f:match("^(cui[%w_.]*)%.")
+          local bmod = proof.block_module(f)
+          if bmod and not (proof.module_targets[bmod] or {}).browser then absent[#absent + 1] = bmod end
+        end
+      end
+      if #twins > 0 then row.browser_entries = twins
+      elseif #absent > 0 then row.browser_module_absent = util.sorted_keys(util.set(absent))
+      else
+        errs.add("native-only %s: none of its public entries (%s) exists on the browser, whose module does",
+          sym, table.concat(entries, ", "))
+      end
+    end
+  end
 
   -- families
   for _, fam in ipairs(c.family_names) do
@@ -315,6 +522,31 @@ function coverage.build(ctx, outputs, hand_sources)
       else errs.add("typedef %s is unclassified: add overrides.typedefs", name) end
     end
     if row then cov.typedefs[name] = row; bump(counts.typedefs, row.class) end
+  end
+
+  -- enums (P3C-7): every C enum constant is emitted, or its enum or the constant is excluded
+  cov.enums = {}
+  local emitted = (outputs["src/cui/enums.titan"] or "") .. (outputs["src/cui/app/enums.titan"] or "")
+  for _, group in ipairs(util.sorted_keys(m.abi.enums)) do
+    local g = m.abi.enums[group]
+    local row = { header = g.header, emitted = 0 }
+    if ov.skip_enums[group] then
+      row.class, row.reason = "excluded", ov.skip_enums[group]
+    else
+      row.class = "emitted"
+      for _, k in ipairs(g.constants) do
+        if emitted:find("ffi." .. k.name .. "\n", 1, true) then row.emitted = row.emitted + 1
+        elseif ov.skip_constants[k.name] then
+          row.excluded = row.excluded or {}
+          row.excluded[k.name] = ov.skip_constants[k.name]
+        else
+          errs.add("enum constant %s (%s) is neither emitted nor excluded", k.name, group)
+        end
+      end
+    end
+    if row.class == "emitted" and row.emitted == 0 and row.excluded then row.class = "excluded" end
+    cov.enums[group] = row
+    bump(counts.enums, row.class)
   end
 
   -- categories and pages

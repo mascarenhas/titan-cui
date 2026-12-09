@@ -5,6 +5,34 @@
 -- @module cui.navigation
 local cui = import "cui.titan"
 
+local function unwind_dock_panel_end(ui: cui.Context)
+  ffi.cui_dock_panel_end(cui.scope_raw(ui))
+end
+
+local function unwind_dockspace_end(ui: cui.Context)
+  ffi.cui_dockspace_end(cui.scope_raw(ui))
+end
+
+local function unwind_menu_bar_end(ui: cui.Context)
+  ffi.cui_menu_bar_end(cui.scope_raw(ui))
+end
+
+local function unwind_menu_bar_menu_end(ui: cui.Context)
+  ffi.cui_menu_bar_menu_end(cui.scope_raw(ui))
+end
+
+local function unwind_status_bar_end(ui: cui.Context)
+  ffi.cui_status_bar_end(cui.scope_raw(ui))
+end
+
+local function unwind_title_bar_end(ui: cui.Context)
+  ffi.cui_title_bar_end(cui.scope_raw(ui))
+end
+
+local function unwind_toolbar_end(ui: cui.Context)
+  ffi.cui_toolbar_end(cui.scope_raw(ui))
+end
+
 --- Document tabs: editor style tabs. Clicking selects (`selected` is updated), the x or a middle click asks
 -- to close, dragging reorders, and the strip scrolls sideways when the tabs do not fit. A dirty tab shows a
 -- dot that turns into the close button under the pointer. The selected tab is filled with the surface color
@@ -167,7 +195,9 @@ end
 function begin_dock_panel(ui: cui.Context, title: string, open: boolean?, open_cell: cui.Bool?, icon: string?,
                           dirty: boolean): (boolean, boolean)
   const op = "navigation.dock_panel"
-  const e = cui.scope_reserve(ui, "dock_panel", op)
+  const e = cui.scope_reserve(ui, "dock_panel", op, unwind_dock_panel_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
   local open_p: foreign *bool = nil
@@ -181,7 +211,7 @@ function begin_dock_panel(ui: cui.Context, title: string, open: boolean?, open_c
   if icon ~= nil then o.icon = cui.cstr(raw, op, icon) end
   o.dirty = dirty
   const r = ffi.cui_dock_panel_begin_ex(raw, cui.cstr(raw, op, title), open_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   const open_r: boolean = open_p[0]
   return r, open_r
 end
@@ -192,8 +222,11 @@ function end_dock_panel(ui: cui.Context)
   const op = "navigation.dock_panel"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "dock_panel", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_dock_panel_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Returns true while the panel's content should be built; then call navigation.end_dock_panel. The closure
@@ -207,7 +240,9 @@ end
 function dock_panel(ui: cui.Context, title: string, body: function(), open: boolean?, open_cell: cui.Bool?,
                     icon: string?, dirty: boolean): (boolean, boolean)
   const op = "navigation.dock_panel"
-  const e = cui.scope_reserve(ui, "dock_panel", op)
+  const e = cui.scope_reserve(ui, "dock_panel", op, unwind_dock_panel_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
   local open_p: foreign *bool = nil
@@ -221,21 +256,20 @@ function dock_panel(ui: cui.Context, title: string, body: function(), open: bool
   if icon ~= nil then o.icon = cui.cstr(raw, op, icon) end
   o.dirty = dirty
   const r = ffi.cui_dock_panel_begin_ex(raw, cui.cstr(raw, op, title), open_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   const open_r: boolean = open_p[0]
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "dock_panel", op)
-        ffi.cui_dock_panel_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_dock_panel_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r, open_r
 end
@@ -269,7 +303,9 @@ end
 function begin_dockspace(ui: cui.Context, id: string, layout: string?, width: cui.Size?, height: cui.Size?,
                          min_panel_width: float?, min_panel_height: float?, shortcuts: boolean)
   const op = "navigation.dockspace"
-  const e = cui.scope_reserve(ui, "dockspace", op)
+  const e = cui.scope_reserve(ui, "dockspace", op, unwind_dockspace_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_dockspace_opts.new()
   if layout ~= nil then o.layout = cui.cstr(raw, op, layout) end
@@ -279,7 +315,7 @@ function begin_dockspace(ui: cui.Context, id: string, layout: string?, width: cu
   if min_panel_height ~= nil then o.min_panel_height = min_panel_height end
   o.shortcuts = shortcuts
   ffi.cui_dockspace_begin_ex(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_dockspace`.
@@ -288,8 +324,11 @@ function end_dockspace(ui: cui.Context)
   const op = "navigation.dockspace"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "dockspace", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_dockspace_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Dockspace: an IDE style workspace that lays out your panels in a tree of resizable splits whose leaves
@@ -304,7 +343,9 @@ end
 function dockspace(ui: cui.Context, id: string, body: function(), layout: string?, width: cui.Size?,
                    height: cui.Size?, min_panel_width: float?, min_panel_height: float?, shortcuts: boolean)
   const op = "navigation.dockspace"
-  const e = cui.scope_reserve(ui, "dockspace", op)
+  const e = cui.scope_reserve(ui, "dockspace", op, unwind_dockspace_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_dockspace_opts.new()
   if layout ~= nil then o.layout = cui.cstr(raw, op, layout) end
@@ -314,19 +355,18 @@ function dockspace(ui: cui.Context, id: string, body: function(), layout: string
   if min_panel_height ~= nil then o.min_panel_height = min_panel_height end
   o.shortcuts = shortcuts
   ffi.cui_dockspace_begin_ex(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "dockspace", op)
-      ffi.cui_dockspace_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_dockspace_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- Menu bar: File / Edit / View along the top of a window.
@@ -335,12 +375,14 @@ end
 -- @cui_origin include/cui/cui.h::cui_menu_bar_begin
 function begin_menu_bar(ui: cui.Context, id: string, no_border: boolean)
   const op = "navigation.menu_bar"
-  const e = cui.scope_reserve(ui, "menu_bar", op)
+  const e = cui.scope_reserve(ui, "menu_bar", op, unwind_menu_bar_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_menu_bar_opts.new()
   o.no_border = no_border
   ffi.cui_menu_bar_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_menu_bar`.
@@ -349,8 +391,11 @@ function end_menu_bar(ui: cui.Context)
   const op = "navigation.menu_bar"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "menu_bar", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_menu_bar_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Menu bar: File / Edit / View along the top of a window. The closure form of
@@ -359,24 +404,25 @@ end
 -- @param no_border Draws no border.
 function menu_bar(ui: cui.Context, id: string, body: function(), no_border: boolean)
   const op = "navigation.menu_bar"
-  const e = cui.scope_reserve(ui, "menu_bar", op)
+  const e = cui.scope_reserve(ui, "menu_bar", op, unwind_menu_bar_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_menu_bar_opts.new()
   o.no_border = no_border
   ffi.cui_menu_bar_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "menu_bar", op)
-      ffi.cui_menu_bar_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_menu_bar_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- One menu of the bar.
@@ -388,14 +434,16 @@ end
 function begin_menu_bar_menu(ui: cui.Context, label: string, mnemonic: integer?, width: float?,
                              disabled: boolean): boolean
   const op = "navigation.menu_bar_menu"
-  const e = cui.scope_reserve(ui, "menu_bar_menu", op)
+  const e = cui.scope_reserve(ui, "menu_bar_menu", op, unwind_menu_bar_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_menu_bar_menu_opts.new()
   if mnemonic ~= nil then o.mnemonic = mnemonic end
   if width ~= nil then o.width = width end
   o.disabled = disabled
   const r = ffi.cui_menu_bar_menu_begin(raw, cui.cstr(raw, op, label), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   return r
 end
 
@@ -405,8 +453,11 @@ function end_menu_bar_menu(ui: cui.Context)
   const op = "navigation.menu_bar_menu"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "menu_bar_menu", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_menu_bar_menu_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- One menu of the bar. The closure form of `begin_menu_bar_menu`/`end_menu_bar_menu`: `body` runs only when
@@ -418,27 +469,28 @@ end
 function menu_bar_menu(ui: cui.Context, label: string, body: function(), mnemonic: integer?, width: float?,
                        disabled: boolean): boolean
   const op = "navigation.menu_bar_menu"
-  const e = cui.scope_reserve(ui, "menu_bar_menu", op)
+  const e = cui.scope_reserve(ui, "menu_bar_menu", op, unwind_menu_bar_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_menu_bar_menu_opts.new()
   if mnemonic ~= nil then o.mnemonic = mnemonic end
   if width ~= nil then o.width = width end
   o.disabled = disabled
   const r = ffi.cui_menu_bar_menu_begin(raw, cui.cstr(raw, op, label), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "menu_bar_menu", op)
-        ffi.cui_menu_bar_menu_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_menu_bar_menu_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r
 end
@@ -494,12 +546,14 @@ end
 -- @cui_origin include/cui/cui.h::cui_status_bar_begin
 function begin_status_bar(ui: cui.Context, id: string, no_border: boolean)
   const op = "navigation.status_bar"
-  const e = cui.scope_reserve(ui, "status_bar", op)
+  const e = cui.scope_reserve(ui, "status_bar", op, unwind_status_bar_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_status_bar_opts.new()
   o.no_border = no_border
   ffi.cui_status_bar_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_status_bar`.
@@ -508,8 +562,11 @@ function end_status_bar(ui: cui.Context)
   const op = "navigation.status_bar"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "status_bar", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_status_bar_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Status bar: a thin bar along the bottom of a window, with a hairline on top and no fill of its own (put it
@@ -518,24 +575,25 @@ end
 -- @param no_border Draws no border.
 function status_bar(ui: cui.Context, id: string, body: function(), no_border: boolean)
   const op = "navigation.status_bar"
-  const e = cui.scope_reserve(ui, "status_bar", op)
+  const e = cui.scope_reserve(ui, "status_bar", op, unwind_status_bar_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_status_bar_opts.new()
   o.no_border = no_border
   ffi.cui_status_bar_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "status_bar", op)
-      ffi.cui_status_bar_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_status_bar_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- A small clickable item ("Ln 12, Col 4", "UTF-8").
@@ -646,7 +704,9 @@ end
 function begin_title_bar(ui: cui.Context, id: string, icon: string?, title: string?, no_border: boolean,
                          no_window_buttons: boolean)
   const op = "navigation.title_bar"
-  const e = cui.scope_reserve(ui, "title_bar", op)
+  const e = cui.scope_reserve(ui, "title_bar", op, unwind_title_bar_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_title_bar_opts.new()
   if icon ~= nil then o.icon = cui.cstr(raw, op, icon) end
@@ -654,7 +714,7 @@ function begin_title_bar(ui: cui.Context, id: string, icon: string?, title: stri
   o.no_border = no_border
   o.no_window_buttons = no_window_buttons
   ffi.cui_title_bar_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_title_bar`.
@@ -663,8 +723,11 @@ function end_title_bar(ui: cui.Context)
   const op = "navigation.title_bar"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "title_bar", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_title_bar_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Title bar: the top row of a window that draws its own title bar (`app.create` with `custom_title_bar =
@@ -678,7 +741,9 @@ end
 function title_bar(ui: cui.Context, id: string, body: function(), icon: string?, title: string?, no_border: boolean,
                    no_window_buttons: boolean)
   const op = "navigation.title_bar"
-  const e = cui.scope_reserve(ui, "title_bar", op)
+  const e = cui.scope_reserve(ui, "title_bar", op, unwind_title_bar_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_title_bar_opts.new()
   if icon ~= nil then o.icon = cui.cstr(raw, op, icon) end
@@ -686,19 +751,18 @@ function title_bar(ui: cui.Context, id: string, body: function(), icon: string?,
   o.no_border = no_border
   o.no_window_buttons = no_window_buttons
   ffi.cui_title_bar_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "title_bar", op)
-      ffi.cui_title_bar_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_title_bar_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- CUI component.
@@ -726,13 +790,15 @@ end
 -- @cui_origin include/cui/cui.h::cui_toolbar_begin
 function begin_toolbar(ui: cui.Context, id: string, no_border: boolean, style: cui.ToolbarStyle?)
   const op = "navigation.toolbar"
-  const e = cui.scope_reserve(ui, "toolbar", op)
+  const e = cui.scope_reserve(ui, "toolbar", op, unwind_toolbar_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_toolbar_opts.new()
   o.no_border = no_border
   if style ~= nil then o.style = style end
   ffi.cui_toolbar_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_toolbar`.
@@ -741,8 +807,11 @@ function end_toolbar(ui: cui.Context)
   const op = "navigation.toolbar"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "toolbar", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_toolbar_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- The closure form of `begin_toolbar`/`end_toolbar`.
@@ -751,25 +820,26 @@ end
 -- @param style One of `cui.TOOLBAR_PLAIN`, `cui.TOOLBAR_GROUPED` or `cui.TOOLBAR_FLOATING`.
 function toolbar(ui: cui.Context, id: string, body: function(), no_border: boolean, style: cui.ToolbarStyle?)
   const op = "navigation.toolbar"
-  const e = cui.scope_reserve(ui, "toolbar", op)
+  const e = cui.scope_reserve(ui, "toolbar", op, unwind_toolbar_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_toolbar_opts.new()
   o.no_border = no_border
   if style ~= nil then o.style = style end
   ffi.cui_toolbar_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "toolbar", op)
-      ffi.cui_toolbar_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_toolbar_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- CUI component.

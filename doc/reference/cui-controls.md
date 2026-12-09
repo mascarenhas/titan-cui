@@ -1005,7 +1005,7 @@ function step_slider(ui: cui.Context, label: string, min: integer, max: integer,
 
 - `value`: value form
 - `value_cell`: persistent `value` (cell form)
-- `labels`: a name for each stop, shown as the value: labels[*value - min]
+- `labels`: one label per step from `min` to `max`; when `max <= min` there are two steps (`min` and `min + 1`), so two labels
 - `format`: printf format for the value, default "%d"
 - `value_text`: text at the right of the label instead
 - `tool`: icon of a button after the track; a click returns cui.WELL_ACTION

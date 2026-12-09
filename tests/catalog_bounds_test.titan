@@ -1,0 +1,120 @@
+--- Extents C indexes beyond one call's own arguments (P3C-2): a grid row checked against the open
+-- grid's begin-time row count, C int range arithmetic checked before C normalizes it, and nested
+-- record capacities checked like a positional span.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local data = import "cui.data"
+local inputs = import "cui.inputs"
+local math = import "math"
+local test = import "test"
+local off = import "support.offscreen"
+
+local const INT_MAX: integer = 2147483647
+local const INT_MIN: integer = -2147483648
+
+function test_data_grid_row_must_be_a_row_of_the_open_grid(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const columns = { data.GridColumn { title = "Name" } }
+  const selected = { false, false, true }
+  local last_ok = false
+  ui:frame(function (u: cui.Context)
+    data.data_grid { ui = u, id = "grid", columns = columns, row_count = 3, selected = selected, body = function ()
+      off.expect_error("data.data_grid_row", function () data.data_grid_row(u, 0) end)
+      off.expect_error("data.data_grid_row", function () data.data_grid_row(u, 4) end)
+      off.expect_error("data.data_grid_row", function () data.data_grid_row(u, -1) end)
+      for row = 1, 3 do data.data_grid_row(u, row) end
+      last_ok = true
+    end }
+    -- no grid open: the row has nothing to index
+    off.expect_error("scope.mismatch", function () data.data_grid_row(u, 1) end)
+  end)
+  test.assert(last_ok, "rows 1 to row_count, the last included, are accepted")
+  test.assert(selected[3] and not selected[1], "the selection is untouched")
+  -- the bound is per grid: an empty grid takes no row at all
+  ui:frame(function (u: cui.Context)
+    data.data_grid { ui = u, id = "empty", columns = columns, row_count = 0, body = function ()
+      off.expect_error("data.data_grid_row", function () data.data_grid_row(u, 1) end)
+    end }
+  end)
+end
+
+function test_step_slider_models_the_normalized_c_range(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    -- C turns max <= min into min + 1: two steps, so one label is too few (cui_creative.c:597)
+    off.expect_error("controls.step_slider", function ()
+      controls.step_slider { ui = u, label = "one", min = 3, max = 3, labels = { "three" } }
+    end)
+    const _, v = controls.step_slider { ui = u, label = "two", min = 3, max = 3, value = 4, labels = { "three", "four" } }
+    test.assert(v == 4, "the second of the two normalized steps is kept, got " .. v)
+    const _, w = controls.step_slider { ui = u, label = "five", min = 1, max = 5, value = 5,
+                                        labels = { "a", "b", "c", "d", "e" } }
+    test.assert(w == 5, "the last labelled value is valid, got " .. w)
+    -- C's own arithmetic, with or without labels: min + 1, max - min + 1 and both ends are C ints
+    off.expect_error("controls.step_slider", function ()
+      controls.step_slider { ui = u, label = "top", min = INT_MAX, max = INT_MAX }
+    end)
+    off.expect_error("controls.step_slider", function ()
+      controls.step_slider { ui = u, label = "wide", min = INT_MIN, max = INT_MAX }
+    end)
+    off.expect_error("controls.step_slider", function ()
+      controls.step_slider { ui = u, label = "big", min = 0, max = INT_MAX + 1 }
+    end)
+    -- each end on its own: the normalized span (2) and the last value stay C ints, the end does not
+    off.expect_error("controls.step_slider", function ()
+      controls.step_slider { ui = u, label = "low min", min = INT_MIN - 1, max = INT_MIN }
+    end)
+    off.expect_error("controls.step_slider", function ()
+      controls.step_slider { ui = u, label = "low max", min = 0, max = INT_MIN - 1 }
+    end)
+  end)
+end
+
+function test_otp_input_checks_its_length_before_arithmetic(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const code = cui.TextBuffer("", 7)
+  ui:frame(function (u: cui.Context)
+    -- C draws nothing for a length <= 0 and never touches the buffer (cui_extras.c:311)
+    test.assert(not inputs.otp_input(u, "none", code, 0), "length 0 is a no-op")
+    test.assert(not inputs.otp_input(u, "negative", code, -5), "a negative length is a no-op")
+    inputs.otp_input(u, "six", code, 6)
+    off.expect_error("inputs.otp_input", function () inputs.otp_input(u, "seven", code, 7) end)
+    off.expect_error("inputs.otp_input", function () inputs.otp_input(u, "huge", code, INT_MAX + 1) end)
+    off.expect_error("inputs.otp_input", function () inputs.otp_input(u, "wrap", code, math.maxinteger) end)
+  end)
+end
+
+local function track(keys: {data.CurveKey}, capacity: integer): data.TimelineTrack
+  const selected: {boolean} = {}
+  for k = 1, #keys do selected[k] = false end
+  return data.TimelineTrack { name = "x", depth = 0, collapsed = false, muted = false, locked = false, color = 0,
+                              keys = keys, key_capacity = capacity, key_selected = selected, clips = {} }
+end
+
+local function key(x: float): data.CurveKey
+  return data.CurveKey { x = x, y = 0.0, in_dx = 0.0, in_dy = 0.0, out_dx = 0.0, out_dy = 0.0, mode = 0 }
+end
+
+function test_timeline_key_capacity_is_checked_like_a_span(_: test.Context)
+  const ui = off.context(640, 360)
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    off.expect_error("data.timeline_editor", function ()
+      data.timeline_editor { ui = u, id = "neg", tracks = { track({ key(0.0) }, -1) } }
+    end)
+    off.expect_error("data.timeline_editor", function ()
+      data.timeline_editor { ui = u, id = "short", tracks = { track({ key(0.0), key(1.0), key(2.0) }, 2) } }
+    end)
+    -- exactly full, and 0 (no room to add: cui.h:4378) are both valid
+    const full = { track({ key(0.0), key(1.0) }, 2) }
+    data.timeline_editor { ui = u, id = "full", tracks = full }
+    test.assert(#full[1].keys == 2 and full[1].keys[2].x == 1.0, "a full track keeps its last key")
+    const fixed = { track({ key(0.0), key(1.0), key(2.0) }, 0) }
+    data.timeline_editor { ui = u, id = "fixed", tracks = fixed }
+    test.assert(#fixed[1].keys == 3 and fixed[1].keys[3].x == 2.0, "a track with no room keeps all its keys")
+  end)
+end

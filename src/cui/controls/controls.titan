@@ -6,12 +6,32 @@
 local cui = import "cui.titan"
 local draw = import "cui.draw.titan"
 
+local function c_int(op: string, what: string, n: integer)
+  if n < -2147483648 or n > 2147483647 then cui.fail(op, what .. " is out of range for a C int (got " .. n .. ")") end
+end
+
 local function c_color_array(raw: foreign *cui_ctx, op: string, what: string, items: {cui.Color}): foreign *cui_color
   const n = #items
   if n == 0 then return nil end
   const a = cui.arena_alloc(raw, cui.check_extent(op, what, n, foreign cui_color.sizeof)) as foreign *cui_color
   for i = 1, n do a[i - 1] = cui.c_color(items[i]) end
   return a
+end
+
+local function unwind_button_group_end(ui: cui.Context)
+  ffi.cui_button_group_end(cui.scope_raw(ui))
+end
+
+local function unwind_skeleton_group_end(ui: cui.Context)
+  ffi.cui_skeleton_group_end(cui.scope_raw(ui))
+end
+
+local function unwind_swipe_item_end(ui: cui.Context)
+  ffi.cui_swipe_item_end(cui.scope_raw(ui))
+end
+
+local function unwind_user_menu_end(ui: cui.Context)
+  ffi.cui_user_menu_end(cui.scope_raw(ui))
 end
 
 --- Aspect ratio picker: each choice drawn as a rectangle of its own proportions with its ratio under it, and
@@ -431,10 +451,12 @@ end
 -- @cui_origin include/cui/cui.h::cui_button_group_begin
 function begin_button_group(ui: cui.Context)
   const op = "controls.button_group"
-  const e = cui.scope_reserve(ui, "button_group", op)
+  const e = cui.scope_reserve(ui, "button_group", op, unwind_button_group_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_button_group_begin(raw)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_button_group`.
@@ -443,30 +465,34 @@ function end_button_group(ui: cui.Context)
   const op = "controls.button_group"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "button_group", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_button_group_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Connected buttons. The closure form of `begin_button_group`/`end_button_group`.
 -- @param body builds the scope's content
 function button_group(ui: cui.Context, body: function())
   const op = "controls.button_group"
-  const e = cui.scope_reserve(ui, "button_group", op)
+  const e = cui.scope_reserve(ui, "button_group", op, unwind_button_group_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_button_group_begin(raw)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "button_group", op)
-      ffi.cui_button_group_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_button_group_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- CUI component.
@@ -1223,14 +1249,16 @@ end
 -- @cui_origin include/cui/cui.h::cui_skeleton_group_begin_ex
 function begin_skeleton_group(ui: cui.Context, dither: boolean, width: cui.Size?, gap: float?)
   const op = "controls.skeleton_group"
-  const e = cui.scope_reserve(ui, "skeleton_group", op)
+  const e = cui.scope_reserve(ui, "skeleton_group", op, unwind_skeleton_group_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_skeleton_group_opts.new()
   o.dither = dither
   if width ~= nil then o.width = cui.c_size(width) end
   if gap ~= nil then o.gap = gap end
   ffi.cui_skeleton_group_begin_ex(raw, o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_skeleton_group`.
@@ -1239,8 +1267,11 @@ function end_skeleton_group(ui: cui.Context)
   const op = "controls.skeleton_group"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "skeleton_group", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_skeleton_group_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Skeleton group: placeholders for content that is loading, built inside it with controls.skeleton (in rows
@@ -1252,26 +1283,27 @@ end
 -- @param gap between what is built inside, default 8
 function skeleton_group(ui: cui.Context, body: function(), dither: boolean, width: cui.Size?, gap: float?)
   const op = "controls.skeleton_group"
-  const e = cui.scope_reserve(ui, "skeleton_group", op)
+  const e = cui.scope_reserve(ui, "skeleton_group", op, unwind_skeleton_group_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_skeleton_group_opts.new()
   o.dither = dither
   if width ~= nil then o.width = cui.c_size(width) end
   if gap ~= nil then o.gap = gap end
   ffi.cui_skeleton_group_begin_ex(raw, o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "skeleton_group", op)
-      ffi.cui_skeleton_group_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_skeleton_group_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- Elastic slider: the track stretches like rubber when dragged past its ends.
@@ -1433,7 +1465,8 @@ end
 --- Step slider: a few discrete stops marked with dots; the thumb snaps to each and glides between them.
 -- @param value value form
 -- @param value_cell persistent `value` (cell form)
--- @param labels a name for each stop, shown as the value: labels[*value - min]
+-- @param labels one label per step from `min` to `max`; when `max <= min` there are two steps (`min` and `min
+--   + 1`), so two labels
 -- @param format printf format for the value, default "%d"
 -- @param value_text text at the right of the label instead
 -- @param tool icon of a button after the track; a click returns cui.WELL_ACTION
@@ -1449,7 +1482,13 @@ function step_slider(ui: cui.Context, label: string, min: integer, max: integer,
   const op = "controls.step_slider"
   const raw = cui.raw_of(ui)
   if value ~= nil and value_cell ~= nil then cui.fail(op, "pass value or value_cell, not both") end
-  if labels ~= nil and #labels ~= max - min + 1 then cui.fail(op, "labels must have one entry per value from min to max (got " .. #labels .. ")") end
+  c_int(op, "min", min)
+  c_int(op, "max", max)
+  local labels_span = max - min + 1
+  if labels_span < 2 then labels_span = 2 end
+  c_int(op, "the last value from min", min + labels_span - 1)
+  c_int(op, "the number of values from min to max", labels_span)
+  if labels ~= nil and #labels ~= labels_span then cui.fail(op, "labels must have one entry per value from min to max (at least 2) (got " .. #labels .. ")") end
   if format ~= nil then cui.check_format(op, format, "int") end
   local value_p: foreign *int = nil
   if value_cell ~= nil then
@@ -1479,10 +1518,12 @@ end
 -- @cui_origin include/cui/cui.h::cui_swipe_item_begin
 function begin_swipe_item(ui: cui.Context, id: string, left: {SwipeAction}, right: {SwipeAction})
   const op = "controls.swipe_item"
-  const e = cui.scope_reserve(ui, "swipe_item", op)
+  const e = cui.scope_reserve(ui, "swipe_item", op, unwind_swipe_item_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_swipe_item_begin(raw, cui.cstr(raw, op, id), c_swipe_action_array(raw, op, "left", left), #left, c_swipe_action_array(raw, op, "right", right), #right)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_swipe_item`.
@@ -1493,8 +1534,11 @@ function end_swipe_item(ui: cui.Context): integer
   const op = "controls.swipe_item"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "swipe_item", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const r = ffi.cui_swipe_item_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
   return r
 end
 
@@ -1504,23 +1548,24 @@ end
 --   zero-based right action `i`
 function swipe_item(ui: cui.Context, id: string, left: {SwipeAction}, right: {SwipeAction}, body: function()): integer
   const op = "controls.swipe_item"
-  const e = cui.scope_reserve(ui, "swipe_item", op)
+  const e = cui.scope_reserve(ui, "swipe_item", op, unwind_swipe_item_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_swipe_item_begin(raw, cui.cstr(raw, op, id), c_swipe_action_array(raw, op, "left", left), #left, c_swipe_action_array(raw, op, "right", right), #right)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local re: integer = 0
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "swipe_item", op)
-      re = ffi.cui_swipe_item_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  re = ffi.cui_swipe_item_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
   return re
 end
 
@@ -1655,7 +1700,9 @@ end
 function begin_user_menu(ui: cui.Context, name: string, detail: string?, status: string?, avatar: draw.Image?,
                          compact: boolean, placement: cui.Placement?, width: float?): boolean
   const op = "controls.user_menu"
-  const e = cui.scope_reserve(ui, "user_menu", op)
+  const e = cui.scope_reserve(ui, "user_menu", op, unwind_user_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_user_menu_opts.new()
   if detail ~= nil then o.detail = cui.cstr(raw, op, detail) end
@@ -1665,7 +1712,7 @@ function begin_user_menu(ui: cui.Context, name: string, detail: string?, status:
   if placement ~= nil then o.placement = placement end
   if width ~= nil then o.width = width end
   const r = ffi.cui_user_menu_begin(raw, cui.cstr(raw, op, name), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   return r
 end
 
@@ -1675,8 +1722,11 @@ function end_user_menu(ui: cui.Context)
   const op = "controls.user_menu"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "user_menu", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_user_menu_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- User menu: an avatar, a name and a line of detail that opens a menu of account actions. The closure form
@@ -1693,7 +1743,9 @@ end
 function user_menu(ui: cui.Context, name: string, body: function(), detail: string?, status: string?,
                    avatar: draw.Image?, compact: boolean, placement: cui.Placement?, width: float?): boolean
   const op = "controls.user_menu"
-  const e = cui.scope_reserve(ui, "user_menu", op)
+  const e = cui.scope_reserve(ui, "user_menu", op, unwind_user_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_user_menu_opts.new()
   if detail ~= nil then o.detail = cui.cstr(raw, op, detail) end
@@ -1703,20 +1755,19 @@ function user_menu(ui: cui.Context, name: string, body: function(), detail: stri
   if placement ~= nil then o.placement = placement end
   if width ~= nil then o.width = width end
   const r = ffi.cui_user_menu_begin(raw, cui.cstr(raw, op, name), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "user_menu", op)
-        ffi.cui_user_menu_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_user_menu_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r
 end

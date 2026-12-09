@@ -18,6 +18,7 @@ record Context
   local frame_gen: integer
   -- Typed scope stack (scope.titan): open entries are 1..scope_depth; deeper ones are reused.
   local scope_depth: integer
+  local scope_serial: integer             -- last serial handed to a scope entry
   local const scope_entries: {ScopeEntry}
   -- `theme.set_strings`' snapshot, which CUI keeps and reads every frame (S-R, design §4.6),
   -- and replaced snapshots kept until the next frame-end barrier.
@@ -49,7 +50,7 @@ local function new_context(owns: boolean): Context
   dispatch.serial = new_serial()
   return { raw = nil, sw = nil, owns = owns, owner = nil, waker = nil, state = STATE_CLOSED, width = 0, height = 0,
            scale = 1.0, ended_once = false, roots = {}, textures = {}, scopes = 0, frame_gen = 0, scope_depth = 0,
-           scope_entries = {}, strings_owner = nil, retired_strings = {}, dispatch = dispatch,
+           scope_serial = 0, scope_entries = {}, strings_owner = nil, retired_strings = {}, dispatch = dispatch,
            callback = CALLBACK_NONE, cb_failed = false, cb_error = nil, cb_trace = nil, hook = nil, route = nil,
            paints = {}, labels = {}, file_lists = {}, tree_labels = {}, tree_drops = {} }
 end
@@ -305,15 +306,47 @@ function Context:end_frame()
   rethrow(self)
 end
 
---- Run `body` between `begin_frame` and `end_frame` (the frame also ends on raise).
+-- A frame body raised: close, innermost first, the scopes it left open, then end the frame,
+-- dropping the errors of that cleanup (the body's error is primary). Never raises.
+local function recover_frame(ui: Context)
+  if ui.state ~= STATE_OPEN or ui.raw == nil then return end
+  do
+    scope_unwind_all(ui)
+  catch
+    -- An unwinder could not run its C end: forget the entries; cui_end_frame closes CUI's
+    -- open containers itself.
+    reset_scopes(ui)
+  end
+  do
+    end_frame_published(ui)
+  catch
+    ui.cb_failed = false
+  end
+  host_begin(ui)
+end
+
+--- Run `body` between `begin_frame` and `end_frame`. When `body` raises, the scopes it left
+-- open are closed (innermost first), the frame ends, and the error propagates. When it returns
+-- with pair-spelled scopes still open, they are closed the same way, the frame ends, and
+-- `scope.unbalanced` is raised (after any paint callback error).
 -- @param body Builds the UI.
 -- @param dt Seconds since the previous frame (default 1/60).
 function Context:frame(body: function(Context), dt: float?)
   self:begin_frame(dt)
-  defer do
-    if self.state == STATE_OPEN then self:end_frame() end
+  local ok = false
+  do
+    defer do
+      if not ok then recover_frame(self) end
+    end
+    body(self)
+    ok = true
   end
-  body(self)
+  if self.state ~= STATE_OPEN then return end
+  const left = scope_unwind_all(self)
+  self:end_frame()
+  if left ~= "" then
+    fail("scope.unbalanced", "Context:frame: the body left " .. left .. " open; the frame closed it")
+  end
 end
 
 --- Software-render the last ended frame to straight (not premultiplied) RGBA bytes

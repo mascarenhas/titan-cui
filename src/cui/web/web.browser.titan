@@ -106,21 +106,32 @@ local function Hud:live(operation: string): foreign *cui_ctx
   return raw
 end
 
+local const HUD_TARGET_KEY: string = "__dts_cui_2ehud_root_hudtarget"
+
+--- The HUD's own DOM hit target, when the page composed `cui-hud.bindings.mjs`: the element
+-- it placed exactly over the region a Hud renders into, with event observation and synchronous
+-- default prevention granted on it alone. Forward its events with `browser.listen_dom_events`
+-- to `hud:ui():input_*`; events outside it never reach the app.
+-- @return The hit-target handle, or nil if the page did not supply the hit-target binding (other
+-- lookup failures propagate).
+function hud_target(): browser.BrowserHandle?
+  return browser.binding(HUD_TARGET_KEY)
+catch
+  -- titan.browser reports a name the page never supplied as this BrowserError
+  -- (titan-browser.mjs `binding`); anything else is a real failure.
+  if error is browser.BrowserError then
+    const failure = error as browser.BrowserError
+    if failure.message == "unknown browser binding " .. HUD_TARGET_KEY then return nil end
+  end
+  raise
+end
+
 --- Attach a CUI overlay to the host's WebGL2 context `gl` (borrowed: the host keeps owning it).
 -- Builds the Hud's program and buffers in `gl`; raises `hud.create` when that fails.
 -- @param gl A WebGL2RenderingContext handle the page lends (its methods granted by `cui.bindings.mjs`).
 -- @param theme `cui.THEME_LIGHT` (default) or `cui.THEME_DARK`.
 -- @param accent `cui.ACCENT_*`.
 -- @return Hud; close it with `defer hud:close()`.
---- The HUD's own DOM hit target, when the page composed `cui-hud.bindings.mjs`: the element
--- it placed exactly over the region a Hud renders into, with event observation and synchronous
--- default prevention granted on it alone. Forward its events with `browser.listen_dom_events`
--- to `hud:ui():input_*`; events outside it never reach the app.
--- @return The hit target, or nil when the page did not lend one.
-function hud_target(): browser.BrowserHandle?
-  return browser.binding("__dts_cui_2ehud_root_hudtarget")
-end
-
 function attach_hud(gl: browser.BrowserHandle, theme: cui.ThemeMode?, accent: cui.Accent?): Hud
   const ctx = cui.new_context(false)
   const hud = Hud { raw = nil, ctx = ctx, gl = nil, state = HUD_IDLE, ended = false }

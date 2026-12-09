@@ -38,12 +38,53 @@ local function c_int_index_array(raw: foreign *cui_ctx, op: string, what: string
   return a
 end
 
+local function unwind_accordion_end(ui: cui.Context)
+  ffi.cui_accordion_end(cui.scope_raw(ui))
+end
+
+local function unwind_data_grid_end(ui: cui.Context)
+  ffi.cui_data_grid_end(cui.scope_raw(ui))
+end
+
+local function unwind_inspector_end(ui: cui.Context)
+  ffi.cui_inspector_end(cui.scope_raw(ui))
+end
+
+local function unwind_path_bar_menu_end(ui: cui.Context)
+  ffi.cui_path_bar_menu_end(cui.scope_raw(ui))
+end
+
+local function unwind_reorder_end(ui: cui.Context)
+  ffi.cui_reorder_end(cui.scope_raw(ui))
+end
+
+local function unwind_reorder_item_end(ui: cui.Context)
+  ffi.cui_reorder_item_end(cui.scope_raw(ui))
+end
+
+local function unwind_table_end(ui: cui.Context)
+  ffi.cui_table_end(cui.scope_raw(ui))
+end
+
+local function unwind_tree_end(ui: cui.Context)
+  ffi.cui_tree_end(cui.scope_raw(ui))
+end
+
+local function unwind_tree_table_end(ui: cui.Context)
+  cui.call_cui_tree_table_end(ui, cui.scope_raw(ui))
+end
+
+local function unwind_tree_table_menu_end(ui: cui.Context)
+  ffi.cui_tree_table_menu_end(cui.scope_raw(ui))
+end
+
 local record DataGridKeep
   const selected: {boolean}?
   const selected_c: foreign *bool
   const cursor_p: foreign *int
   const anchor_p: foreign *int
   const selected_k: integer
+  const row_count: integer
 end
 
 local record ReorderKeep
@@ -1122,7 +1163,7 @@ record TimelineTrack
   color: integer
   --- sorted by x: x is the time in seconds, y the value (may be NULL)
   keys: {CurveKey}
-  --- room in `keys`; a double click adds no key once it is full (or 0)
+  --- room for keys: at least `#keys`, or `0` for none (a double click then adds no key); never negative
   key_capacity: integer
   --- parallel to keys, kept by you; NULL: the keys are shown but not selectable
   key_selected: {boolean}
@@ -1146,8 +1187,12 @@ local function c_timeline_track(raw: foreign *cui_ctx, op: string, r: TimelineTr
   if keys_v ~= nil then
     keys_n = #keys_v
     local room = #keys_v
-    const room_v? = r.key_capacity
-    if room_v ~= nil and room_v > room then room = room_v end
+    const room_v: integer = r.key_capacity
+    if room_v < 0 then cui.fail(op, "key_capacity must not be negative (got " .. room_v .. ")") end
+    if room_v > 0 then
+      if room_v < #keys_v then cui.fail(op, "key_capacity (" .. room_v .. ") is smaller than #keys (" .. #keys_v .. ")") end
+      room = room_v
+    end
     if room > 0 then
       const a = cui.arena_alloc(raw, cui.check_extent(op, "keys", room, foreign cui_curve_key.sizeof)) as foreign *cui_curve_key
       for k = 1, #keys_v do a[k - 1] = c_curve_key(raw, op, keys_v[k]) end
@@ -1160,8 +1205,12 @@ local function c_timeline_track(raw: foreign *cui_ctx, op: string, r: TimelineTr
   if key_selected_v ~= nil then
     if #key_selected_v ~= keys_n then cui.fail(op, "key_selected must have one entry per keys (got " .. #key_selected_v .. ")") end
     local room = #key_selected_v
-    const room_v? = r.key_capacity
-    if room_v ~= nil and room_v > room then room = room_v end
+    const room_v: integer = r.key_capacity
+    if room_v < 0 then cui.fail(op, "key_capacity must not be negative (got " .. room_v .. ")") end
+    if room_v > 0 then
+      if room_v < #key_selected_v then cui.fail(op, "key_capacity (" .. room_v .. ") is smaller than #key_selected (" .. #key_selected_v .. ")") end
+      room = room_v
+    end
     if room > 0 then
       const a = cui.arena_alloc(raw, cui.check_extent(op, "key_selected", room, foreign bool.sizeof)) as foreign *bool
       for k = 1, #key_selected_v do a[k - 1] = key_selected_v[k] end
@@ -1194,21 +1243,31 @@ local function timeline_track_of_c(c: foreign cui_timeline_track): TimelineTrack
   const keys_dst? = r.keys
   if keys_dst ~= nil then
     const dst = keys_dst
-    const cnt: integer = c.key_count
+    local cnt: integer = c.key_count
+    local room = #dst
+    const cap_c: integer = c.key_capacity
+    if cap_c > room then room = cap_c end
+    if cnt < 0 then cnt = 0 elseif cnt > room then cnt = room end
     for k = 1, cnt do dst[k] = curve_key_of_c(c.keys[k - 1]) end
     for k = #dst, cnt + 1, -1 do dst[k] = nil end
   end
   const key_selected_dst? = r.key_selected
   if key_selected_dst ~= nil then
     const dst = key_selected_dst
-    const cnt: integer = c.key_count
+    local cnt: integer = c.key_count
+    local room = #dst
+    const cap_c: integer = c.key_capacity
+    if cap_c > room then room = cap_c end
+    if cnt < 0 then cnt = 0 elseif cnt > room then cnt = room end
     for k = 1, cnt do dst[k] = c.key_selected[k - 1] end
     for k = #dst, cnt + 1, -1 do dst[k] = nil end
   end
   const clips_dst? = r.clips
   if clips_dst ~= nil then
     const dst = clips_dst
-    const cnt: integer = c.clip_count
+    local cnt: integer = c.clip_count
+    const room = #dst
+    if cnt < 0 then cnt = 0 elseif cnt > room then cnt = room end
     for k = 1, cnt do dst[k] = timeline_clip_of_c(c.clips[k - 1]) end
     for k = #dst, cnt + 1, -1 do dst[k] = nil end
   end
@@ -1227,21 +1286,31 @@ local function fill_timeline_track(r: TimelineTrack, c: foreign cui_timeline_tra
   const keys_dst? = r.keys
   if keys_dst ~= nil then
     const dst = keys_dst
-    const cnt: integer = c.key_count
+    local cnt: integer = c.key_count
+    local room = #dst
+    const cap_c: integer = c.key_capacity
+    if cap_c > room then room = cap_c end
+    if cnt < 0 then cnt = 0 elseif cnt > room then cnt = room end
     for k = 1, cnt do dst[k] = curve_key_of_c(c.keys[k - 1]) end
     for k = #dst, cnt + 1, -1 do dst[k] = nil end
   end
   const key_selected_dst? = r.key_selected
   if key_selected_dst ~= nil then
     const dst = key_selected_dst
-    const cnt: integer = c.key_count
+    local cnt: integer = c.key_count
+    local room = #dst
+    const cap_c: integer = c.key_capacity
+    if cap_c > room then room = cap_c end
+    if cnt < 0 then cnt = 0 elseif cnt > room then cnt = room end
     for k = 1, cnt do dst[k] = c.key_selected[k - 1] end
     for k = #dst, cnt + 1, -1 do dst[k] = nil end
   end
   const clips_dst? = r.clips
   if clips_dst ~= nil then
     const dst = clips_dst
-    const cnt: integer = c.clip_count
+    local cnt: integer = c.clip_count
+    const room = #dst
+    if cnt < 0 then cnt = 0 elseif cnt > room then cnt = room end
     for k = 1, cnt do dst[k] = timeline_clip_of_c(c.clips[k - 1]) end
     for k = #dst, cnt + 1, -1 do dst[k] = nil end
   end
@@ -1487,7 +1556,9 @@ end
 -- @cui_origin include/cui/cui.h::cui_accordion_begin
 function begin_accordion(ui: cui.Context, title: string, open: boolean?, open_cell: cui.Bool?): (boolean, boolean)
   const op = "data.accordion"
-  const e = cui.scope_reserve(ui, "accordion", op)
+  const e = cui.scope_reserve(ui, "accordion", op, unwind_accordion_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
   local open_p: foreign *bool = nil
@@ -1498,7 +1569,7 @@ function begin_accordion(ui: cui.Context, title: string, open: boolean?, open_ce
     open_p[0] = (open or false)
   end
   const r = ffi.cui_accordion_begin(raw, cui.cstr(raw, op, title), open_p)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   const open_r: boolean = open_p[0]
   return r, open_r
 end
@@ -1509,8 +1580,11 @@ function end_accordion(ui: cui.Context)
   const op = "data.accordion"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "accordion", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_accordion_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Accordion / disclosure. The closure form of `begin_accordion`/`end_accordion`: `body` runs only when the
@@ -1522,7 +1596,9 @@ end
 function accordion(ui: cui.Context, title: string, body: function(), open: boolean?,
                    open_cell: cui.Bool?): (boolean, boolean)
   const op = "data.accordion"
-  const e = cui.scope_reserve(ui, "accordion", op)
+  const e = cui.scope_reserve(ui, "accordion", op, unwind_accordion_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
   local open_p: foreign *bool = nil
@@ -1533,21 +1609,20 @@ function accordion(ui: cui.Context, title: string, body: function(), open: boole
     open_p[0] = (open or false)
   end
   const r = ffi.cui_accordion_begin(raw, cui.cstr(raw, op, title), open_p)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   const open_r: boolean = open_p[0]
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "accordion", op)
-        ffi.cui_accordion_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_accordion_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r, open_r
 end
@@ -1760,7 +1835,9 @@ function begin_data_grid(ui: cui.Context, id: string, columns: {GridColumn}, row
                          striped: boolean, cursor: integer?, hide_checkboxes: boolean,
                          anchor: integer?): (boolean, integer, integer)
   const op = "data.data_grid"
-  const e = cui.scope_reserve(ui, "data_grid", op)
+  const e = cui.scope_reserve(ui, "data_grid", op, unwind_data_grid_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if selected ~= nil and #selected ~= row_count then cui.fail(op, "selected must have `row_count` entries (got " .. #selected .. ")") end
   local first_p: foreign *int = nil
@@ -1813,9 +1890,9 @@ function begin_data_grid(ui: cui.Context, id: string, columns: {GridColumn}, row
       selected_k = borrowed
     end
   end
-  e.targets[1] = DataGridKeep { selected = selected, selected_c = selected_c, cursor_p = cursor_p, anchor_p = anchor_p, selected_k = selected_k }
+  e.targets[1] = DataGridKeep { selected = selected, selected_c = selected_c, cursor_p = cursor_p, anchor_p = anchor_p, selected_k = selected_k, row_count = row_count }
   const r = ffi.cui_data_grid_begin_ex(raw, cui.cstr(raw, op, id), c_grid_column_array(raw, op, "columns", columns), #columns, row_count, first_p, last_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   const first_r: integer = first_p[0] + 1
   const last_r: integer = last_p[0]
   if sort ~= nil and sort_p ~= nil then fill_table_sort(sort, sort_p[0]) end
@@ -1830,7 +1907,10 @@ function end_data_grid(ui: cui.Context): (integer, integer)
   const op = "data.data_grid"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "data_grid", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_data_grid_end(raw)
+  cui.scope_ended(ui, e)
   const keep = e.targets[1] as DataGridKeep
   const selected_k? = keep.selected
   if selected_k ~= nil and cui.scope_borrowed(e, keep.selected_k) ~= nil then
@@ -1840,7 +1920,7 @@ function end_data_grid(ui: cui.Context): (integer, integer)
   if keep.cursor_p ~= nil then cursor_r = keep.cursor_p[0] + 1 end
   local anchor_r: integer = 0
   if keep.anchor_p ~= nil then anchor_r = keep.anchor_p[0] + 1 end
-  cui.scope_finish(e, op)
+  cui.scope_finish(ui, e, op)
   return cursor_r, anchor_r
 end
 
@@ -1866,7 +1946,9 @@ function data_grid(ui: cui.Context, id: string, columns: {GridColumn}, row_count
                    striped: boolean, cursor: integer?, hide_checkboxes: boolean,
                    anchor: integer?): (boolean, integer, integer, integer, integer)
   const op = "data.data_grid"
-  const e = cui.scope_reserve(ui, "data_grid", op)
+  const e = cui.scope_reserve(ui, "data_grid", op, unwind_data_grid_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if selected ~= nil and #selected ~= row_count then cui.fail(op, "selected must have `row_count` entries (got " .. #selected .. ")") end
   local first_p: foreign *int = nil
@@ -1919,9 +2001,9 @@ function data_grid(ui: cui.Context, id: string, columns: {GridColumn}, row_count
       selected_k = borrowed
     end
   end
-  e.targets[1] = DataGridKeep { selected = selected, selected_c = selected_c, cursor_p = cursor_p, anchor_p = anchor_p, selected_k = selected_k }
+  e.targets[1] = DataGridKeep { selected = selected, selected_c = selected_c, cursor_p = cursor_p, anchor_p = anchor_p, selected_k = selected_k, row_count = row_count }
   const r = ffi.cui_data_grid_begin_ex(raw, cui.cstr(raw, op, id), c_grid_column_array(raw, op, "columns", columns), #columns, row_count, first_p, last_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   const first_r: integer = first_p[0] + 1
   const last_r: integer = last_p[0]
   if sort ~= nil and sort_p ~= nil then fill_table_sort(sort, sort_p[0]) end
@@ -1930,23 +2012,22 @@ function data_grid(ui: cui.Context, id: string, columns: {GridColumn}, row_count
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "data_grid", op)
-        ffi.cui_data_grid_end(raw)
-        const keep = ended.targets[1] as DataGridKeep
-        const selected_k? = keep.selected
-        if selected_k ~= nil and cui.scope_borrowed(ended, keep.selected_k) ~= nil then
-          for k = 1, #selected_k do selected_k[k] = keep.selected_c[k - 1] end
-        end
-        if keep.cursor_p ~= nil then cursor_r = keep.cursor_p[0] + 1 end
-        if keep.anchor_p ~= nil then anchor_r = keep.anchor_p[0] + 1 end
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_data_grid_end(raw)
+    cui.scope_ended(ui, ended)
+    const keep = ended.targets[1] as DataGridKeep
+    const selected_k? = keep.selected
+    if selected_k ~= nil and cui.scope_borrowed(ended, keep.selected_k) ~= nil then
+      for k = 1, #selected_k do selected_k[k] = keep.selected_c[k - 1] end
+    end
+    if keep.cursor_p ~= nil then cursor_r = keep.cursor_p[0] + 1 end
+    if keep.anchor_p ~= nil then anchor_r = keep.anchor_p[0] + 1 end
+    cui.scope_finish(ui, ended, op)
   end
   return r, first_r, last_r, cursor_r, anchor_r
 end
@@ -1988,10 +2069,14 @@ function data_grid_edit(ui: cui.Context, buffer: cui.TextBuffer): boolean
 end
 
 --- true when the row was clicked
--- @param row 1-based, `0` for none
+-- @param row a row of the open grid, 1 to the `row_count` its begin was given; 1-based
 -- @cui_origin include/cui/cui.h::cui_data_grid_row
 function data_grid_row(ui: cui.Context, row: integer): boolean
+  const op = "data.data_grid_row"
   const raw = cui.raw_of(ui)
+  const e = cui.scope_current(ui, "data_grid", op)
+  const keep = e.targets[1] as DataGridKeep
+  if row < 1 or row > keep.row_count then cui.fail(op, "row must be 1 to the data_grid's row_count (got " .. row .. ")") end
   const r = ffi.cui_data_grid_row(raw, row - 1)
   return r
 end
@@ -2130,6 +2215,8 @@ function file_browser(ui: cui.Context, id: string, path: cui.TextBuffer, width: 
                       into: FileBrowserResult?): FileBrowserResult
   const op = "data.file_browser"
   const raw = cui.raw_of(ui)
+  const path_p = path:lease(op)
+  defer path:unlease()
   local o = foreign cui_file_browser_opts.new()
   if width ~= nil then o.width = cui.c_size(width) end
   if height ~= nil then o.height = cui.c_size(height) end
@@ -2147,8 +2234,8 @@ function file_browser(ui: cui.Context, id: string, path: cui.TextBuffer, width: 
   end
   if max_entries ~= nil then o.max_entries = max_entries end
   cui.host_begin(ui)
-  const r = cui.call_cui_file_browser_ex(ui, raw, cui.cstr(raw, op, id), path:c_ptr(), path:c_cap(), o)
-  path:after_edit()
+  const r = cui.call_cui_file_browser_ex(ui, raw, cui.cstr(raw, op, id), path_p, path:c_cap(), o)
+  path:after_lease()
   local res: FileBrowserResult
   if into ~= nil then
     fill_file_browser_result(into, r)
@@ -2181,6 +2268,8 @@ function file_picker(ui: cui.Context, id: string, out: cui.TextBuffer, open: boo
   const op = "data.file_picker"
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
+  const out_p = out:lease(op)
+  defer out:unlease()
   local open_p: foreign *bool = nil
   if open_cell ~= nil then
     open_p = open_cell.cell
@@ -2201,9 +2290,9 @@ function file_picker(ui: cui.Context, id: string, out: cui.TextBuffer, open: boo
     o.list_user = cui.file_list_user(ui, list)
   end
   cui.host_begin(ui)
-  const r = cui.call_cui_file_picker_ex(ui, raw, cui.cstr(raw, op, id), open_p, out:c_ptr(), out:c_cap(), o)
+  const r = cui.call_cui_file_picker_ex(ui, raw, cui.cstr(raw, op, id), open_p, out_p, out:c_cap(), o)
   const open_r: boolean = open_p[0]
-  out:after_edit()
+  out:after_lease()
   cui.rethrow(ui)
   return r, open_r
 end
@@ -2422,13 +2511,15 @@ end
 -- @cui_origin include/cui/cui.h::cui_inspector_begin_ex
 function begin_inspector(ui: cui.Context, id: string, width: cui.Size?, label_width: float?): boolean
   const op = "data.inspector"
-  const e = cui.scope_reserve(ui, "inspector", op)
+  const e = cui.scope_reserve(ui, "inspector", op, unwind_inspector_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_inspector_opts.new()
   if width ~= nil then o.width = cui.c_size(width) end
   if label_width ~= nil then o.label_width = label_width end
   const r = ffi.cui_inspector_begin_ex(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   return r
 end
 
@@ -2438,8 +2529,11 @@ function end_inspector(ui: cui.Context)
   const op = "data.inspector"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "inspector", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_inspector_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Property inspector: labelled rows in folding groups, a label column on the left (drag the line between the
@@ -2450,26 +2544,27 @@ end
 -- @param label_width initial label column in points, default 38% of the width
 function inspector(ui: cui.Context, id: string, body: function(), width: cui.Size?, label_width: float?): boolean
   const op = "data.inspector"
-  const e = cui.scope_reserve(ui, "inspector", op)
+  const e = cui.scope_reserve(ui, "inspector", op, unwind_inspector_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_inspector_opts.new()
   if width ~= nil then o.width = cui.c_size(width) end
   if label_width ~= nil then o.label_width = label_width end
   const r = ffi.cui_inspector_begin_ex(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "inspector", op)
-        ffi.cui_inspector_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_inspector_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r
 end
@@ -2664,7 +2759,9 @@ end
 -- @cui_origin include/cui/cui.h::cui_path_bar_menu_begin
 function begin_path_bar_menu(ui: cui.Context, id: string, segment: integer?): (boolean, integer)
   const op = "data.path_bar_menu"
-  const e = cui.scope_reserve(ui, "path_bar_menu", op)
+  const e = cui.scope_reserve(ui, "path_bar_menu", op, unwind_path_bar_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local segment_p: foreign *int = nil
   do
@@ -2672,7 +2769,7 @@ function begin_path_bar_menu(ui: cui.Context, id: string, segment: integer?): (b
     segment_p[0] = ((segment or 0)) - 1
   end
   const r = ffi.cui_path_bar_menu_begin(raw, cui.cstr(raw, op, id), segment_p)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   const segment_r: integer = segment_p[0] + 1
   return r, segment_r
 end
@@ -2683,8 +2780,11 @@ function end_path_bar_menu(ui: cui.Context)
   const op = "data.path_bar_menu"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "path_bar_menu", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_path_bar_menu_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- True while the menu of separator `segment` is showing: build menu items for the children of that segment,
@@ -2695,7 +2795,9 @@ end
 -- @return the updated `segment` (1-based, `0` for none)
 function path_bar_menu(ui: cui.Context, id: string, body: function(), segment: integer?): (boolean, integer)
   const op = "data.path_bar_menu"
-  const e = cui.scope_reserve(ui, "path_bar_menu", op)
+  const e = cui.scope_reserve(ui, "path_bar_menu", op, unwind_path_bar_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local segment_p: foreign *int = nil
   do
@@ -2703,21 +2805,20 @@ function path_bar_menu(ui: cui.Context, id: string, body: function(), segment: i
     segment_p[0] = ((segment or 0)) - 1
   end
   const r = ffi.cui_path_bar_menu_begin(raw, cui.cstr(raw, op, id), segment_p)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   const segment_r: integer = segment_p[0] + 1
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "path_bar_menu", op)
-        ffi.cui_path_bar_menu_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_path_bar_menu_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r, segment_r
 end
@@ -3077,13 +3178,15 @@ end
 -- @cui_origin include/cui/cui.h::cui_reorder_begin
 function begin_reorder(ui: cui.Context, id: string, order: {integer})
   const op = "data.reorder"
-  const e = cui.scope_reserve(ui, "reorder", op)
+  const e = cui.scope_reserve(ui, "reorder", op, unwind_reorder_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const order_c = c_int_index_array(raw, op, "order", order)
   cui.scope_borrow(ui, e, op, "order", order)
   e.targets[1] = ReorderKeep { order = order, order_c = order_c }
   ffi.cui_reorder_begin(raw, cui.cstr(raw, op, id), order_c, #order)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_reorder`.
@@ -3092,10 +3195,13 @@ function end_reorder(ui: cui.Context): boolean
   const op = "data.reorder"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "reorder", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const r = ffi.cui_reorder_end(raw)
+  cui.scope_ended(ui, e)
   const keep = e.targets[1] as ReorderKeep
   if cui.scope_borrowed(e, 1) ~= nil then for k = 1, #keep.order do keep.order[k] = (keep.order_c[k - 1]) + 1 end end
-  cui.scope_finish(e, op)
+  cui.scope_finish(ui, e, op)
   return r
 end
 
@@ -3104,28 +3210,29 @@ end
 -- @param body builds the scope's content
 function reorder(ui: cui.Context, id: string, order: {integer}, body: function()): boolean
   const op = "data.reorder"
-  const e = cui.scope_reserve(ui, "reorder", op)
+  const e = cui.scope_reserve(ui, "reorder", op, unwind_reorder_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const order_c = c_int_index_array(raw, op, "order", order)
   cui.scope_borrow(ui, e, op, "order", order)
   e.targets[1] = ReorderKeep { order = order, order_c = order_c }
   ffi.cui_reorder_begin(raw, cui.cstr(raw, op, id), order_c, #order)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local re: boolean = false
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "reorder", op)
-      re = ffi.cui_reorder_end(raw)
-      const keep = ended.targets[1] as ReorderKeep
-      if cui.scope_borrowed(ended, 1) ~= nil then for k = 1, #keep.order do keep.order[k] = (keep.order_c[k - 1]) + 1 end end
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  re = ffi.cui_reorder_end(raw)
+  cui.scope_ended(ui, ended)
+  const keep = ended.targets[1] as ReorderKeep
+  if cui.scope_borrowed(ended, 1) ~= nil then for k = 1, #keep.order do keep.order[k] = (keep.order_c[k - 1]) + 1 end end
+  cui.scope_finish(ui, ended, op)
   return re
 end
 
@@ -3135,10 +3242,12 @@ end
 -- @cui_origin include/cui/cui.h::cui_reorder_item_begin
 function begin_reorder_item(ui: cui.Context, position: integer)
   const op = "data.reorder_item"
-  const e = cui.scope_reserve(ui, "reorder_item", op)
+  const e = cui.scope_reserve(ui, "reorder_item", op, unwind_reorder_item_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_reorder_item_begin(raw, position - 1)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_reorder_item`.
@@ -3147,8 +3256,11 @@ function end_reorder_item(ui: cui.Context)
   const op = "data.reorder_item"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "reorder_item", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_reorder_item_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- The closure form of `begin_reorder_item`/`end_reorder_item`.
@@ -3156,22 +3268,23 @@ end
 -- @param body builds the scope's content
 function reorder_item(ui: cui.Context, position: integer, body: function())
   const op = "data.reorder_item"
-  const e = cui.scope_reserve(ui, "reorder_item", op)
+  const e = cui.scope_reserve(ui, "reorder_item", op, unwind_reorder_item_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_reorder_item_begin(raw, position - 1)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "reorder_item", op)
-      ffi.cui_reorder_item_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_reorder_item_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- CUI component.
@@ -3187,7 +3300,9 @@ end
 function begin_table(ui: cui.Context, id: string, columns: {TableColumn}, sort: TableSort?, height: cui.Size?,
                      striped: boolean, compact: boolean, selectable: boolean, plain: boolean): boolean
   const op = "data.table"
-  const e = cui.scope_reserve(ui, "table", op)
+  const e = cui.scope_reserve(ui, "table", op, unwind_table_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_table_opts.new()
   local sort_p: foreign *cui_table_sort = nil
@@ -3202,7 +3317,7 @@ function begin_table(ui: cui.Context, id: string, columns: {TableColumn}, sort: 
   o.selectable = selectable
   o.plain = plain
   const r = ffi.cui_table_begin_ex(raw, cui.cstr(raw, op, id), c_table_column_array(raw, op, "columns", columns), #columns, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   if sort ~= nil and sort_p ~= nil then fill_table_sort(sort, sort_p[0]) end
   return r
 end
@@ -3213,8 +3328,11 @@ function end_table(ui: cui.Context)
   const op = "data.table"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "table", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_table_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- The closure form of `begin_table`/`end_table`: `body` runs only when the scope opens.
@@ -3229,7 +3347,9 @@ end
 function table(ui: cui.Context, id: string, columns: {TableColumn}, body: function(), sort: TableSort?,
                height: cui.Size?, striped: boolean, compact: boolean, selectable: boolean, plain: boolean): boolean
   const op = "data.table"
-  const e = cui.scope_reserve(ui, "table", op)
+  const e = cui.scope_reserve(ui, "table", op, unwind_table_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_table_opts.new()
   local sort_p: foreign *cui_table_sort = nil
@@ -3244,21 +3364,20 @@ function table(ui: cui.Context, id: string, columns: {TableColumn}, body: functi
   o.selectable = selectable
   o.plain = plain
   const r = ffi.cui_table_begin_ex(raw, cui.cstr(raw, op, id), c_table_column_array(raw, op, "columns", columns), #columns, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   if sort ~= nil and sort_p ~= nil then fill_table_sort(sort, sort_p[0]) end
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "table", op)
-        ffi.cui_table_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_table_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r
 end
@@ -3473,7 +3592,9 @@ end
 function begin_tree(ui: cui.Context, label: string, open: boolean?, open_cell: cui.Bool?, icon: string?,
                     leaf: boolean, selected: boolean): (boolean, boolean)
   const op = "data.tree"
-  const e = cui.scope_reserve(ui, "tree", op)
+  const e = cui.scope_reserve(ui, "tree", op, unwind_tree_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
   local open_p: foreign *bool = nil
@@ -3488,7 +3609,7 @@ function begin_tree(ui: cui.Context, label: string, open: boolean?, open_cell: c
   o.leaf = leaf
   o.selected = selected
   const r = ffi.cui_tree_begin(raw, cui.cstr(raw, op, label), open_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   const open_r: boolean = open_p[0]
   return r, open_r
 end
@@ -3499,8 +3620,11 @@ function end_tree(ui: cui.Context)
   const op = "data.tree"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "tree", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_tree_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Tree view node. The closure form of `begin_tree`/`end_tree`: `body` runs only when the scope opens.
@@ -3514,7 +3638,9 @@ end
 function tree(ui: cui.Context, label: string, body: function(), open: boolean?, open_cell: cui.Bool?, icon: string?,
               leaf: boolean, selected: boolean): (boolean, boolean)
   const op = "data.tree"
-  const e = cui.scope_reserve(ui, "tree", op)
+  const e = cui.scope_reserve(ui, "tree", op, unwind_tree_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   if open ~= nil and open_cell ~= nil then cui.fail(op, "pass open or open_cell, not both") end
   local open_p: foreign *bool = nil
@@ -3529,21 +3655,20 @@ function tree(ui: cui.Context, label: string, body: function(), open: boolean?, 
   o.leaf = leaf
   o.selected = selected
   const r = ffi.cui_tree_begin(raw, cui.cstr(raw, op, label), open_p, o)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   const open_r: boolean = open_p[0]
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "tree", op)
-        ffi.cui_tree_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_tree_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r, open_r
 end
@@ -3605,10 +3730,14 @@ function tree_sort(nodes: {TreeNode}, root: integer, cmp: function(integer, inte
   const op = "data.tree_sort"
   const keep: {value} = {}
   cui.helper_begin(op)
-  const nodes_c = hc_tree_node_array(keep, op, "nodes", nodes)
   defer cui.helper_end()
-  const r = cui.call_cui_tree_sort(nodes_c, #nodes, root - 1, cui.compare_user(cmp))
-  for k = 1, #nodes do fill_tree_node(nodes[k], nodes_c[k - 1]) end
+  const nodes_n = #nodes
+  cui.helper_borrow(op, "nodes", nodes)
+  const nodes_c = hc_tree_node_array(keep, op, "nodes", nodes)
+  const r = cui.call_cui_tree_sort(nodes_c, nodes_n, root - 1, cui.compare_user(cmp))
+  if cui.helper_borrowed(1) ~= nil then
+    for k = 1, nodes_n do fill_tree_node(nodes[k], nodes_c[k - 1]) end
+  end
   cui.helper_rethrow(op)
   return r + 1
 end
@@ -3632,7 +3761,9 @@ function begin_tree_table(ui: cui.Context, id: string, columns: {GridColumn}, no
                           guides: boolean, label: (function(integer): string)?, draggable: boolean,
                           can_drop: (function(integer, integer): boolean)?)
   const op = "data.tree_table"
-  const e = cui.scope_reserve(ui, "tree_table", op)
+  const e = cui.scope_reserve(ui, "tree_table", op, unwind_tree_table_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const nodes_c = c_tree_node_array(raw, op, "nodes", nodes)
   local o = foreign cui_tree_table_opts.new()
@@ -3661,14 +3792,8 @@ function begin_tree_table(ui: cui.Context, id: string, columns: {GridColumn}, no
   end
   cui.scope_borrow(ui, e, op, "nodes", nodes)
   e.targets[1] = TreeTableKeep { nodes = nodes, nodes_c = nodes_c, cursor_p = cursor_p }
-  cui.host_begin(ui)
   cui.call_cui_tree_table_begin_ex(ui, raw, cui.cstr(raw, op, id), c_grid_column_array(raw, op, "columns", columns), #columns, nodes_c, #nodes, o)
-  cui.scope_opened(ui, e, true)
-  if cui.latched(ui) then
-    cui.call_cui_tree_table_end(ui, raw)
-    cui.scope_abort(ui, e)
-    cui.rethrow(ui)
-  end
+  cui.scope_begun(ui, e, true, false)
   if sort ~= nil and sort_p ~= nil then fill_table_sort(sort, sort_p[0]) end
 end
 
@@ -3681,8 +3806,10 @@ function end_tree_table(ui: cui.Context, into: TreeTableEvents?): (TreeTableEven
   const op = "data.tree_table"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "tree_table", op)
-  cui.host_begin(ui)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const r = cui.call_cui_tree_table_end(ui, raw)
+  cui.scope_ended(ui, e)
   const keep = e.targets[1] as TreeTableKeep
   if cui.scope_borrowed(e, 1) ~= nil then for k = 1, #keep.nodes do fill_tree_node(keep.nodes[k], keep.nodes_c[k - 1]) end end
   local cursor_r: integer = 0
@@ -3694,8 +3821,7 @@ function end_tree_table(ui: cui.Context, into: TreeTableEvents?): (TreeTableEven
   else
     res = tree_table_events_of_c(r)
   end
-  cui.scope_finish(e, op)
-  cui.rethrow(ui)
+  cui.scope_finish(ui, e, op)
   return res, cursor_r
 end
 
@@ -3721,7 +3847,9 @@ function tree_table(ui: cui.Context, id: string, columns: {GridColumn}, nodes: {
                     can_drop: (function(integer, integer): boolean)?,
                     into: TreeTableEvents?): (TreeTableEvents, integer)
   const op = "data.tree_table"
-  const e = cui.scope_reserve(ui, "tree_table", op)
+  const e = cui.scope_reserve(ui, "tree_table", op, unwind_tree_table_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   const nodes_c = c_tree_node_array(raw, op, "nodes", nodes)
   local o = foreign cui_tree_table_opts.new()
@@ -3750,33 +3878,25 @@ function tree_table(ui: cui.Context, id: string, columns: {GridColumn}, nodes: {
   end
   cui.scope_borrow(ui, e, op, "nodes", nodes)
   e.targets[1] = TreeTableKeep { nodes = nodes, nodes_c = nodes_c, cursor_p = cursor_p }
-  cui.host_begin(ui)
   cui.call_cui_tree_table_begin_ex(ui, raw, cui.cstr(raw, op, id), c_grid_column_array(raw, op, "columns", columns), #columns, nodes_c, #nodes, o)
-  cui.scope_opened(ui, e, true)
-  if cui.latched(ui) then
-    cui.call_cui_tree_table_end(ui, raw)
-    cui.scope_abort(ui, e)
-    cui.rethrow(ui)
-  end
+  cui.scope_begun(ui, e, true, true)
   if sort ~= nil and sort_p ~= nil then fill_table_sort(sort, sort_p[0]) end
   local re = foreign cui_tree_table_events.new()
   local cursor_r: integer = 0
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "tree_table", op)
-      cui.host_begin(ui)
-      re = cui.call_cui_tree_table_end(ui, raw)
-      const keep = ended.targets[1] as TreeTableKeep
-      if cui.scope_borrowed(ended, 1) ~= nil then for k = 1, #keep.nodes do fill_tree_node(keep.nodes[k], keep.nodes_c[k - 1]) end end
-      if keep.cursor_p ~= nil then cursor_r = keep.cursor_p[0] + 1 end
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  re = cui.call_cui_tree_table_end(ui, raw)
+  cui.scope_ended(ui, ended)
+  const keep = ended.targets[1] as TreeTableKeep
+  if cui.scope_borrowed(ended, 1) ~= nil then for k = 1, #keep.nodes do fill_tree_node(keep.nodes[k], keep.nodes_c[k - 1]) end end
+  if keep.cursor_p ~= nil then cursor_r = keep.cursor_p[0] + 1 end
+  cui.scope_finish(ui, ended, op)
   local res: TreeTableEvents
   if into ~= nil then
     fill_tree_table_events(into, re)
@@ -3784,7 +3904,6 @@ function tree_table(ui: cui.Context, id: string, columns: {GridColumn}, nodes: {
   else
     res = tree_table_events_of_c(re)
   end
-  cui.rethrow(ui)
   return res, cursor_r
 end
 
@@ -3804,7 +3923,9 @@ end
 -- @cui_origin include/cui/cui.h::cui_tree_table_menu_begin
 function begin_tree_table_menu(ui: cui.Context, id: string, node: integer?): (boolean, integer)
   const op = "data.tree_table_menu"
-  const e = cui.scope_reserve(ui, "tree_table_menu", op)
+  const e = cui.scope_reserve(ui, "tree_table_menu", op, unwind_tree_table_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local node_p: foreign *int = nil
   do
@@ -3812,7 +3933,7 @@ function begin_tree_table_menu(ui: cui.Context, id: string, node: integer?): (bo
     node_p[0] = ((node or 0)) - 1
   end
   const r = ffi.cui_tree_table_menu_begin(raw, cui.cstr(raw, op, id), node_p)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, false)
   const node_r: integer = node_p[0] + 1
   return r, node_r
 end
@@ -3823,8 +3944,11 @@ function end_tree_table_menu(ui: cui.Context)
   const op = "data.tree_table_menu"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "tree_table_menu", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_tree_table_menu_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- The context menu of table `id` (after data.end_tree_table): true while it is open, with the node it was
@@ -3835,7 +3959,9 @@ end
 -- @return the updated `node` (1-based, `0` for none)
 function tree_table_menu(ui: cui.Context, id: string, body: function(), node: integer?): (boolean, integer)
   const op = "data.tree_table_menu"
-  const e = cui.scope_reserve(ui, "tree_table_menu", op)
+  const e = cui.scope_reserve(ui, "tree_table_menu", op, unwind_tree_table_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local node_p: foreign *int = nil
   do
@@ -3843,21 +3969,20 @@ function tree_table_menu(ui: cui.Context, id: string, body: function(), node: in
     node_p[0] = ((node or 0)) - 1
   end
   const r = ffi.cui_tree_table_menu_begin(raw, cui.cstr(raw, op, id), node_p)
-  cui.scope_opened(ui, e, r)
+  cui.scope_begun(ui, e, r, true)
   const node_r: integer = node_p[0] + 1
   if r then
     local ok = false
     do
-      const gen = cui.enter_scope(ui)
-      defer do
-        cui.leave_scope(ui, gen)
-        const ended = cui.scope_end(ui, "tree_table_menu", op)
-        ffi.cui_tree_table_menu_end(raw)
-        if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-      end
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
       body()
       ok = true
     end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_tree_table_menu_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
   end
   return r, node_r
 end

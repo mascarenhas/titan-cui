@@ -6,6 +6,30 @@
 local cui = import "cui.titan"
 local draw = import "cui.draw.titan"
 
+local function unwind_card_stack_end(ui: cui.Context)
+  ffi.cui_card_stack_end(cui.scope_raw(ui))
+end
+
+local function unwind_card_stack_item_end(ui: cui.Context)
+  ffi.cui_card_stack_item_end(cui.scope_raw(ui))
+end
+
+local function unwind_carousel_end(ui: cui.Context)
+  ffi.cui_carousel_end(cui.scope_raw(ui))
+end
+
+local function unwind_carousel_slide_end(ui: cui.Context)
+  ffi.cui_carousel_slide_end(cui.scope_raw(ui))
+end
+
+local function unwind_dock_end(ui: cui.Context)
+  ffi.cui_dock_end(cui.scope_raw(ui))
+end
+
+local function unwind_spotlight_end(ui: cui.Context)
+  ffi.cui_spotlight_end(cui.scope_raw(ui))
+end
+
 local record CarouselKeep
   const index_p: foreign *int
 end
@@ -211,14 +235,16 @@ end
 function begin_card_stack(ui: cui.Context, id: string, count: integer, width: cui.Size?, height: float?,
                           visible: integer?)
   const op = "social.card_stack"
-  const e = cui.scope_reserve(ui, "card_stack", op)
+  const e = cui.scope_reserve(ui, "card_stack", op, unwind_card_stack_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_card_stack_opts.new()
   if width ~= nil then o.width = cui.c_size(width) end
   if height ~= nil then o.height = height end
   if visible ~= nil then o.visible = visible end
   ffi.cui_card_stack_begin(raw, cui.cstr(raw, op, id), count, o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_card_stack`.
@@ -227,8 +253,11 @@ function end_card_stack(ui: cui.Context): integer
   const op = "social.card_stack"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "card_stack", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const r = ffi.cui_card_stack_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
   return r
 end
 
@@ -241,27 +270,28 @@ end
 function card_stack(ui: cui.Context, id: string, count: integer, body: function(), width: cui.Size?, height: float?,
                     visible: integer?): integer
   const op = "social.card_stack"
-  const e = cui.scope_reserve(ui, "card_stack", op)
+  const e = cui.scope_reserve(ui, "card_stack", op, unwind_card_stack_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_card_stack_opts.new()
   if width ~= nil then o.width = cui.c_size(width) end
   if height ~= nil then o.height = height end
   if visible ~= nil then o.visible = visible end
   ffi.cui_card_stack_begin(raw, cui.cstr(raw, op, id), count, o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local re: integer = 0
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "card_stack", op)
-      re = ffi.cui_card_stack_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  re = ffi.cui_card_stack_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
   return re
 end
 
@@ -270,10 +300,12 @@ end
 -- @cui_origin include/cui/cui.h::cui_card_stack_item_begin
 function begin_card_stack_item(ui: cui.Context, depth: integer)
   const op = "social.card_stack_item"
-  const e = cui.scope_reserve(ui, "card_stack_item", op)
+  const e = cui.scope_reserve(ui, "card_stack_item", op, unwind_card_stack_item_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_card_stack_item_begin(raw, depth)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_card_stack_item`.
@@ -282,30 +314,34 @@ function end_card_stack_item(ui: cui.Context)
   const op = "social.card_stack_item"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "card_stack_item", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_card_stack_item_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- The closure form of `begin_card_stack_item`/`end_card_stack_item`.
 -- @param body builds the scope's content
 function card_stack_item(ui: cui.Context, depth: integer, body: function())
   const op = "social.card_stack_item"
-  const e = cui.scope_reserve(ui, "card_stack_item", op)
+  const e = cui.scope_reserve(ui, "card_stack_item", op, unwind_card_stack_item_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_card_stack_item_begin(raw, depth)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "card_stack_item", op)
-      ffi.cui_card_stack_item_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_card_stack_item_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- Carousel: slides that you swipe, drag, scroll or page with the arrows and dots.
@@ -322,7 +358,9 @@ function begin_carousel(ui: cui.Context, id: string, count: integer, index: inte
                         auto_advance: float?, gap: float?, no_arrows: boolean, no_dots: boolean,
                         loop: boolean): boolean
   const op = "social.carousel"
-  const e = cui.scope_reserve(ui, "carousel", op)
+  const e = cui.scope_reserve(ui, "carousel", op, unwind_carousel_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local index_p: foreign *int = nil
   do
@@ -338,7 +376,7 @@ function begin_carousel(ui: cui.Context, id: string, count: integer, index: inte
   o.loop = loop
   e.targets[1] = CarouselKeep { index_p = index_p }
   const r = ffi.cui_carousel_begin(raw, cui.cstr(raw, op, id), count, index_p, o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
   return r
 end
 
@@ -349,10 +387,13 @@ function end_carousel(ui: cui.Context): integer
   const op = "social.carousel"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "carousel", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_carousel_end(raw)
+  cui.scope_ended(ui, e)
   const keep = e.targets[1] as CarouselKeep
   const index_r: integer = keep.index_p[0] + 1
-  cui.scope_finish(e, op)
+  cui.scope_finish(ui, e, op)
   return index_r
 end
 
@@ -371,7 +412,9 @@ function carousel(ui: cui.Context, id: string, count: integer, body: function(),
                   auto_advance: float?, gap: float?, no_arrows: boolean, no_dots: boolean,
                   loop: boolean): (boolean, integer)
   const op = "social.carousel"
-  const e = cui.scope_reserve(ui, "carousel", op)
+  const e = cui.scope_reserve(ui, "carousel", op, unwind_carousel_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local index_p: foreign *int = nil
   do
@@ -387,22 +430,21 @@ function carousel(ui: cui.Context, id: string, count: integer, body: function(),
   o.loop = loop
   e.targets[1] = CarouselKeep { index_p = index_p }
   const r = ffi.cui_carousel_begin(raw, cui.cstr(raw, op, id), count, index_p, o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local index_r: integer = 0
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "carousel", op)
-      ffi.cui_carousel_end(raw)
-      const keep = ended.targets[1] as CarouselKeep
-      index_r = keep.index_p[0] + 1
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_carousel_end(raw)
+  cui.scope_ended(ui, ended)
+  const keep = ended.targets[1] as CarouselKeep
+  index_r = keep.index_p[0] + 1
+  cui.scope_finish(ui, ended, op)
   return r, index_r
 end
 
@@ -411,10 +453,12 @@ end
 -- @cui_origin include/cui/cui.h::cui_carousel_slide_begin
 function begin_carousel_slide(ui: cui.Context)
   const op = "social.carousel_slide"
-  const e = cui.scope_reserve(ui, "carousel_slide", op)
+  const e = cui.scope_reserve(ui, "carousel_slide", op, unwind_carousel_slide_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_carousel_slide_begin(raw)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_carousel_slide`.
@@ -423,30 +467,34 @@ function end_carousel_slide(ui: cui.Context)
   const op = "social.carousel_slide"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "carousel_slide", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_carousel_slide_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- The closure form of `begin_carousel_slide`/`end_carousel_slide`.
 -- @param body builds the scope's content
 function carousel_slide(ui: cui.Context, body: function())
   const op = "social.carousel_slide"
-  const e = cui.scope_reserve(ui, "carousel_slide", op)
+  const e = cui.scope_reserve(ui, "carousel_slide", op, unwind_carousel_slide_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   ffi.cui_carousel_slide_begin(raw)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "carousel_slide", op)
-      ffi.cui_carousel_slide_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_carousel_slide_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- "Today"
@@ -628,13 +676,15 @@ end
 -- @cui_origin include/cui/cui.h::cui_dock_begin
 function begin_dock(ui: cui.Context, id: string, size: float?, magnify: float?)
   const op = "social.dock"
-  const e = cui.scope_reserve(ui, "dock", op)
+  const e = cui.scope_reserve(ui, "dock", op, unwind_dock_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_dock_opts.new()
   if size ~= nil then o.size = size end
   if magnify ~= nil then o.magnify = magnify end
   ffi.cui_dock_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_dock`.
@@ -643,8 +693,11 @@ function end_dock(ui: cui.Context)
   const op = "social.dock"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "dock", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_dock_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Dock: a row of icons that grow as the pointer passes, with labels and a dot under the running ones. The
@@ -654,25 +707,26 @@ end
 -- @param magnify how much the icon under the pointer grows, default 1.55
 function dock(ui: cui.Context, id: string, body: function(), size: float?, magnify: float?)
   const op = "social.dock"
-  const e = cui.scope_reserve(ui, "dock", op)
+  const e = cui.scope_reserve(ui, "dock", op, unwind_dock_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_dock_opts.new()
   if size ~= nil then o.size = size end
   if magnify ~= nil then o.magnify = magnify end
   ffi.cui_dock_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "dock", op)
-      ffi.cui_dock_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_dock_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- CUI component.
@@ -886,7 +940,9 @@ end
 function begin_spotlight(ui: cui.Context, id: string, width: cui.Size?, height: cui.Size?, pad: float?, gap: float?,
                          color: cui.Color?, beam: boolean)
   const op = "social.spotlight"
-  const e = cui.scope_reserve(ui, "spotlight", op)
+  const e = cui.scope_reserve(ui, "spotlight", op, unwind_spotlight_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_spotlight_opts.new()
   if width ~= nil then o.width = cui.c_size(width) end
@@ -896,7 +952,7 @@ function begin_spotlight(ui: cui.Context, id: string, width: cui.Size?, height: 
   if color ~= nil then o.color = cui.c_color(color) end
   o.beam = beam
   ffi.cui_spotlight_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, false)
 end
 
 --- Ends the scope opened by `begin_spotlight`.
@@ -905,8 +961,11 @@ function end_spotlight(ui: cui.Context)
   const op = "social.spotlight"
   const raw = cui.raw_of(ui)
   const e = cui.scope_end(ui, "spotlight", op)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   ffi.cui_spotlight_end(raw)
-  cui.scope_finish(e, op)
+  cui.scope_ended(ui, e)
+  cui.scope_finish(ui, e, op)
 end
 
 --- Spotlight card: a soft light follows the pointer across the card and lights the nearest stretch of its
@@ -921,7 +980,9 @@ end
 function spotlight(ui: cui.Context, id: string, body: function(), width: cui.Size?, height: cui.Size?, pad: float?,
                    gap: float?, color: cui.Color?, beam: boolean)
   const op = "social.spotlight"
-  const e = cui.scope_reserve(ui, "spotlight", op)
+  const e = cui.scope_reserve(ui, "spotlight", op, unwind_spotlight_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
   const raw = cui.raw_of(ui)
   local o = foreign cui_spotlight_opts.new()
   if width ~= nil then o.width = cui.c_size(width) end
@@ -931,19 +992,18 @@ function spotlight(ui: cui.Context, id: string, body: function(), width: cui.Siz
   if color ~= nil then o.color = cui.c_color(color) end
   o.beam = beam
   ffi.cui_spotlight_begin(raw, cui.cstr(raw, op, id), o)
-  cui.scope_opened(ui, e, true)
+  cui.scope_begun(ui, e, true, true)
   local ok = false
   do
-    const gen = cui.enter_scope(ui)
-    defer do
-      cui.leave_scope(ui, gen)
-      const ended = cui.scope_end(ui, "spotlight", op)
-      ffi.cui_spotlight_end(raw)
-      if ok then cui.scope_finish(ended, op) else cui.scope_release(ended) end
-    end
+    cui.scope_body_enter(ui)
+    defer cui.scope_body_exit(ui, serial, ok)
     body()
     ok = true
   end
+  const ended = cui.scope_end_managed(ui, serial, op)
+  ffi.cui_spotlight_end(raw)
+  cui.scope_ended(ui, ended)
+  cui.scope_finish(ui, ended, op)
 end
 
 --- CUI component.

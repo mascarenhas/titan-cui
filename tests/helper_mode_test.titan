@@ -119,3 +119,67 @@ function test_helper_failure_keeps_its_value_and_trace(_: test.Context)
   end
   test.assert(caught == false, "raise false comes back as false")
 end
+
+local function raised(sort: function()): value
+  do
+    sort()
+  catch
+    return error
+  end
+  return nil
+end
+
+local function links(nodes: {scopes.Node}): string
+  local s = ""
+  for i = 1, #nodes do s = s .. nodes[i].next_sibling .. "," end
+  return s
+end
+
+function test_a_comparator_that_changes_the_nodes_array_gets_no_copy_back(_: test.Context)
+  -- Growing: copy-back must never index past the storage C sorted.
+  const grown = siblings()
+  local op = operation_of(raised(function ()
+    scopes.tree_sort(grown, 0, function (a: integer, b: integer): integer
+      if #grown < 8 then grown[#grown + 1] = scopes.Node(-1, -1, -1, 0) end
+      return b - a
+    end)
+  end))
+  test.assert(op == "test.tree_sort", "a grown array is reported, got " .. op)
+  test.assert(#grown > 3 and grown[1].next_sibling == 1 and grown[2].next_sibling == 2 and grown[3].next_sibling == -1,
+    "nothing was copied back, got " .. links(grown))
+  -- Shrinking.
+  const shrunk = siblings()
+  op = operation_of(raised(function ()
+    scopes.tree_sort(shrunk, 0, function (a: integer, b: integer): integer
+      if #shrunk == 3 then shrunk[3] = nil end
+      return b - a
+    end)
+  end))
+  test.assert(op == "test.tree_sort", "a shrunk array is reported, got " .. op)
+  test.assert(links(shrunk) == "1,2,", "nothing was copied back, got " .. links(shrunk))
+  -- Same length, one element replaced: the replacement is never written, nor the others.
+  const swapped = siblings()
+  const fresh = scopes.Node(-1, -1, 7, 0)
+  op = operation_of(raised(function ()
+    scopes.tree_sort(swapped, 0, function (a: integer, b: integer): integer
+      swapped[2] = fresh
+      return b - a
+    end)
+  end))
+  test.assert(op == "test.tree_sort", "a replaced element is reported, got " .. op)
+  test.assert(fresh.next_sibling == 7 and links(swapped) == "1,7,-1,", "no write-back, got " .. links(swapped))
+  -- A failing comparator that also changed the array: its own error is primary.
+  const both = siblings()
+  const err = raised(function ()
+    scopes.tree_sort(both, 0, function (_a: integer, _b: integer): integer
+      both[#both + 1] = scopes.Node(-1, -1, -1, 0)
+      raise "compare failed"
+    end)
+  end)
+  test.assert(err == "compare failed", "the comparator's error wins over the borrow report")
+  -- The next call is clean.
+  const nodes = siblings()
+  const root = scopes.tree_sort(nodes, 0, function (a: integer, b: integer): integer return b - a end)
+  test.assert(order(nodes, root) == "321", "sorted descending, got " .. order(nodes, root))
+end
+

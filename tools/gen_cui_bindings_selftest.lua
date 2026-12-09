@@ -263,6 +263,12 @@ local CASES = {
     function(_, _, ov) ov.extent["cui_diff_compute.stats"] = nil end },
   { "single-record verdict without a cite", "overrides.extent[cui_diff_compute.stats]: `single = true` needs a cite",
     function(_, _, ov) ov.extent["cui_diff_compute.stats"].cite = nil end },
+  { "catalog enum entry deleted (P3C-7)", "enum constant CUI_ACCENT_VIOLET (cui_accent): in C but not in the catalog",
+    function(api)
+      local kept = {}
+      for _, v in ipairs(api.enums.cui_accent.values) do if v.name ~= "CUI_ACCENT_VIOLET" then kept[#kept + 1] = v end end
+      api.enums.cui_accent.values = kept
+    end },
   { "catalog/ABI mismatch (F16 `unsigned flags`)",
     "cui_diff_compute parameter 5: catalog name s, C name flags",
     function(api) api.functions.cui_diff_compute.params[5] = { name = "s", type = "unsigned flag" } end },
@@ -290,6 +296,9 @@ local CLASSES = {
   { "state type", "record LogBuffer" },
   { "C names in prose become Titan names", "`cui.FILL`, `cui.FIT`, `cui.px(n)` or `cui.pct(n)`" },
   { "helper comparison callback", "cui.compare_user(" },
+  { "helper borrow across the comparator", "if cui.helper_borrowed(1) ~= nil then" },
+  { "family unwinder", "local function unwind_" },
+  { "managed closure end by serial", "cui.scope_end_managed(ui, serial, op)" },
 }
 
 local function golden_text()
@@ -323,6 +332,54 @@ local function check_cases()
     for _, m in ipairs(msgs) do if m:find(w, 1, true) then hit = true end end
     if not hit then failed = failed + 1; io.stderr:write("selftest case \"import DAG\": missing \"", w, "\"\n") end
   end
+  -- per-view public paths (P3C-7): a sibling's edge never stands in for a view's own function,
+  -- and a symbol reached only through private helpers has no public path
+  local function path_errors(texts, specs, reached)
+    local blocks = {}
+    for _, path in ipairs(util.sorted_keys(texts)) do
+      for _, b in ipairs(coverage.function_blocks(texts[path])) do
+        b.module, b.target = coverage.module_of_path(path), coverage.target_of(path)
+        b.full = b.module .. "." .. b.name
+        blocks[#blocks + 1] = b
+      end
+    end
+    local perrs = util.errors()
+    coverage.view_paths(specs, coverage.prove(blocks), reached, perrs)
+    local list = {}
+    perrs.each(function(m) list[#list + 1] = m end)
+    return table.concat(list, "\n")
+  end
+  local vec = "function prop_vec2(ui: cui.Context): boolean\n  const raw = cui.raw_of(ui)\n  return %s\nend\n\n" ..
+    "function prop_vec3(ui: cui.Context): boolean\n  const raw = cui.raw_of(ui)\n  return ffi.cui_prop_vec_ex(raw, 3)\nend\n"
+  local vspecs = {
+    { name = "cui_prop_vec2", kind = "gen", class = "fixed_view", module = "cui.data", syms = { "cui_prop_vec_ex" },
+      fns = { "cui.data.prop_vec2" } },
+    { name = "cui_prop_vec3", kind = "gen", class = "fixed_view", module = "cui.data", syms = { "cui_prop_vec_ex" },
+      fns = { "cui.data.prop_vec3" } },
+  }
+  local app = "local function App:bounded_frame(): boolean\n  return ffi.cui_app_frame_wait(self.raw, 0) ~= 0\nend\n\n" ..
+    "function App:frame(): boolean\n  return %s\nend\n"
+  local aspecs = { { name = "cui_app_frame_wait", kind = "hand", class = "hand", module = "cui.app",
+                     syms = { "cui_app_frame_wait" } } }
+  local function native_only(_, target) return target == "native" end
+  local path_cases = {
+    { "sibling edge deleted", "view cui_prop_vec2: none of cui.data.prop_vec2 reaches cui_prop_vec_ex on native",
+      path_errors({ ["src/cui/data/data.titan"] = vec:format("true") }, vspecs, native_only) },
+    { "public-to-private path deleted", "hand view cui_app_frame_wait: cui_app_frame_wait is reached on native only through private functions",
+      path_errors({ ["src/cui/app/app.native.titan"] = app:format("true") }, aspecs, native_only) },
+  }
+  for _, pc in ipairs(path_cases) do
+    if not pc[3]:find(pc[2], 1, true) then
+      failed = failed + 1
+      io.stderr:write("selftest case \"", pc[1], "\": expected \"", pc[2], "\", got:\n", pc[3], "\n")
+    end
+  end
+  -- and the intact sources prove both
+  local intact = path_errors({ ["src/cui/data/data.titan"] = vec:format("ffi.cui_prop_vec_ex(raw, 2)"),
+                               ["src/cui/app/app.native.titan"] = app:format("self:bounded_frame()") },
+                             { vspecs[1], vspecs[2], aspecs[1] }, native_only)
+  if intact ~= "" then failed = failed + 1; io.stderr:write("selftest: intact paths reported:\n", intact, "\n") end
+
   -- determinism: two generations of the fixture are byte-identical
   local outs = {}
   for k = 1, 2 do
@@ -359,6 +416,7 @@ local function check_cases()
     { "typedefs", sum(cov.counts.typedefs), count(api.typedefs) },
     { "pages", sum(cov.counts.pages), count(api.pages) },
     { "categories", cov.counts.categories, #api.categories },
+    { "enum groups", sum(cov.counts.enums), count(abi.enums) },
     { "gaps", cov.counts.gaps, 0 },
   }
   for _, a in ipairs(arith) do
@@ -367,7 +425,7 @@ local function check_cases()
       io.stderr:write(string.format("selftest: coverage counts %d %s, the inputs have %d\n", a[2], a[1], a[3]))
     end
   end
-  return failed, #CASES + #want + 1 + #CLASSES + #arith
+  return failed, #CASES + #want + #path_cases + 1 + 1 + #CLASSES + #arith
 end
 
 ------------------------------------------------------------------------------------------ main
