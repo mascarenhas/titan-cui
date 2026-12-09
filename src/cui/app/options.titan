@@ -7,11 +7,14 @@
 --          async_poll_ms?, async_idle_ms?, backend?): App
 --   App:frame, run, ui, request_redraw, quit, close, is_closed, screenshot, size,
 --   set_size, set_title, is_software, backend, wake_mode, maximize, minimize, restore,
---   window_state, follow_system_theme, set_backdrop, file_dialog; open_url(url)
+--   window_state, follow_system_theme, set_backdrop, backdrop, backdrop_opacity,
+--   set_backdrop_opacity, custom_title_bar, set_custom_title_bar, set_position, placement,
+--   file_dialog; open_url(url)
 --
 -- Parameters with no meaning on a target are accepted and ignored there:
 -- `mount`/`overlay` natively, `min_width`/`backdrop`/`custom_title_bar`/`app_id`/`backend`
 -- on the browser; `async_poll_ms`/`async_idle_ms` apply only where `wake_mode()` is "n1".
+-- Window-only queries answer documented neutral values in the browser.
 
 -- App phases (design §8.1).
 local const PHASE_IDLE: integer = 0
@@ -39,6 +42,23 @@ record Screenshot
   const height: integer
   --- Pixel bytes, rows top to bottom.
   const rgba: string
+end
+
+--- A window's normal size and place (`App:placement`), also while it is maximized or minimized.
+record Placement
+  --- Left edge of the content in desktop coordinates (0 when `has_position` is false).
+  const x: integer
+  --- Top edge of the content in desktop coordinates (0 when `has_position` is false).
+  const y: integer
+  --- Normal width in logical points.
+  const width: integer
+  --- Normal height in logical points.
+  const height: integer
+  --- `app.WINDOW_MAXIMIZED` when it is or comes back maximized, else `app.WINDOW_NORMAL`
+  -- (or `app.WINDOW_MINIMIZED`).
+  const state: WindowState
+  --- False where the system picks the place (Wayland, the browser).
+  const has_position: boolean
 end
 
 -- Construction is private: a Screenshot always holds exactly width * height * 4 bytes.

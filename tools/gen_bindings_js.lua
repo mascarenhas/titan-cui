@@ -14,6 +14,7 @@
 --   cui.page      src/web/cui-page.d.ts      cui-page.bindings.mjs        trusted mount: container root + document
 --   cui.capture   src/web/cui-capture.d.ts   cui-capture.bindings.mjs     WebGL readPixels (screenshots)
 --   cui.clipboard src/web/cui-clipboard.d.ts cui-clipboard.bindings.mjs   Clipboard.writeText
+--   cui.hud       src/web/cui-hud.d.ts       cui-hud.bindings.mjs         a HUD's DOM hit target root
 --
 -- The presenter looks host roots up by the binding keys titan-dts-gen derives
 -- from the module and root names; this tool fails when a key it expects is
@@ -44,6 +45,8 @@ local MODULES = {
   { module = "cui.capture", input = "src/web/cui-capture.d.ts", output = "cui-capture.bindings.mjs", keys = {} },
   { module = "cui.clipboard", input = "src/web/cui-clipboard.d.ts", output = "cui-clipboard.bindings.mjs",
     keys = { "__dts_cui_2eclipboard_root_clipboard" } },
+  { module = "cui.hud", input = "src/web/cui-hud.d.ts", output = "cui-hud.bindings.mjs",
+    keys = { "__dts_cui_2ehud_root_hudtarget" } },
 }
 
 local OUT_DIR = "gen/browser"

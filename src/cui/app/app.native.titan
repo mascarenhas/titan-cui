@@ -724,6 +724,64 @@ function App:set_backdrop(backdrop: WindowBackdrop): boolean
   return ffi.cui_app_set_backdrop(self:live("App:set_backdrop"), backdrop)
 end
 
+--- The window material in use, after any platform fallback (`app.BACKDROP_*`).
+-- @cui_origin include/cui/cui_app.h::cui_app_backdrop
+function App:backdrop(): WindowBackdrop
+  return ffi.cui_app_backdrop(self:live("App:backdrop"))
+end
+
+--- Opacity of `app.BACKDROP_TRANSLUCENT`'s background: 0 transparent to 255 opaque.
+-- @cui_origin include/cui/cui_app.h::cui_app_backdrop_opacity
+function App:backdrop_opacity(): integer
+  return ffi.cui_app_backdrop_opacity(self:live("App:backdrop_opacity"))
+end
+
+--- Set the opacity of the translucent background (not the controls), also for a later switch
+-- to `app.BACKDROP_TRANSLUCENT`.
+-- @param opacity 0 (transparent) to 255 (opaque).
+-- @cui_origin include/cui/cui_app.h::cui_app_set_backdrop_opacity
+function App:set_backdrop_opacity(opacity: integer)
+  const raw = self:live("App:set_backdrop_opacity")
+  if opacity < 0 or opacity > 255 then
+    raise cui.Error { operation = "app.set_backdrop_opacity", message = "opacity must be between 0 and 255, got "
+      .. opacity }
+  end
+  ffi.cui_app_set_backdrop_opacity(raw, opacity)
+end
+
+--- Whether the app draws its own title bar.
+-- @cui_origin include/cui/cui_app.h::cui_app_custom_title_bar
+function App:custom_title_bar(): boolean
+  return ffi.cui_app_custom_title_bar(self:live("App:custom_title_bar"))
+end
+
+--- Switch between the system's and a custom title bar on the existing window (Windows only).
+-- @return True on success; false where unsupported.
+-- @cui_origin include/cui/cui_app.h::cui_app_set_custom_title_bar
+function App:set_custom_title_bar(custom: boolean): boolean
+  return ffi.cui_app_set_custom_title_bar(self:live("App:set_custom_title_bar"), custom)
+end
+
+--- Move the window so its content's top-left is at (x, y) in desktop coordinates; nothing
+-- happens where windows cannot place themselves (Wayland).
+-- @cui_origin include/cui/cui_app.h::cui_app_set_position
+function App:set_position(x: integer, y: integer)
+  const raw = self:live("App:set_position")
+  if x < -2147483648 or x > 2147483647 or y < -2147483648 or y > 2147483647 then
+    raise cui.Error { operation = "app.set_position", message = "position " .. x .. ", " .. y .. " does not fit a C int" }
+  end
+  ffi.cui_app_set_position(raw, x, y)
+end
+
+--- The window's normal size and place, also while maximized or minimized (save it at close).
+-- @cui_origin include/cui/cui_app.h::cui_app_placement
+function App:placement(): Placement
+  const raw = self:live("App:placement")
+  local out = foreign cui_window_placement.new()
+  ffi.cui_app_placement(raw, out)
+  return Placement(out.x, out.y, out.width, out.height, out.state, out.has_position)
+end
+
 local const DIALOG_PATH_CAP: integer = 4096
 
 --- Native file dialog (blocks until the user answers; the input hook sees the focus change).

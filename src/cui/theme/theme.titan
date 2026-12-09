@@ -2,6 +2,7 @@
 -- Every function here works between frames as well as inside one.
 -- @module cui.theme
 local cui = import "cui.titan"
+local str = import "string"
 
 --- Switch between `cui.THEME_LIGHT` and `cui.THEME_DARK` (animated).
 -- @cui_origin include/cui/cui.h::cui_set_theme
@@ -118,6 +119,20 @@ end
 -- @cui_origin include/cui/cui.h::cui_font_add_fallback
 function add_font_fallback(ui: cui.Context, font: integer, fallback: integer)
   ffi.cui_font_add_fallback(cui.raw_live(ui), font, fallback)
+end
+
+--- Use an emoji font from bytes (bitmap sbix or CBDT, layered COLR version 0, or a plain
+-- outline font for one-color emoji; CUI copies them), replacing any emoji font loaded before.
+-- @return True when the font loaded.
+-- @cui_origin include/cui/cui.h::cui_emoji_font_load_memory
+function load_emoji_font(ui: cui.Context, data: string): boolean
+  return ffi.cui_emoji_font_load_memory(cui.raw_live(ui), data, #data, true)
+end
+
+--- Whether the emoji font (or the platform) can draw `text`, one emoji sequence in UTF-8.
+-- @cui_origin include/cui/cui.h::cui_emoji_supported
+function emoji_supported(ui: cui.Context, text: string): boolean
+  return ffi.cui_emoji_supported(cui.raw_live(ui), text, #text)
 end
 
 --- Borrowed view of the active theme; edits apply on the next frame.
@@ -261,4 +276,135 @@ end
 --- Set the user text scale multiplier.
 function Theme:set_font_scale(v: float)
   ffi.cui_theme_get(cui.raw_live(self.ui)).font_scale = v
+end
+
+-- Localized strings -----------------------------------------------------------
+
+--- Text the date pickers, calendars, gantt, calendar heatmap and file browser show (CUI's
+-- `cui_strings`), for another language. Every field is optional; a nil field keeps CUI's
+-- English text. Lists must hold exactly 12 (months) or 7 (weekdays, Monday first) entries.
+-- A component's own option (such as a calendar's month names) wins over this table.
+record Strings
+  --- "January" ... "December".
+  month: {string}?
+  --- "Jan" ... "Dec".
+  month_short: {string}?
+  --- "Monday" ... "Sunday".
+  weekday: {string}?
+  --- "Mon" ... "Sun".
+  weekday_short: {string}?
+  --- "Mo" ... "Su".
+  weekday_min: {string}?
+  --- "Today".
+  today: string?
+end
+
+-- The table CUI keeps and reads every frame, with every string in one blob it points into:
+-- independent of the caller's Strings, rooted by the Context while installed and until the
+-- frame-end barrier after it was replaced (S-R, design §4.6).
+local record StringsSnapshot
+  local const table: owned *cui_strings
+  local const blob: owned char[]
+end
+
+local foreign function text_at(blob: *char, offset: size_t): *char
+  return blob + offset
+end
+
+local function list_bytes(op: string, what: string, items: {string}?, n: integer): integer
+  if items == nil then return 0 end
+  if #items ~= n then cui.fail(op, what .. " must have " .. n .. " entries (got " .. #items .. ")") end
+  local total = 0
+  for i = 1, n do
+    const s = items[i]
+    if str.find(s, "\0", 1, true) ~= nil then cui.fail(op, what .. " entry " .. i .. " contains a NUL byte") end
+    total = total + #s + 1
+  end
+  return total
+end
+
+-- Copies `s` into the blob at `offset` (zeroed, so the NUL is already there).
+local function put(blob: foreign *char, offset: integer, s: string): foreign *char
+  const p = text_at(blob, offset)
+  if #s > 0 then ffi.memcpy(p, s, #s) end
+  return p
+end
+
+local function snapshot_of(op: string, s: Strings): StringsSnapshot
+  local size = list_bytes(op, "month", s.month, 12) + list_bytes(op, "month_short", s.month_short, 12)
+    + list_bytes(op, "weekday", s.weekday, 7) + list_bytes(op, "weekday_short", s.weekday_short, 7)
+    + list_bytes(op, "weekday_min", s.weekday_min, 7)
+  const today? = s.today
+  if today ~= nil then
+    if str.find(today, "\0", 1, true) ~= nil then cui.fail(op, "today contains a NUL byte") end
+    size = size + #today + 1
+  end
+  const table: owned *cui_strings = foreign cui_strings.new()
+  const blob: owned char[] = foreign char.new_array(size + 1)
+  local at = 0
+  const month? = s.month
+  if month ~= nil then
+    for i = 1, 12 do table.month[i - 1] = put(blob, at, month[i]); at = at + #month[i] + 1 end
+  end
+  const month_short? = s.month_short
+  if month_short ~= nil then
+    for i = 1, 12 do table.month_short[i - 1] = put(blob, at, month_short[i]); at = at + #month_short[i] + 1 end
+  end
+  const weekday? = s.weekday
+  if weekday ~= nil then
+    for i = 1, 7 do table.weekday[i - 1] = put(blob, at, weekday[i]); at = at + #weekday[i] + 1 end
+  end
+  const weekday_short? = s.weekday_short
+  if weekday_short ~= nil then
+    for i = 1, 7 do table.weekday_short[i - 1] = put(blob, at, weekday_short[i]); at = at + #weekday_short[i] + 1 end
+  end
+  const weekday_min? = s.weekday_min
+  if weekday_min ~= nil then
+    for i = 1, 7 do table.weekday_min[i - 1] = put(blob, at, weekday_min[i]); at = at + #weekday_min[i] + 1 end
+  end
+  if today ~= nil then table.today = put(blob, at, today) end
+  return { table = table, blob = blob }
+end
+
+--- Install `strings` for every component of `ui` (nil restores English). CUI keeps a copy
+-- made here, so later changes to `strings` have no effect until the next call.
+-- @cui_origin include/cui/cui.h::cui_set_strings
+function set_strings(ui: cui.Context, strings: Strings?)
+  const op = "theme.set_strings"
+  const raw = cui.raw_live(ui)
+  local snap: StringsSnapshot? = nil
+  if strings ~= nil then snap = snapshot_of(op, strings) end
+  -- Retain the table CUI holds now before CUI lets it go (the append is the last step that can
+  -- raise), then publish the new one and root it with no allocation in between (binding
+  -- addendum §5). The old one stays rooted until the next frame-end barrier.
+  const retired = ui.retired_strings
+  retired[#retired + 1] = ui.strings_owner
+  if snap ~= nil then
+    ffi.cui_set_strings(raw, snap.table)
+  else
+    ffi.cui_set_strings(raw, nil)
+  end
+  ui.strings_owner = snap
+end
+
+local function list_of(entries: foreign const *(const *char), n: integer): {string}?
+  if entries[0] == nil then return nil end
+  const out: {string} = {}
+  for i = 1, n do
+    const p = entries[i - 1]
+    if p == nil then out[i] = "" else out[i] = p as string end
+  end
+  return out
+end
+
+--- The strings installed with `set_strings`, read back from CUI.
+-- @return A copy, or nil when CUI uses English.
+-- @cui_origin include/cui/cui.h::cui_get_strings
+function strings(ui: cui.Context): Strings?
+  const t = ffi.cui_get_strings(cui.raw_live(ui))
+  if t == nil then return nil end
+  local today: string? = nil
+  if t.today ~= nil then today = t.today as string end
+  return { month = list_of(t.month, 12), month_short = list_of(t.month_short, 12), weekday = list_of(t.weekday, 7),
+           weekday_short = list_of(t.weekday_short, 7), weekday_min = list_of(t.weekday_min, 7), today = today }
 end

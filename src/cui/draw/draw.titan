@@ -96,6 +96,23 @@ function Image:close()
   if not self.ui:is_closed() then cui.queue_texture(self.ui, self.tex) end
 end
 
+--- The C texture of `img` for a widget call on `ui` (I-2; generated modules reach it through
+-- `import "cui.draw.titan"`). Raises `image.context` when `img` belongs to another Context (two
+-- contexts may hand out equal texture ids), `image.closed` once it was closed before this frame,
+-- and `image.lost` when it was lost with the browser's WebGL context. Roots `img` until the
+-- frame ends, so the texture outlives every draw command that names it.
+local function texture_of(ui: cui.Context, img: Image, op: string): foreign cui_texture
+  if img.ui ~= ui then cui.fail("image.context", op .. ": the Image belongs to another Context") end
+  if ui:is_closed() or (img.closed and img.closed_gen ~= cui.frame_generation(ui)) then
+    cui.fail("image.closed", op .. ": Image used after close")
+  end
+  if img.tex < cui.first_live_texture(ui) then
+    cui.fail("image.lost", op .. ": the Image was lost with the WebGL context (create a new one)")
+  end
+  cui.keep_for_frame(ui, img)
+  return img.tex
+end
+
 -- Canvas ----------------------------------------------------------------------
 
 --- Interaction with a canvas, measured on its previous-frame rectangle.
@@ -154,7 +171,7 @@ function canvas(ui: cui.Context, id: string, width: cui.Size, height: cui.Size,
   local o = foreign cui_canvas_opts.new()
   o.focusable = focusable
   o.component_input = component_input
-  const key = cui.cstr(raw, id)
+  const key = cui.cstr(raw, "draw.canvas", id)
   if paint == nil then
     return result_of(ffi.cui_canvas_ex(raw, key, cui.c_size(width), cui.c_size(height), nil, nil, 0, o))
   end
@@ -164,6 +181,54 @@ function canvas(ui: cui.Context, id: string, width: cui.Size, height: cui.Size,
     paint(d, w, h)
   end
   return result_of(cui.canvas_call(ui, key, cui.c_size(width), cui.c_size(height), adapter, o))
+end
+
+-- Custom components -----------------------------------------------------------
+
+--- A value that moves toward `target` (smoothly, without overshoot) and requests frames while
+-- moving; reduced motion snaps. State is kept per `id` (from `ui:make_id`).
+-- @return The current value.
+-- @cui_origin include/cui/cui.h::cui_animate
+function animate(ui: cui.Context, id: integer, target: float): float
+  return ffi.cui_animate(cui.raw_live(ui), id, target)
+end
+
+--- A spring toward `target`: `duration` in seconds, `bounce` 0 (none) to 1.
+-- @return The current value.
+-- @cui_origin include/cui/cui.h::cui_animate_spring
+function animate_spring(ui: cui.Context, id: integer, target: float, duration: float, bounce: float): float
+  return ffi.cui_animate_spring(cui.raw_live(ui), id, target, duration, bounce)
+end
+
+--- Whether component `id` (a canvas with `component_input`) can take input, from the latest
+-- completed frame: call it after `end_frame` or before building components in the next frame.
+-- @cui_origin include/cui/cui.h::cui_component_has_input
+function component_has_input(ui: cui.Context, id: integer): boolean
+  return ffi.cui_component_has_input(cui.raw_live(ui), id)
+end
+
+--- Request keyboard focus for a canvas with `component_input` (the last request of a frame
+-- wins at its end).
+-- @cui_origin include/cui/cui.h::cui_request_component_focus
+function request_component_focus(ui: cui.Context, id: integer)
+  ffi.cui_request_component_focus(cui.raw_live(ui), id)
+end
+
+--- Whether `id` has keyboard focus with its focus ring showing (for a painter).
+-- @cui_origin include/cui/cui.h::cui_focus_visible
+function focus_visible(ui: cui.Context, id: integer): boolean
+  return ffi.cui_focus_visible(cui.raw_live(ui), id)
+end
+
+--- The wheel aimed at a `DrawList:wheel_region` with this `id` this frame, in lines (+y up),
+-- consumed (call it once per frame, in the scope the canvas was built in).
+-- @return The scroll delta, or nil when no wheel came.
+-- @cui_origin include/cui/cui.h::cui_wheel_take
+function wheel_take(ui: cui.Context, id: integer): cui.Vec2?
+  const raw = cui.raw_of(ui)
+  local delta = foreign cui_vec2.new()
+  if ffi.cui_wheel_take(raw, id, delta) then return cui.Vec2(delta.x, delta.y) end
+  return nil
 end
 
 -- Drawing ---------------------------------------------------------------------
@@ -352,4 +417,13 @@ function DrawList:pop_clip()
   if self.clips == 0 then cui.fail("draw.clip", "DrawList:pop_clip without a matching push_clip") end
   ffi.cui_pop_clip(raw)
   self.clips = self.clips - 1
+end
+
+--- Make a rectangle of this canvas take the wheel (zoom, pan, scroll what it draws) instead of
+-- an enclosing scroll area; read it next frame with `draw.wheel_take(ui, id)`. Give it an id of
+-- its own, not the canvas's. Like every hit area, it uses the rectangle painted last frame.
+-- @cui_origin include/cui/cui.h::cui_wheel_region
+function DrawList:wheel_region(id: integer, x: float, y: float, w: float, h: float)
+  const raw = self:check()
+  ffi.cui_wheel_region(raw, id, self:rect_at(x, y, w, h))
 end

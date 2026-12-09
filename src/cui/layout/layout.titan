@@ -7,6 +7,11 @@ local cui = import "cui.titan"
 local const BOX: integer = 0
 local const ROW: integer = 1
 local const COLUMN: integer = 2
+local const BOX_OPS: {string} = { "layout.box", "layout.row", "layout.column" }
+
+-- Every container is a scope family on the Context's scope stack (design §4.13): its end must
+-- match the innermost open scope (`scope.mismatch`), and a frame cannot end while one is open
+-- (`scope.unbalanced`). `box`, `row` and `column` are one family (all end with `cui_box_end`).
 
 local function open_box(kind: integer, ui: cui.Context, id: string?, dir: cui.Dir?, width: cui.Size?, height: cui.Size?,
                         min_width: float?, max_width: float?, min_height: float?, max_height: float?,
@@ -17,9 +22,11 @@ local function open_box(kind: integer, ui: cui.Context, id: string?, dir: cui.Di
                         radius_tr: float?, radius_br: float?, radius_bl: float?, elevation: cui.Elevation?,
                         scroll_x: boolean, scroll_y: boolean, clip: boolean, opacity: float?,
                         direction: cui.Direction?): integer
+  const op = BOX_OPS[kind + 1]
+  const e = cui.scope_reserve(ui, "box", op)
   const raw = cui.raw_of(ui)
   local o = foreign cui_box.new()
-  if id ~= nil then o.id = cui.cstr(raw, id) end
+  if id ~= nil then o.id = cui.cstr(raw, op, id) end
   if dir ~= nil then o.dir = dir end
   if width ~= nil then o.width = cui.c_size(width) end
   if height ~= nil then o.height = cui.c_size(height) end
@@ -54,9 +61,16 @@ local function open_box(kind: integer, ui: cui.Context, id: string?, dir: cui.Di
   o.clip = clip
   if opacity ~= nil then o.opacity = opacity end
   if direction ~= nil then o.direction = direction end
-  if kind == ROW then return ffi.cui_row_begin(raw, o) end
-  if kind == COLUMN then return ffi.cui_column_begin(raw, o) end
-  return ffi.cui_box_begin(raw, o)
+  local box_id: integer
+  if kind == ROW then
+    box_id = ffi.cui_row_begin(raw, o)
+  elseif kind == COLUMN then
+    box_id = ffi.cui_column_begin(raw, o)
+  else
+    box_id = ffi.cui_box_begin(raw, o)
+  end
+  cui.scope_opened(ui, e, true)
+  return box_id
 end
 
 --- Open a box (direction from `dir`, default column). Pair with `end_box`.
@@ -77,7 +91,10 @@ end
 
 --- Close the innermost box, row, or column.
 function end_box(ui: cui.Context)
-  ffi.cui_box_end(cui.raw_of(ui))
+  const raw = cui.raw_of(ui)
+  const e = cui.scope_end(ui, "box", "layout.end_box")
+  ffi.cui_box_end(raw)
+  cui.scope_finish(e, "layout.end_box")
 end
 
 --- Box around `body`.
@@ -122,7 +139,10 @@ end
 
 --- Close the innermost row (`cui_box_end`).
 function end_row(ui: cui.Context)
-  ffi.cui_box_end(cui.raw_of(ui))
+  const raw = cui.raw_of(ui)
+  const e = cui.scope_end(ui, "box", "layout.end_row")
+  ffi.cui_box_end(raw)
+  cui.scope_finish(e, "layout.end_row")
 end
 
 --- Row around `body`.
@@ -167,7 +187,10 @@ end
 
 --- Close the innermost column (`cui_box_end`).
 function end_column(ui: cui.Context)
-  ffi.cui_box_end(cui.raw_of(ui))
+  const raw = cui.raw_of(ui)
+  const e = cui.scope_end(ui, "box", "layout.end_column")
+  ffi.cui_box_end(raw)
+  cui.scope_finish(e, "layout.end_column")
 end
 
 --- Column around `body`.
@@ -199,9 +222,10 @@ end
 function begin_card(ui: cui.Context, id: string?, width: cui.Size?, height: cui.Size?, min_width: float?,
                     max_width: float?, pad: float?, pad_x: float?, pad_y: float?, gap: float?, dir: cui.Dir?,
                     align: cui.Align?, wrap: boolean, hoverable: boolean, muted: boolean, selected: boolean): boolean
+  const e = cui.scope_reserve(ui, "card", "layout.card")
   const raw = cui.raw_of(ui)
   local o = foreign cui_card_opts.new()
-  if id ~= nil then o.id = cui.cstr(raw, id) end
+  if id ~= nil then o.id = cui.cstr(raw, "layout.card", id) end
   if width ~= nil then o.width = cui.c_size(width) end
   if height ~= nil then o.height = cui.c_size(height) end
   if min_width ~= nil then o.min_width = min_width end
@@ -216,12 +240,17 @@ function begin_card(ui: cui.Context, id: string?, width: cui.Size?, height: cui.
   o.hoverable = hoverable
   o.muted = muted
   o.selected = selected
-  return ffi.cui_card_begin(raw, o)
+  const clicked = ffi.cui_card_begin(raw, o)
+  cui.scope_opened(ui, e, true)
+  return clicked
 end
 
 --- Close the innermost card.
 function end_card(ui: cui.Context)
-  ffi.cui_card_end(cui.raw_of(ui))
+  const raw = cui.raw_of(ui)
+  const e = cui.scope_end(ui, "card", "layout.end_card")
+  ffi.cui_card_end(raw)
+  cui.scope_finish(e, "layout.end_card")
 end
 
 --- Card around `body`.
@@ -243,9 +272,10 @@ end
 --- Open a scroll area with smooth scrolling and overlay scrollbars. Pair with `end_scroll`.
 function begin_scroll(ui: cui.Context, id: string?, width: cui.Size?, height: cui.Size?, horizontal: boolean,
                       pad: float?, gap: float?, fade_edges: boolean, fade_color: cui.Color?)
+  const e = cui.scope_reserve(ui, "scroll", "layout.scroll")
   const raw = cui.raw_of(ui)
   local o = foreign cui_scroll_opts.new()
-  if id ~= nil then o.id = cui.cstr(raw, id) end
+  if id ~= nil then o.id = cui.cstr(raw, "layout.scroll", id) end
   if width ~= nil then o.width = cui.c_size(width) end
   if height ~= nil then o.height = cui.c_size(height) end
   o.horizontal = horizontal
@@ -254,11 +284,15 @@ function begin_scroll(ui: cui.Context, id: string?, width: cui.Size?, height: cu
   o.fade_edges = fade_edges
   if fade_color ~= nil then o.fade_color = cui.c_color(fade_color) end
   ffi.cui_scroll_begin(raw, o)
+  cui.scope_opened(ui, e, true)
 end
 
 --- Close the innermost scroll area.
 function end_scroll(ui: cui.Context)
-  ffi.cui_scroll_end(cui.raw_of(ui))
+  const raw = cui.raw_of(ui)
+  const e = cui.scope_end(ui, "scroll", "layout.end_scroll")
+  ffi.cui_scroll_end(raw)
+  cui.scope_finish(e, "layout.end_scroll")
 end
 
 --- Scroll area around `body`.
@@ -290,6 +324,7 @@ end
 -- ratio only inside cui_split_begin (cui_widgets.c:1435-1439).
 local function open_split(ui: cui.Context, id: string, ratio: float?, ratio_cell: cui.Float?, vertical: boolean,
                           min_first: float?, min_second: float?, width: cui.Size?, height: cui.Size?): foreign *float
+  const e = cui.scope_reserve(ui, "split", "layout.split")
   const raw = cui.raw_of(ui)
   if ratio ~= nil and ratio_cell ~= nil then cui.fail("layout.split", "pass ratio or ratio_cell, not both") end
   local o = foreign cui_split_opts.new()
@@ -303,12 +338,11 @@ local function open_split(ui: cui.Context, id: string, ratio: float?, ratio_cell
     cui.keep_for_frame(ui, ratio_cell)
     slot = ratio_cell.cell
   else
-    const mem = ffi.cui_frame_alloc(raw, foreign float.sizeof)
-    if mem == nil then cui.fail("frame.arena", "CUI frame arena exhausted") end
-    slot = mem as foreign *float
+    slot = cui.arena_alloc(raw, foreign float.sizeof) as foreign *float
     slot[0] = ratio or 0.0
   end
-  ffi.cui_split_begin(raw, cui.cstr(raw, id), slot, o)
+  ffi.cui_split_begin(raw, cui.cstr(raw, "layout.split", id), slot, o)
+  cui.scope_opened(ui, e, true)
   return slot
 end
 
@@ -324,12 +358,17 @@ end
 
 --- Move to the second pane of the innermost split.
 function split_next(ui: cui.Context)
-  ffi.cui_split_next(cui.raw_of(ui))
+  const raw = cui.raw_of(ui)
+  cui.scope_check(ui, "split", "layout.split_next")
+  ffi.cui_split_next(raw)
 end
 
 --- Close the innermost split.
 function end_split(ui: cui.Context)
-  ffi.cui_split_end(cui.raw_of(ui))
+  const raw = cui.raw_of(ui)
+  const e = cui.scope_end(ui, "split", "layout.end_split")
+  ffi.cui_split_end(raw)
+  cui.scope_finish(e, "layout.end_split")
 end
 
 --- Split view with two panes.
@@ -355,10 +394,13 @@ end
 -- @return First and last visible rows, 1-based inclusive (first > last when none).
 function begin_virtual_list(ui: cui.Context, id: string, count: integer, row_height: float,
                             height: cui.Size): (integer, integer)
+  const e = cui.scope_reserve(ui, "virtual_list", "layout.virtual_list")
   const raw = cui.raw_of(ui)
   local first: foreign int = 0
   local last: foreign int = 0
-  ffi.cui_virtual_list_begin(raw, cui.cstr(raw, id), count, row_height, cui.c_size(height), first, last)
+  ffi.cui_virtual_list_begin(raw, cui.cstr(raw, "layout.virtual_list", id), count, row_height, cui.c_size(height),
+    first, last)
+  cui.scope_opened(ui, e, true)
   const f: integer = first
   const l: integer = last
   return f + 1, l
@@ -366,7 +408,10 @@ end
 
 --- Close the innermost virtual list.
 function end_virtual_list(ui: cui.Context)
-  ffi.cui_virtual_list_end(cui.raw_of(ui))
+  const raw = cui.raw_of(ui)
+  const e = cui.scope_end(ui, "virtual_list", "layout.end_virtual_list")
+  ffi.cui_virtual_list_end(raw)
+  cui.scope_finish(e, "layout.end_virtual_list")
 end
 
 --- Virtual list calling `body(i)` for each visible row inside an integer id scope.

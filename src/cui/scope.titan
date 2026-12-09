@@ -1,0 +1,224 @@
+-- Typed scope stack of a Context (design §4.13, binding addendum §3). Provider-private; the
+-- generated scope families and the hand layout families use it through `import "cui.titan"`.
+--
+-- Every begin/end family (both spellings) runs this protocol:
+--
+--   begin:  e = scope_reserve(ui, family, op)   -- after raw_of; may raise; NOT pushed yet
+--           validate, marshal, scope_borrow(...) -- may raise: nothing to undo
+--           host_begin(ui); r = <C begin>        -- through its adapter when callback-capable
+--           scope_opened(ui, e, opened)          -- never raises; pushes, or releases on false
+--           if latched(ui) then (if opened: <C end> once; scope_abort(ui, e)) rethrow(ui) end
+--   end:    e = scope_end(ui, family, op)        -- after raw_of; raises scope.mismatch (no C end)
+--           host_begin(ui); p = <C end>          -- exactly once; its errors are latched
+--           copy back (scope_borrowed for each borrow); materialize the payload
+--           scope_finish(e, op)                  -- releases; raises a borrow violation
+--           rethrow(ui)                          -- the first latched callback error, once
+--
+-- A frame cannot end, capture or close while an entry is open (`scope.unbalanced`).
+
+local const MAX_SCOPE_DEPTH: integer = 64
+
+local const SCOPE_FREE: integer = 0
+local const SCOPE_PENDING: integer = 1
+local const SCOPE_OPEN: integer = 2
+local const SCOPE_ENDED: integer = 3
+
+--- One open (or reserved) scope of a Context. Generated end code reads `slot` and `targets`,
+-- which its begin filled; everything else belongs to the protocol functions.
+local record ScopeEntry
+  local family: string
+  local op: string
+  local frame_gen: integer
+  local state: integer
+  local slot: foreign *void               -- frame-arena storage captured at begin (generated)
+  local const targets: {value}            -- copy-back targets captured at begin (generated)
+  local const borrowed: {value}           -- writable borrows, in registration order
+  local const borrowed_what: {string}
+  local const borrowed_len: {integer}
+  local const borrowed_first: {integer}   -- first slot of the borrow's element snapshot in `elems`
+  local const elems: {value}              -- element identities at registration
+  local broken: string?                   -- first borrow violation found at end
+end
+
+local function new_entry(): ScopeEntry
+  return { family = "", op = "", frame_gen = 0, state = SCOPE_FREE, slot = nil, targets = {}, borrowed = {},
+           borrowed_what = {}, borrowed_len = {}, borrowed_first = {}, elems = {}, broken = nil }
+end
+
+-- Clears in place (Titan Arrays never shrink their storage): allocation-free, never raises.
+local function scope_release(e: ScopeEntry)
+  const targets = e.targets
+  for i = #targets, 1, -1 do targets[i] = nil end
+  const borrowed = e.borrowed
+  const n = #borrowed
+  const elems = e.elems
+  for k = n, 1, -1 do
+    const first = e.borrowed_first[k]
+    for i = first + e.borrowed_len[k] - 1, first, -1 do elems[i] = nil end
+    borrowed[k] = nil
+    e.borrowed_what[k] = nil
+    e.borrowed_len[k] = nil
+    e.borrowed_first[k] = nil
+  end
+  e.slot = nil
+  e.broken = nil
+  e.state = SCOPE_FREE
+end
+
+--- Reserve the entry of a family begin (§4.13 step 1): call it after `raw_of` and before
+-- validating, marshalling or `scope_borrow`. The entry is not on the stack until
+-- `scope_opened`, so a raise before C begin needs no cleanup (the next reserve reuses it).
+-- Raises `scope.depth` beyond 64 open scopes (and the `raw_of` errors); allocates only the
+-- first time a depth is reached.
+local function scope_reserve(ui: Context, family: string, op: string): ScopeEntry
+  raw_of(ui)
+  const depth = ui.scope_depth
+  if depth >= MAX_SCOPE_DEPTH then
+    fail("scope.depth", op .. ": more than " .. MAX_SCOPE_DEPTH .. " scopes are open")
+  end
+  const entries = ui.scope_entries
+  const found? = entries[depth + 1]
+  local e: ScopeEntry
+  if found == nil then
+    e = new_entry()
+    entries[depth + 1] = e
+  else
+    e = found
+    scope_release(e)
+  end
+  e.family = family
+  e.op = op
+  e.frame_gen = ui.frame_gen
+  e.state = SCOPE_PENDING
+  return e
+end
+
+local function borrows(e: ScopeEntry, items: {value}): boolean
+  const borrowed = e.borrowed
+  for k = 1, #borrowed do
+    if borrowed[k] == items then return true end
+  end
+  return false
+end
+
+--- Register a writable borrow of `items` on the pending entry `e` (binding addendum §3.2): C may
+-- write its elements until the family's end, which copies them back into this array object.
+-- Raises `operation` when an open scope of this Context, or `e` itself, already borrows the
+-- same array. Snapshots the length and the identity of every element. Allocates only to grow
+-- the entry's reused snapshot storage.
+local function scope_borrow(ui: Context, e: ScopeEntry, operation: string, what: string, items: {value})
+  if e.state ~= SCOPE_PENDING then fail(operation, "scope_borrow outside a pending begin") end
+  const entries = ui.scope_entries
+  for d = 1, ui.scope_depth do
+    const open = entries[d]
+    if borrows(open, items) then
+      fail(operation, what .. " is already borrowed by an open " .. open.family .. " scope")
+    end
+  end
+  if borrows(e, items) then fail(operation, what .. " is borrowed twice by this call") end
+  const k = #e.borrowed + 1
+  local first = 1
+  if k > 1 then first = e.borrowed_first[k - 1] + e.borrowed_len[k - 1] end
+  const n = #items
+  const elems = e.elems
+  for i = 1, n do elems[first + i - 1] = items[i] end
+  e.borrowed[k] = items
+  e.borrowed_what[k] = what
+  e.borrowed_len[k] = n
+  e.borrowed_first[k] = first
+end
+
+--- After C begin returned (allocation-free, never raises): `opened` pushes the reserved entry;
+-- false (an `if_true` family refused admission) releases it, and C end must not run.
+local function scope_opened(ui: Context, e: ScopeEntry, opened: boolean)
+  if opened then
+    e.state = SCOPE_OPEN
+    ui.scope_depth = ui.scope_depth + 1
+  else
+    scope_release(e)
+  end
+end
+
+--- Undo an entry whose begin opened and latched a callback failure, after the caller ran C end
+-- exactly once (binding addendum §3.1): pops it when it is innermost and releases it, with no
+-- copy-back. Allocation-free, never raises.
+local function scope_abort(ui: Context, e: ScopeEntry)
+  const depth = ui.scope_depth
+  if e.state == SCOPE_OPEN and depth > 0 and ui.scope_entries[depth] == e then ui.scope_depth = depth - 1 end
+  scope_release(e)
+end
+
+--- Raise `scope.mismatch` unless the innermost open scope is `family`, opened in this frame
+-- (a family's middle calls, such as `split_next`). Pops nothing; call after `raw_of`.
+local function scope_check(ui: Context, family: string, op: string)
+  const depth = ui.scope_depth
+  if depth == 0 then fail("scope.mismatch", op .. " without an open " .. family .. " scope") end
+  const e = ui.scope_entries[depth]
+  if e.family ~= family then
+    fail("scope.mismatch", op .. ": the innermost open scope is " .. e.family .. ", not " .. family)
+  end
+  if e.frame_gen ~= ui.frame_gen then
+    fail("scope.mismatch", op .. ": the innermost " .. family .. " scope was opened in another frame")
+  end
+end
+
+--- Pop and return the innermost open entry of `family` (§4.13 step 4); call after `raw_of`.
+-- Raises `scope.mismatch` (as `scope_check`), leaving the stack as it was: the caller must then
+-- not call C end. Otherwise the caller calls C end exactly once, copies back from the entry,
+-- then calls `scope_finish`.
+local function scope_end(ui: Context, family: string, op: string): ScopeEntry
+  scope_check(ui, family, op)
+  const depth = ui.scope_depth
+  const e = ui.scope_entries[depth]
+  ui.scope_depth = depth - 1
+  e.state = SCOPE_ENDED
+  return e
+end
+
+-- Same element (NaN equals NaN: a float slot the body did not touch is unchanged).
+local function same(a: value, b: value): boolean
+  return a == b or (a ~= a and b ~= b)
+end
+
+--- The array the entry borrowed `k`-th (1-based registration order), or nil when the body
+-- changed its length or replaced an element. Then the caller skips that array's copy-back and
+-- `scope_finish` raises `<op>: <what> changed while borrowed`.
+local function scope_borrowed(e: ScopeEntry, k: integer): {value}?
+  const items: {value} = e.borrowed[k]
+  const n = e.borrowed_len[k]
+  const what = e.borrowed_what[k]
+  local ok = #items == n
+  if ok then
+    const elems = e.elems
+    const first = e.borrowed_first[k]
+    for i = 1, n do
+      if not same(items[i], elems[first + i - 1]) then
+        ok = false
+        break
+      end
+    end
+  end
+  if ok then return items end
+  if e.broken == nil then e.broken = what .. " changed while borrowed (its length or an element was replaced)" end
+  return nil
+end
+
+--- Release an ended entry after copy-back, then raise `op` for a borrow violation found by
+-- `scope_borrowed` (before the caller's `rethrow`: a violation wins over a callback error).
+local function scope_finish(e: ScopeEntry, op: string)
+  const broken? = e.broken
+  scope_release(e)
+  if broken ~= nil then fail(op, broken) end
+end
+
+--- Whether a callback failure or refusal is latched on `ui` (`rethrow` consumes it).
+local function latched(ui: Context): boolean
+  return ui.cb_failed or ui.dispatch.refused > 0
+end
+
+--- Forget every scope (native teardown: the C context and its scopes are gone).
+local function reset_scopes(ui: Context)
+  const entries = ui.scope_entries
+  for d = 1, #entries do scope_release(entries[d]) end
+  ui.scope_depth = 0
+end

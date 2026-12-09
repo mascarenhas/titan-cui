@@ -1314,6 +1314,55 @@ function App:set_backdrop(backdrop: WindowBackdrop): boolean
   return false
 end
 
+--- Always `app.BACKDROP_NONE` in the browser.
+function App:backdrop(): WindowBackdrop
+  self:live("App:backdrop")
+  return BACKDROP_NONE
+end
+
+--- Always 0 in the browser.
+function App:backdrop_opacity(): integer
+  self:live("App:backdrop_opacity")
+  return 0
+end
+
+--- Validates `opacity` (0..255), then does nothing in the browser.
+function App:set_backdrop_opacity(opacity: integer)
+  self:live("App:set_backdrop_opacity")
+  if opacity < 0 or opacity > 255 then
+    raise cui.Error { operation = "app.set_backdrop_opacity", message = "opacity must be between 0 and 255, got "
+      .. opacity }
+  end
+end
+
+--- Always false in the browser (the page has no title bar to replace).
+function App:custom_title_bar(): boolean
+  self:live("App:custom_title_bar")
+  return false
+end
+
+--- Always false in the browser.
+function App:set_custom_title_bar(custom: boolean): boolean
+  self:live("App:set_custom_title_bar")
+  local _ = custom
+  return false
+end
+
+--- No-op in the browser (the page lays the canvas out).
+function App:set_position(x: integer, y: integer)
+  self:live("App:set_position")
+  local _ = x + y
+end
+
+--- The canvas box in the browser: position 0, 0 with `has_position` false, the size frames
+-- draw at (rounded down), `app.WINDOW_NORMAL`.
+function App:placement(): Placement
+  self:live("App:placement")
+  const w = math.tointeger(math.floor(self.view_w)) or 0
+  const h = math.tointeger(math.floor(self.view_h)) or 0
+  return Placement(0, 0, w, h, WINDOW_NORMAL, false)
+end
+
 --- Always nil in the browser (no file dialog authority is granted).
 function App:file_dialog(kind: FileDialogKind?, title: string?, filter_name: string?, filter: string?,
                          default_name: string?): string?

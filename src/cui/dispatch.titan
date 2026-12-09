@@ -41,9 +41,27 @@ local function new_serial(): integer
   return next_serial
 end
 
+-- Helper mode (views without a Context: design §4.14, binding addendum §2.2). Helper calls
+-- publish `helper_dispatch`; `helper_depth` counts helper callbacks running, during which every
+-- widget call, frame transition and nested helper call on any Context is refused.
+local const helper_dispatch: owned *cui_titan_dispatch = foreign cui_titan_dispatch.new()
+local helper_depth: integer = 0
+local helper_failed: boolean = false
+local helper_error: value = nil
+local helper_trace: string? = nil
+local helper_compare: (function(integer, integer): integer)? = nil
+
 --- The Context with a live publication under `serial`, if any.
 local function owner_of(serial: integer): Context?
   return live[serial]
+end
+
+-- The Context a trampoline may run user code for: published, and no callback failure latched
+-- in the current host operation (after a failure every later callback is refused, §4.7).
+local function active_owner(serial: integer): Context?
+  const ui? = live[serial]
+  if ui == nil or ui.cb_failed then return nil end
+  return ui
 end
 
 local function callback_name(kind: integer): string
@@ -59,12 +77,14 @@ local function callback_name(kind: integer): string
   return "CUI"
 end
 
---- Refuse `operation` unless no callback runs on `ui` (frame transitions, close, publishing entries).
+--- Refuse `operation` unless no callback runs on `ui` and no helper callback runs anywhere
+-- (frame transitions, close, publishing entries).
 local function check_host(ui: Context, operation: string)
   const kind = ui.callback
   if kind ~= CALLBACK_NONE then
     fail("callback.reentry", operation .. " inside a " .. callback_name(kind) .. " callback")
   end
+  if helper_depth > 0 then fail("callback.reentry", operation .. " inside a helper callback") end
 end
 
 --- Mark `kind` running on `ui`; returns the previous kind for `leave_callback`.
@@ -251,7 +271,7 @@ local function cb_user(ui: Context, raw: foreign *cui_ctx, first: integer, secon
 end
 
 local function current_owner(serial: integer, gen: integer): Context?
-  const ui? = live[serial]
+  const ui? = active_owner(serial)
   if ui == nil or gen ~= ui.frame_gen then return nil end
   return ui
 end
@@ -301,16 +321,23 @@ end
 
 -- Input hook and route -------------------------------------------------------------
 
+-- Touch kinds carry CUI's 0-based finger slot; Titan fingers are 1-based (§4.9), 0 elsewhere.
 local function input_event_of(e: foreign const *cui_input_event): InputEvent
   local text: string? = nil
   if e.text ~= nil then text = e.text as string end
-  return { kind = e.kind, x = e.position.x, y = e.position.y, dx = e.delta.x, dy = e.delta.y, button = e.button,
-           key = e.key, mods = e.mods, finger = e.finger, down = e.down, focused = e.focused, text = text }
+  const kind: integer = e.kind
+  local finger = 0
+  if kind == INPUT_TOUCH or kind == INPUT_TOUCH_MOVE then
+    const slot: integer = e.finger
+    finger = slot + 1
+  end
+  return { kind = kind, x = e.position.x, y = e.position.y, dx = e.delta.x, dy = e.delta.y, button = e.button,
+           key = e.key, mods = e.mods, finger = finger, down = e.down, focused = e.focused, text = text }
 end
 
 -- 1 handled, 0 not handled, -1 refused.
 local function run_hook(serial: integer, event: foreign const *cui_input_event): integer
-  const ui? = live[serial]
+  const ui? = active_owner(serial)
   if ui == nil then return -1 end
   const hook? = ui.hook
   if hook == nil then return -1 end
@@ -340,7 +367,7 @@ local foreign function hook_tramp(raw: *cui_ctx, event: const *cui_input_event, 
 end
 
 local function run_route(serial: integer, event: foreign const *cui_input_event): integer
-  const ui? = live[serial]
+  const ui? = active_owner(serial)
   if ui == nil then return -1 end
   const route? = ui.route
   if route == nil then return -1 end
@@ -505,6 +532,7 @@ local function file_list_user(ui: Context, list: function(string, boolean): {Fil
   return cb_user(ui, raw, slot, 0)
 end
 
+-- Node numbers are 1-based in Titan (C passes 0-based indices, design §4.7).
 local function run_tree_label(serial: integer, slot: integer, gen: integer, node: integer): foreign *char
   const ui? = current_owner(serial, gen)
   if ui == nil then return nil end
@@ -512,7 +540,7 @@ local function run_tree_label(serial: integer, slot: integer, gen: integer, node
   if label == nil then return nil end
   const prev = enter_callback(ui, CALLBACK_TREE)
   defer leave_callback(ui, prev)
-  return cstr(ui.raw, label(node))
+  return cstr(ui.raw, "tree table label", label(node + 1))
 end
 
 local foreign function tree_label_tramp(user: *void, node: int): const *char
@@ -541,7 +569,7 @@ local function run_tree_drop(serial: integer, slot: integer, gen: integer, targe
   if can_drop == nil then return -1 end
   const prev = enter_callback(ui, CALLBACK_TREE)
   defer leave_callback(ui, prev)
-  if can_drop(target, where) then return 1 end
+  if can_drop(target + 1, where) then return 1 end
   return 0
 end
 
@@ -581,4 +609,116 @@ local function tree_user(ui: Context, label: (function(integer): string)?,
     drops[second] = can_drop
   end
   return cb_user(ui, raw, first, second)
+end
+
+-- Helper mode -------------------------------------------------------------------------
+-- A helper view (no `cui_ctx *`, e.g. cui_tree_sort) publishes `helper_dispatch` instead of a
+-- Context. Its callback can capture any Context, so while it runs `helper_depth > 0` makes
+-- `raw_of` and `check_host` refuse widget calls and frame transitions on every Context, and
+-- `helper_begin` refuses nested helper calls. The first failure is latched with its trace,
+-- later callbacks of the call are refused (neutral results), the C call completes and copies
+-- back, then `helper_rethrow` raises the failure (binding addendum §2.2, design §4.7).
+
+--- Start a helper call: refuses (`callback.reentry`) inside a helper callback, then clears the
+-- helper latch. Pair with `defer helper_end()` and, after copy-back, `helper_rethrow(op)`.
+local function helper_begin(op: string)
+  if helper_depth > 0 then fail("callback.reentry", op .. " inside a helper callback") end
+  helper_failed = false
+  helper_error = nil
+  helper_trace = nil
+  helper_dispatch.refused = 0
+end
+
+--- Forget the helper call's closures (from the caller's `defer`; never raises).
+local function helper_end()
+  helper_compare = nil
+end
+
+--- Consume the helper latch after copy-back: re-raise the first callback failure with its
+-- original trace, or report refused callbacks as `callback.refused`.
+local function helper_rethrow(op: string)
+  if helper_failed then
+    const err = helper_error
+    const trace = helper_trace or ""
+    helper_failed = false
+    helper_error = nil
+    helper_trace = nil
+    helper_dispatch.refused = 0
+    raise err, trace
+  end
+  const refused: integer = helper_dispatch.refused
+  if refused > 0 then
+    helper_dispatch.refused = 0
+    fail("callback.refused", op .. ": " .. refused .. " callback(s) could not enter Titan (state scope refused)")
+  end
+end
+
+-- Generated root adapters publish around the helper's C call with these (never across a suspend).
+local function helper_enter(token: foreign titan_scope_token): foreign titan_scope_token
+  const saved = helper_dispatch.token
+  helper_dispatch.token = token
+  helper_dispatch.depth = helper_dispatch.depth + 1
+  return saved
+end
+
+local function helper_leave(saved: foreign titan_scope_token)
+  helper_dispatch.token = saved
+  helper_dispatch.depth = helper_dispatch.depth - 1
+end
+
+--- Run `op` with the helper dispatch published (hand code and tests; generated adapters use
+-- `helper_enter`/`helper_leave` and allocate no closure).
+local function helper_publish(op: function())
+  local scope = foreign titan_scope.new()
+  in scope do
+    const saved = helper_enter(scope.token)
+    defer helper_leave(saved)
+    op()
+  end
+end
+
+local function helper_record(err: value, trace: string)
+  if helper_failed then return end
+  helper_failed = true
+  helper_error = err
+  helper_trace = trace
+end
+
+-- Comparison result for C: -1, 0 or 1; 2 when refused (no closure, or a failure is latched).
+local function run_compare(a: integer, b: integer): integer
+  const cmp? = helper_compare
+  if cmp == nil or helper_failed then return 2 end
+  helper_depth = helper_depth + 1
+  defer helper_depth = helper_depth - 1
+  const r = cmp(a + 1, b + 1)
+  if r < 0 then return -1 end
+  if r > 0 then return 1 end
+  return 0
+end
+
+--- `int (*)(void *user, int a, int b)` for cui_tree_sort: calls the helper call's compare closure
+-- with 1-based node numbers; a refused or failed call compares equal (0), so a stable sort
+-- still produces a valid permutation.
+local foreign function compare_tramp(user: *void, a: int, b: int): int
+  local d = user as *cui_titan_dispatch
+  local result: int = 0
+  in d.token do
+    const r = run_compare(a, b)
+    if r == 2 then
+      d.refused = d.refused + 1
+    else
+      result = r
+    end
+  catch
+    helper_record(error, traceback)
+  else
+    d.refused = d.refused + 1
+  end
+  return result
+end
+
+--- Userdata for `compare_tramp` after `helper_begin`: stores `cmp` for this helper call.
+local function compare_user(cmp: function(integer, integer): integer): foreign *void
+  helper_compare = cmp
+  return helper_dispatch
 end

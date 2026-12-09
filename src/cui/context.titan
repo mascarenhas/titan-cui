@@ -16,6 +16,13 @@ record Context
   local const textures: {integer}
   local scopes: integer
   local frame_gen: integer
+  -- Typed scope stack (scope.titan): open entries are 1..scope_depth; deeper ones are reused.
+  local scope_depth: integer
+  local const scope_entries: {ScopeEntry}
+  -- `theme.set_strings`' snapshot, which CUI keeps and reads every frame (S-R, design §4.6),
+  -- and replaced snapshots kept until the next frame-end barrier.
+  local strings_owner: value
+  local const retired_strings: {value}
   -- State-scope dispatch (dispatch.titan): the C-visible publication record, the kind of
   -- callback running, the first callback failure of the current host operation, the
   -- persistent hook closures, and the closures C may call back during the current frame.
@@ -41,7 +48,8 @@ local function new_context(owns: boolean): Context
   const dispatch: owned *cui_titan_dispatch = foreign cui_titan_dispatch.new()
   dispatch.serial = new_serial()
   return { raw = nil, sw = nil, owns = owns, owner = nil, waker = nil, state = STATE_CLOSED, width = 0, height = 0,
-           scale = 1.0, ended_once = false, roots = {}, textures = {}, scopes = 0, frame_gen = 0, dispatch = dispatch,
+           scale = 1.0, ended_once = false, roots = {}, textures = {}, scopes = 0, frame_gen = 0, scope_depth = 0,
+           scope_entries = {}, strings_owner = nil, retired_strings = {}, dispatch = dispatch,
            callback = CALLBACK_NONE, cb_failed = false, cb_error = nil, cb_trace = nil, hook = nil, route = nil,
            paints = {}, labels = {}, file_lists = {}, tree_labels = {}, tree_drops = {} }
 end
@@ -111,9 +119,12 @@ local function queue_texture(ui: Context, tex: integer)
   list[#list + 1] = tex
 end
 
+-- Frame-end barrier: the frame's roots and the replaced string tables go.
 local function release_roots(ui: Context)
   const roots = ui.roots
   for i = #roots, 1, -1 do roots[i] = nil end
+  const retired = ui.retired_strings
+  for i = #retired, 1, -1 do retired[i] = nil end
 end
 
 --- Forget queued textures without destroying them (their renderer is gone or going away).
@@ -158,12 +169,15 @@ local function detach(ui: Context)
   ui.raw = nil
 end
 
---- Step 2, after native teardown: release the roots, the callback closures, and the queued
--- textures in place (textures are never destroyed through a dead renderer).
+--- Step 2, after native teardown: release the roots, the callback closures, the string tables,
+-- the scope stack and the queued textures in place (textures are never destroyed through a
+-- dead renderer).
 local function release_detached(ui: Context)
   release_roots(ui)
   drop_textures(ui)
   clear_frame_callbacks(ui)
+  reset_scopes(ui)
+  ui.strings_owner = nil
   ui.hook = nil
   ui.route = nil
   ui.waker = nil
@@ -339,6 +353,7 @@ local function Context:inject(operation: string, kind: integer, x: float, y: flo
   if self.callback ~= CALLBACK_NONE then
     fail("input.reentry", operation .. " inside a " .. callback_name(self.callback) .. " callback")
   end
+  if helper_depth > 0 then fail("input.reentry", operation .. " inside a helper callback") end
   raw_live(self)
   host_begin(self)
   input_published(self, kind, x, y, code, mods, down, text)
@@ -386,18 +401,21 @@ function Context:input_focus(focused: boolean)
 end
 
 --- Feed a touch landing or lifting.
+-- @param finger Touch slot, 1..10 (`cui.TOUCH_MAX`); other values are ignored.
 function Context:input_touch(finger: integer, down: boolean, x: float, y: float)
-  self:inject("Context:input_touch", INPUT_TOUCH, x, y, finger, 0, down, nil)
+  self:inject("Context:input_touch", INPUT_TOUCH, x, y, finger - 1, 0, down, nil)
 end
 
 --- Feed a touch move.
+-- @param finger Touch slot, 1..10.
 function Context:input_touch_move(finger: integer, x: float, y: float)
-  self:inject("Context:input_touch_move", INPUT_TOUCH_MOVE, x, y, finger, 0, false, nil)
+  self:inject("Context:input_touch_move", INPUT_TOUCH_MOVE, x, y, finger - 1, 0, false, nil)
 end
 
 --- A system gesture stole the finger.
+-- @param finger Touch slot, 1..10.
 function Context:input_touch_cancel(finger: integer)
-  self:inject("Context:input_touch_cancel", INPUT_KIND_TOUCH_CANCEL, 0.0, 0.0, finger, 0, false, nil)
+  self:inject("Context:input_touch_cancel", INPUT_KIND_TOUCH_CANCEL, 0.0, 0.0, finger - 1, 0, false, nil)
 end
 
 --- Install (or with nil remove) a hook that sees every input before CUI does.
@@ -426,6 +444,7 @@ function Context:dispatch_input(ev: InputEvent, route: function(InputEvent): boo
   if self.callback ~= CALLBACK_NONE then
     fail("input.reentry", "Context:dispatch_input inside a " .. callback_name(self.callback) .. " callback")
   end
+  if helper_depth > 0 then fail("input.reentry", "Context:dispatch_input inside a helper callback") end
   const raw = raw_live(self)
   if self.state ~= STATE_OPEN then fail("frame.closed", "Context:dispatch_input needs an open frame") end
   local e = foreign cui_input_event.new()
@@ -437,11 +456,11 @@ function Context:dispatch_input(ev: InputEvent, route: function(InputEvent): boo
   e.button = ev.button
   e.key = ev.key
   e.mods = ev.mods
-  e.finger = ev.finger
+  if ev.finger > 0 then e.finger = ev.finger - 1 end
   e.down = ev.down
   e.focused = ev.focused
   const text? = ev.text
-  if text ~= nil then e.text = cstr(raw, text) end
+  if text ~= nil then e.text = cstr(raw, "Context:dispatch_input", text) end
   host_begin(self)
   route_published(self, raw, e, route)
   rethrow(self)
@@ -582,18 +601,96 @@ function Context:focus_id(id: integer)
   ffi.cui_focus_id(raw_live(self), id)
 end
 
+--- Files dropped on the window this frame (dropzones claim theirs first).
+-- @cui_origin include/cui/cui.h::cui_dropped_file_count
+function Context:dropped_file_count(): integer
+  return ffi.cui_dropped_file_count(raw_live(self))
+end
+
+--- Files are being dragged over the window (where the platform reports it).
+-- @cui_origin include/cui/cui.h::cui_file_drag_active
+function Context:file_drag_active(): boolean
+  return ffi.cui_file_drag_active(raw_live(self))
+end
+
+--- Inside a `dispatch_input` route: whether this key-down repeats a physically held key.
+-- @cui_origin include/cui/cui.h::cui_input_repeated
+function Context:input_repeated(): boolean
+  return ffi.cui_input_repeated(raw_live(self))
+end
+
+--- Key held in a state eligible for default actions (`key_down` is the physical state).
+-- @cui_origin include/cui/cui.h::cui_key_action_down
+function Context:key_action_down(key: Key): boolean
+  return ffi.cui_key_action_down(raw_live(self), key)
+end
+
+--- Whether clicks currently trigger on press (`set_click_on_press`, `click_on_press_scope`).
+-- @cui_origin include/cui/cui.h::cui_is_click_on_press
+function Context:is_click_on_press(): boolean
+  return ffi.cui_is_click_on_press(raw_live(self))
+end
+
+-- Touch slots are 1-based in Titan; 0 reads the first active touch (CUI's -1). Anything else
+-- maps to an invalid slot, so the query answers false (or the "no touch" position).
+local function touch_slot(finger: integer): integer
+  if finger == 0 then return -1 end
+  if finger < 1 or finger > TOUCH_MAX then return TOUCH_MAX end
+  return finger - 1
+end
+
+--- Touches down this frame.
+-- @cui_origin include/cui/cui.h::cui_touch_count
+function Context:touch_count(): integer
+  return ffi.cui_touch_count(raw_live(self))
+end
+
+--- Whether touch slot `finger` (1..10; 0 = the first active touch) is down.
+-- @cui_origin include/cui/cui.h::cui_touch_down
+function Context:touch_down(finger: integer): boolean
+  return ffi.cui_touch_down(raw_live(self), touch_slot(finger))
+end
+
+--- Whether touch slot `finger` (1..10; 0 = the first active touch) landed this frame.
+-- @cui_origin include/cui/cui.h::cui_touch_pressed
+function Context:touch_pressed(finger: integer): boolean
+  return ffi.cui_touch_pressed(raw_live(self), touch_slot(finger))
+end
+
+--- Whether touch slot `finger` (1..10; 0 = the first active touch) lifted this frame.
+-- @cui_origin include/cui/cui.h::cui_touch_released
+function Context:touch_released(finger: integer): boolean
+  return ffi.cui_touch_released(raw_live(self), touch_slot(finger))
+end
+
+--- Position of touch slot `finger` (1..10; 0 = the first active touch) in window points; a
+-- finger that lifted this frame keeps its last position for that frame. A slot with no touch
+-- (or an invalid `finger`) answers (-1000000, -1000000).
+-- @cui_origin include/cui/cui.h::cui_touch_pos
+function Context:touch_pos(finger: integer): Vec2
+  return vec2_of_c(ffi.cui_touch_pos(raw_live(self), touch_slot(finger)))
+end
+
+--- What the last frame's title bar has at (x, y) in window points: `cui.TITLE_BAR_CAPTION`
+-- (moves the window), `cui.TITLE_BAR_MAXIMIZE`, or `cui.TITLE_BAR_NONE` (for a custom window
+-- frame).
+-- @cui_origin include/cui/cui.h::cui_title_bar_hit_test
+function Context:title_bar_hit_test(x: float, y: float): TitleBarHit
+  return ffi.cui_title_bar_hit_test(raw_live(self), x, y)
+end
+
 -- Identity, disabled, and focus scopes (pair + closure forms).
 
 --- Id CUI would derive from `str` in the current id scope.
 function Context:make_id(str: string): integer
   const raw = raw_of(self)
-  return ffi.cui_make_id(raw, cstr(raw, str))
+  return ffi.cui_make_id(raw, cstr(raw, "Context:make_id", str))
 end
 
 --- Push a string onto the id stack.
 function Context:push_id(str: string)
   const raw = raw_of(self)
-  ffi.cui_push_id(raw, cstr(raw, str))
+  ffi.cui_push_id(raw, cstr(raw, "Context:push_id", str))
 end
 
 --- Push an integer onto the id stack (list rows).
@@ -708,4 +805,17 @@ end
 --- End the latest `push_click_on_press`.
 function Context:pop_click_on_press()
   ffi.cui_pop_click_on_press(raw_of(self))
+end
+
+--- Run `body` with click-on-press overridden for its components.
+-- @param enabled Clicks trigger on press inside `body`.
+-- @cui_origin include/cui/cui.h::cui_push_click_on_press
+function Context:click_on_press_scope(enabled: boolean, body: function())
+  self:push_click_on_press(enabled)
+  const gen = enter_scope(self)
+  defer do
+    leave_scope(self, gen)
+    self:pop_click_on_press()
+  end
+  body()
 end

@@ -30,6 +30,10 @@ local const MAX_SIDE: integer = 16384
 local const MAX_PIXEL_BYTES: integer = 2147483647
 local const MAX_SCALE: float = 16.0
 
+-- Largest byte size of any C allocation or extent built from Titan values: wasm32 `size_t`
+-- and C `int` counts both hold it, so one limit serves every target (design §4.3).
+local const MAX_EXTENT: integer = 2147483647
+
 local function fail(operation: string, message: string)
   raise Error { operation = operation, message = message }
 end
@@ -41,9 +45,10 @@ local function state_error(ui: Context)
   fail("frame.closed", "widget call outside an open frame (call it between frame begin and end)")
 end
 
---- Raw context for widget calls: requires an open frame and no running callback (S11, §4.6).
+--- Raw context for widget calls: requires an open frame, no running callback on `ui` and no
+-- running helper callback (S11, §4.6, binding addendum §2.2).
 local function raw_of(ui: Context): foreign *cui_ctx
-  if ui.callback ~= CALLBACK_NONE then check_host(ui, "widget call") end
+  if ui.callback ~= CALLBACK_NONE or helper_depth > 0 then check_host(ui, "widget call") end
   if ui.state ~= STATE_OPEN then state_error(ui) end
   return ui.raw
 end
@@ -55,37 +60,170 @@ local function raw_live(ui: Context): foreign *cui_ctx
   return ui.raw
 end
 
---- Copy a string into CUI's frame arena (valid until the next frame begins).
-local function cstr(raw: foreign *cui_ctx, s: string): foreign *char
+--- `size` zeroed bytes from CUI's frame arena (valid until the next frame begins). `size` must
+-- be positive: CUI returns NULL for 0 by design; NULL for a positive size is `frame.arena`.
+local function arena_alloc(raw: foreign *cui_ctx, size: integer): foreign *void
+  const mem = ffi.cui_frame_alloc(raw, size)
+  if mem == nil then fail("frame.arena", "CUI frame arena exhausted") end
+  return mem
+end
+
+--- Copy a string into CUI's frame arena (valid until the next frame begins). Raises `operation`
+-- for an embedded NUL byte, where CUI's copy would cut the string (cui_core.c:104-120).
+local function cstr(raw: foreign *cui_ctx, operation: string, s: string): foreign *char
+  if strings.find(s, "\0", 1, true) ~= nil then
+    fail(operation, "string contains a NUL byte (CUI would cut it there)")
+  end
   const p = ffi.cui_frame_strdup(raw, s)
   if p == nil then fail("frame.arena", "CUI frame arena exhausted") end
   return p
 end
 
-local function alloc_ptr_array(raw: foreign *cui_ctx, n: integer): foreign *(const *char)
-  const mem = ffi.cui_frame_alloc(raw, n * foreign (*char).sizeof)
-  if mem == nil then fail("frame.arena", "CUI frame arena exhausted") end
-  return mem as foreign *(const *char)
+--- Copy exactly `#s` bytes (NUL bytes allowed) into the frame arena, followed by a NUL. Never
+-- NULL, also for "" (the hidden C length is `#s`, never a "to NUL" sentinel).
+local function bytes(raw: foreign *cui_ctx, operation: string, s: string): foreign *char
+  const n = #s
+  if n >= MAX_EXTENT then fail(operation, "byte string is too large") end
+  const p = arena_alloc(raw, n + 1) as foreign *char
+  if n > 0 then ffi.memcpy(p, s, n) end
+  return p
+end
+
+--- Copy a C string CUI returned or left in a result struct (nil for NULL).
+local function string_of_c(p: foreign const *char): string?
+  if p == nil then return nil end
+  return p as string
+end
+
+--- Copy a fixed C `char[cap]` member: the bytes before the first NUL, at most `cap` (a member
+-- C filled to the brim without a terminator is never read past its end).
+local function string_of_chars(p: foreign const *char, cap: integer): string
+  local n = 0
+  while n < cap and p[n] as integer ~= 0 do n = n + 1 end
+  if n == 0 then return "" end
+  const buf: owned char[] = foreign char.new_array(n + 1)
+  ffi.memcpy(buf, p, n)
+  const q: foreign *char = buf
+  return q as string
+end
+
+--- Copy `s` into a fixed C `char[cap]` member with its NUL terminator. Raises `operation` when
+-- `s` holds a NUL byte or does not fit (never truncates).
+local function copy_chars(operation: string, what: string, dst: foreign *char, cap: integer, s: string)
+  const n = #s
+  if n >= cap then fail(operation, what .. " is longer than " .. (cap - 1) .. " bytes") end
+  if strings.find(s, "\0", 1, true) ~= nil then fail(operation, what .. " contains a NUL byte") end
+  if n > 0 then ffi.memcpy(dst, s, n) end
+  dst[n] = 0
+end
+
+--- Check an element count (or capacity) before it sizes a C allocation: `0 <= n` and
+-- `n * elem_size <= 2^31 - 1`, checked before multiplying. Returns `n * elem_size`.
+local function check_extent(operation: string, what: string, n: integer, elem_size: integer): integer
+  if n < 0 then fail(operation, what .. " must not be negative (got " .. n .. ")") end
+  if n > MAX_EXTENT // elem_size then fail(operation, what .. " is too large") end
+  return n * elem_size
+end
+
+--- Checked element count of an `a` by `b` grid (`rows * cols`), before any multiplication by
+-- an element size (pass the result to `check_extent`). Raises for negative or oversized operands.
+local function check_product(operation: string, what: string, a: integer, b: integer): integer
+  if a < 0 or b < 0 then
+    fail(operation, what .. " dimensions must not be negative (got " .. a .. " x " .. b .. ")")
+  end
+  if b > 0 and a > MAX_EXTENT // b then fail(operation, what .. " is too large") end
+  return a * b
+end
+
+--- Preflight of a mutable buffer with a capacity, before any copy (binding addendum §4.1):
+-- `0 <= capacity` (never clamped) and `n <= capacity` for the `n` input entries.
+local function check_capacity(operation: string, what: string, n: integer, capacity: integer)
+  if capacity < 0 then fail(operation, what .. " capacity must not be negative (got " .. capacity .. ")") end
+  if n > capacity then
+    fail(operation, what .. " has " .. n .. " entries, more than its capacity " .. capacity)
+  end
+end
+
+-- Typed frame-arena copies of Titan arrays (read by C during the call or the frame). An empty
+-- array is NULL with count 0 (`cui_frame_alloc(raw, 0)` is NULL by design, §4.3).
+
+--- `{float}` as C `float[#items]`.
+local function float_array(raw: foreign *cui_ctx, operation: string, what: string, items: {float}): foreign *float
+  const n = #items
+  if n == 0 then return nil end
+  const p = arena_alloc(raw, check_extent(operation, what, n, foreign float.sizeof)) as foreign *float
+  for i = 1, n do p[i - 1] = items[i] end
+  return p
+end
+
+--- `{float}` as C `double[#items]`.
+local function double_array(raw: foreign *cui_ctx, operation: string, what: string, items: {float}): foreign *double
+  const n = #items
+  if n == 0 then return nil end
+  const p = arena_alloc(raw, check_extent(operation, what, n, foreign double.sizeof)) as foreign *double
+  for i = 1, n do p[i - 1] = items[i] end
+  return p
+end
+
+--- `{integer}` as C `int[#items]`; every entry must fit a C `int`.
+local function int_array(raw: foreign *cui_ctx, operation: string, what: string, items: {integer}): foreign *int
+  const n = #items
+  if n == 0 then return nil end
+  const p = arena_alloc(raw, check_extent(operation, what, n, foreign int.sizeof)) as foreign *int
+  for i = 1, n do
+    const v = items[i]
+    if v < -2147483648 or v > 2147483647 then
+      fail(operation, what .. " entry " .. i .. " (" .. v .. ") does not fit a C int")
+    end
+    p[i - 1] = v
+  end
+  return p
+end
+
+--- `{integer}` as C `uint8_t[#items]`; every entry must be 0..255.
+local function u8_array(raw: foreign *cui_ctx, operation: string, what: string, items: {integer}): foreign *uint8_t
+  const n = #items
+  if n == 0 then return nil end
+  const p = arena_alloc(raw, n) as foreign *uint8_t
+  for i = 1, n do
+    const v = items[i]
+    if v < 0 or v > 255 then fail(operation, what .. " entry " .. i .. " (" .. v .. ") is not a byte (0..255)") end
+    p[i - 1] = v
+  end
+  return p
+end
+
+--- `{boolean}` as C `bool[#items]`.
+local function bool_array(raw: foreign *cui_ctx, operation: string, what: string, items: {boolean}): foreign *bool
+  const n = #items
+  if n == 0 then return nil end
+  const p = arena_alloc(raw, check_extent(operation, what, n, foreign bool.sizeof)) as foreign *bool
+  for i = 1, n do p[i - 1] = items[i] end
+  return p
+end
+
+local function alloc_ptr_array(raw: foreign *cui_ctx, operation: string, n: integer): foreign *(const *char)
+  return arena_alloc(raw, check_extent(operation, "string array", n, foreign (*char).sizeof)) as foreign *(const *char)
 end
 
 --- Required label array in the frame arena: every entry stays a non-NULL string,
 -- including `""` (CUI reads labels, e.g. searchable `select` filters them).
-local function str_array(raw: foreign *cui_ctx, items: {string}): foreign *(const *char)
+local function str_array(raw: foreign *cui_ctx, operation: string, items: {string}): foreign *(const *char)
   const n = #items
   if n == 0 then return nil end
-  const arr = alloc_ptr_array(raw, n)
-  for i = 1, n do arr[i - 1] = cstr(raw, items[i]) end
+  const arr = alloc_ptr_array(raw, operation, n)
+  for i = 1, n do arr[i - 1] = cstr(raw, operation, items[i]) end
   return arr
 end
 
 --- Optional icon array in the frame arena: `""` entries become NULL (no icon).
-local function opt_str_array(raw: foreign *cui_ctx, items: {string}): foreign *(const *char)
+local function opt_str_array(raw: foreign *cui_ctx, operation: string, items: {string}): foreign *(const *char)
   const n = #items
   if n == 0 then return nil end
-  const arr = alloc_ptr_array(raw, n)
+  const arr = alloc_ptr_array(raw, operation, n)
   for i = 1, n do
     const s = items[i]
-    if s == "" then arr[i - 1] = nil else arr[i - 1] = cstr(raw, s) end
+    if s == "" then arr[i - 1] = nil else arr[i - 1] = cstr(raw, operation, s) end
   end
   return arr
 end
@@ -101,11 +239,15 @@ local function is_digit(b: integer): boolean
   return b >= 48 and b <= 57
 end
 
---- Validate a printf format that CUI formats with exactly one `double` (S10).
-local function check_format_double(operation: string, fmt: string)
+--- Validate a printf format before any C call or callback registration (§4.15): CUI formats it
+-- with `kind` arguments, `"double"`, `"int"`, `"double,double"` or `"none"`. At most 64 bytes;
+-- exactly those conversions in that order (`%f %F %e %E %g %G %a %A` take a double, `%d %i` an
+-- int); `%%` allowed; flags ` -+#0`, width and precision of at most 2 digits; `l` only before a
+-- floating-point conversion; no `*`, `n`, `s`, `p` or positional `$`.
+local function check_format(operation: string, fmt: string, kind: string)
   const n = #fmt
   if n > 64 then fail(operation, "format longer than 64 bytes") end
-  local conversions = 0
+  local got = ""
   local i = 1
   while i <= n do
     const b: integer = strings.byte(fmt, i)
@@ -124,20 +266,27 @@ local function check_format_double(operation: string, fmt: string)
           while i <= n and is_digit(strings.byte(fmt, i)) do i = i + 1; precision = precision + 1 end
           if precision > 2 then fail(operation, "format precision has more than 2 digits") end
         end
-        if i <= n and strings.byte(fmt, i) == 108 then i = i + 1 end -- 'l'
+        local long = false
+        if i <= n and strings.byte(fmt, i) == 108 then i = i + 1; long = true end -- 'l'
         if i > n then fail(operation, "format ends inside a conversion") end
         const conv = strings.sub(fmt, i, i)
-        if strings.find("fFeEgGaA", conv, 1, true) == nil then
-          fail(operation, "format conversion %" .. conv .. " is not a floating-point conversion")
+        local arg = ""
+        if strings.find("fFeEgGaA", conv, 1, true) ~= nil then
+          arg = "double"
+        elseif not long and (conv == "d" or conv == "i") then
+          arg = "int"
+        else
+          fail(operation, "format conversion %" .. conv .. " is not allowed here (expected " .. kind .. ")")
         end
-        conversions = conversions + 1
+        if got == "" then got = arg else got = got .. "," .. arg end
         i = i + 1
       end
     else
       i = i + 1
     end
   end
-  if conversions ~= 1 then fail(operation, "format must contain exactly one floating-point conversion") end
+  if got == "" then got = "none" end
+  if got ~= kind then fail(operation, "format must take " .. kind .. " (it takes " .. got .. ")") end
 end
 
 --- Validate pixel dimensions and buffer length (S10); returns width * height * 4.
@@ -236,10 +385,16 @@ local function leave_scope(ui: Context, gen: integer)
   if ui.frame_gen ~= gen then fail("frame.scope", "closure scope cleanup reached a different frame") end
 end
 
---- Refuse a frame transition (end, capture, close) inside a closure scope body.
+--- Refuse a frame transition (end, capture, close) inside a closure scope body, or while a
+-- pair-spelled scope is still open (`scope.unbalanced`, design §4.13 step 6).
 local function check_no_scope(ui: Context, operation: string)
   if ui.scopes > 0 then
     fail("frame.scope", operation .. " inside a closure scope body (finish the body first)")
+  end
+  const depth = ui.scope_depth
+  if depth > 0 then
+    const family = ui.scope_entries[depth].family
+    fail("scope.unbalanced", operation .. " with an open " .. family .. " scope (call end_" .. family .. " first)")
   end
 end
 
