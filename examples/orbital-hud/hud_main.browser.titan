@@ -15,21 +15,30 @@
 --                        drawing buffer's height in pixels.
 --   bindings.hudReady    function (requestFrame, close). Receives the program's two
 --                        callables once the panel is up.
---   roots.hudtarget      the panel's hit target (cui-hud.bindings.mjs): an element over
---                        exactly the region the panel draws in, at the canvas's top-left
---                        corner. Pointer and wheel events there are the panel's, and their
---                        defaults are prevented as they are dispatched; events anywhere
---                        else never reach the program and go to the page's own handlers.
+--   roots.hudtarget      the panel's hit target (cui-hud.bindings.mjs): a focusable
+--                        element over exactly the region the panel draws in, at the
+--                        canvas's top-left corner. Pointer and wheel events there are the
+--                        panel's, and their defaults are prevented as they are
+--                        dispatched; while it has keyboard focus, so are the navigation
+--                        keys the panel uses (Tab, Enter, Space, arrows, Home, End, Page
+--                        Up and Down). Events anywhere else, and other keys, go to the
+--                        page's own handlers.
 --
 -- `requestFrame()` asks for one composite frame, for a page whose scene changed or was
--- resized (the browser clears the drawing buffer, and only the program draws). `close()`
--- ends the program: it closes its listeners and animation frames, deletes the panel's GL
--- objects (never the page's) and returns from `main`. The page then releases both
--- callables (`release()`) and disposes the instance; the context stays the page's.
+-- resized (the browser clears the drawing buffer, and only the program draws).
+-- `requestFrame("restored")` says the context was lost and restored since: the panel's
+-- GL objects are gone, so the program attaches a new Hud before drawing (cui.web's
+-- contract). `close()` ends the program: it closes its listeners and animation frames,
+-- deletes the panel's GL objects (never the page's) and returns from `main`. The page
+-- then releases both callables (`release()`) and disposes the instance; the context
+-- stays the page's.
 --
 -- Frames come on animation frames, and only while something changes: the orbit plays,
 -- input or a request arrived, or a control animates. Paused and still, the program asks
--- for no animation frame at all.
+-- for no animation frame at all. Neither does it while the hit target has no area (the
+-- panel has nowhere to draw: frames come only on the page's requests, and the orbit's
+-- clock keeps time) or while the context is lost (no frames until the page's request
+-- after the restore).
 -- @module hud_main
 
 local async = import "async"
@@ -43,12 +52,17 @@ local orbit = import "orbit"
 
 local type BV = browser.BrowserValue
 
+local const THEME: cui.ThemeMode = cui.THEME_DARK
+local const ACCENT: cui.Accent = cui.ACCENT_VIOLET
+-- No pointer owns the panel's buttons.
+local const NO_POINTER: integer = -1
+
 -- The panel's state, shared with the listeners and the two exported callables.
 local record Panel
   const gl: browser.BrowserHandle
   const scene: browser.BrowserHandle
   const target: browser.BrowserHandle
-  const hud: web.Hud
+  hud: web.Hud
   const o: orbit.Orbit
   const owner: async.Task<|value, value|>
   const token: async.ResumeToken
@@ -60,10 +74,20 @@ local record Panel
   animating: boolean
   closing: boolean
   sized: boolean
+  -- The context was lost: no frames until a request after the restore.
+  lost: boolean
+  -- The panel's GL objects belong to a context lost since: attach a new Hud first.
+  stale: boolean
   css_w: float
   css_h: float
   dpr: float
   last_ns: integer
+  -- The pointer that pressed one of the panel's buttons, and that button, until it is
+  -- released, cancelled or loses capture.
+  pointer: integer
+  button: cui.MouseButton?
+  -- The hit target has keyboard focus (between its focus and blur events).
+  focused: boolean
 end
 
 local function num(v: BV): float
@@ -73,6 +97,22 @@ local function num(v: BV): float
   else
   end
   return 0.0
+end
+
+local function str(v: BV): string
+  case v
+  when is_string(s) then return s
+  else
+  end
+  return ""
+end
+
+local function flag(v: BV): boolean
+  case v
+  when is_boolean(b) then return b
+  else
+  end
+  return false
 end
 
 local function Panel:wake()
@@ -110,6 +150,15 @@ local function Panel:close_raf()
   if r ~= nil then r:close() end
 end
 
+-- Whether the next frame needs an animation frame: a request (one frame, even while
+-- the context is lost: it finds out whether the context is back), or, with somewhere to
+-- draw and a live context, a playing orbit or an animating control.
+local function Panel:needs_frames(): boolean
+  if self.closing then return false end
+  if self.wanted then return true end
+  return not self.lost and self.sized and (self.o.playing or self.animating)
+end
+
 -- Pointer origin: the hit target's top-left corner in client coordinates.
 local function Panel:origin(): (float, float)
   const r = self.target:invoke("getBoundingClientRect")
@@ -129,16 +178,88 @@ local function button_of(b: integer): cui.MouseButton?
   return nil
 end
 
+-- KeyboardEvent.code → CUI key, for the keys the panel's controls use. Their defaults
+-- are prevented while the hit target has focus (SPECS); every other key is the page's.
+local const KEYS: {string: cui.Key} = {
+  ["Tab"] = cui.KEY_TAB, ["Enter"] = cui.KEY_ENTER, ["NumpadEnter"] = cui.KEY_ENTER, ["Space"] = cui.KEY_SPACE,
+  ["Escape"] = cui.KEY_ESCAPE, ["ArrowLeft"] = cui.KEY_LEFT, ["ArrowRight"] = cui.KEY_RIGHT,
+  ["ArrowUp"] = cui.KEY_UP, ["ArrowDown"] = cui.KEY_DOWN, ["Home"] = cui.KEY_HOME, ["End"] = cui.KEY_END,
+  ["PageUp"] = cui.KEY_PAGE_UP, ["PageDown"] = cui.KEY_PAGE_DOWN,
+}
+
+local function mods_of(shift: BV, ctrl: BV, alt: BV, meta: BV): integer
+  local m = 0
+  if flag(shift) then m = m | cui.MOD_SHIFT end
+  if flag(ctrl) then m = m | cui.MOD_CTRL end
+  if flag(alt) then m = m | cui.MOD_ALT end
+  if flag(meta) then m = m | cui.MOD_SUPER end
+  return m
+end
+
+-- Ends the press of the pointer that owns a button without a click: the pointer leaves
+-- the panel before the button comes up, so nothing under it is activated (a cancelled
+-- or lost drag is not a release over a control).
+local function Panel:cancel_press()
+  const b? = self.button
+  if b == nil then return end
+  self.button, self.pointer = nil, NO_POINTER
+  const ui = self.hud:ui()
+  ui:input_mouse_leave()
+  ui:input_mouse_button(b, false)
+end
+
+local function Panel:pointer_event(kind: string, ...: BV)
+  if #... < 8 then return end
+  const id = math.tointeger(num(...[8])) or NO_POINTER
+  const held = self.button ~= nil
+  -- While one pointer holds a button, the others' presses and moves are not the panel's.
+  if held and id ~= self.pointer then return end
+  if kind == "pointercancel" or kind == "lostpointercapture" then
+    -- A pointerup has already released (and disowned) its press, so only a press that
+    -- is still held is cancelled here.
+    self:cancel_press()
+    return
+  end
+  const ui = self.hud:ui()
+  const ox, oy = self:origin()
+  ui:input_mouse_move(num(...[4]) - ox, num(...[5]) - oy)
+  const b? = button_of(math.tointeger(num(...[6])) or -1)
+  if kind == "pointerdown" and b ~= nil and not held then
+    self.pointer, self.button = id, b
+    -- Keeps moves and the release coming when a drag leaves the panel; fails harmlessly
+    -- when the pointer is already up. Keyboard input follows the pointer into the panel.
+    do
+      self.target:invoke("setPointerCapture", ...[8])
+    catch
+    end
+    do
+      self.target:invoke("focus")
+    catch
+    end
+    ui:input_mouse_button(b, true)
+  elseif kind == "pointerup" and held and b == self.button then
+    self.button, self.pointer = nil, NO_POINTER
+    ui:input_mouse_button(b, false)
+  end
+end
+
+local function Panel:key_event(down: boolean, ...: BV)
+  -- A key whose handler moved focus away (the page's Escape) arrives after the blur: it
+  -- is not the panel's, and its release goes elsewhere, so it is dropped.
+  if #... < 11 or not self.focused then return end
+  const mods = mods_of(...[7], ...[8], ...[9], ...[10])
+  const k? = KEYS[str(...[4])]
+  -- Modifier-only and unmapped keys still update CUI's modifier state.
+  self.hud:ui():input_key(k or cui.KEY_NONE, down, mods)
+end
+
 -- One DOM event from the hit target, forwarded to the panel's context between frames.
 -- Pointer: (type, ts, prevented, clientX, clientY, button, buttons, pointerId, ...).
 -- Wheel: (type, ts, prevented, dX, dY, dZ, deltaMode, clientX, clientY, ...).
+-- Keyboard: (type, ts, prevented, code, key, repeat, shift, ctrl, alt, meta, composing).
 local function Panel:dom_event(...: BV)
-  if self.closing or #... < 5 then return end
-  local kind = ""
-  case ...[1]
-  when is_string(s) then kind = s
-  else
-  end
+  if self.closing or #... < 3 then return end
+  const kind = str(...[1])
   const ui = self.hud:ui()
   if kind == "wheel" then
     if #... < 7 then return end
@@ -148,21 +269,20 @@ local function Panel:dom_event(...: BV)
     if mode == 1.0 then scale = 3.0 elseif mode == 2.0 then scale = 0.1 end
     ui:input_scroll(-num(...[4]) / scale, -num(...[5]) / scale)
   elseif kind == "pointerleave" then
-    ui:input_mouse_leave()
+    if self.button == nil then ui:input_mouse_leave() end
+  elseif kind == "keydown" or kind == "keyup" then
+    self:key_event(kind == "keydown", ...)
+  elseif kind == "focus" then
+    self.focused = true
+    ui:input_focus(true)
+  elseif kind == "blur" then
+    self.focused = false
+    -- Focus went back to the page: held keys and modifiers come up, and no control keeps
+    -- keyboard focus (Tab into the panel again starts at its first control).
+    ui:input_focus(false)
+    ui:focus_id(0)
   else
-    const ox, oy = self:origin()
-    const x, y = num(...[4]) - ox, num(...[5]) - oy
-    ui:input_mouse_move(x, y)
-    const b? = button_of(math.tointeger(num(...[6])) or -1)
-    if b ~= nil and (kind == "pointerdown" or kind == "pointerup" or kind == "pointercancel") then
-      if kind == "pointerdown" then
-        -- Keeps moves and the release coming when a drag leaves the panel; fails
-        -- harmlessly when the pointer is already up.
-        self.target:invoke("setPointerCapture", ...[8])
-      catch
-      end
-      ui:input_mouse_button(b, kind == "pointerdown")
-    end
+    self:pointer_event(kind, ...)
   end
   self:want()
 end
@@ -171,12 +291,31 @@ local function physical(css: float, dpr: float): integer
   return math.tointeger(math.floor(css * dpr + 0.5)) or 0
 end
 
--- One composite frame: the page's scene, then the panel over its region.
+local function Panel:context_lost(): boolean
+  return flag(self.gl:invoke("isContextLost"))
+end
+
+-- Replaces a Hud whose GL objects went with a lost context (cui.web: after the host's
+-- context is lost and restored, close the Hud and attach a new one).
+local function Panel:reattach()
+  self.lost, self.stale = false, false
+  self:cancel_press()
+  self.hud:close()
+  self.hud = web.attach_hud(self.gl, THEME, ACCENT)
+end
+
+-- One composite frame: the page's scene, then the panel over its region (when it has
+-- one). Nothing while the context is lost.
 local function Panel:frame()
+  self.wanted = false
+  if self:context_lost() then
+    self.lost = true
+    return
+  end
+  if self.lost or self.stale then self:reattach() end
   const now = timer.monotonic_ns()
   const dt = (now - self.last_ns) / 1e9
   self.last_ns = now
-  self.wanted = false
   const o = self.o
   o:advance(dt)
   -- The satellite in scene units: the apoapsis distance spans the scene's half height.
@@ -188,6 +327,10 @@ local function Panel:frame()
   when is_float(f) then height = math.tointeger(math.floor(f)) or 0
   when is_integer(i) then height = i
   else
+  end
+  if not self.sized then
+    self.animating = false
+    return
   end
   const hud = self.hud
   hud:begin_frame(self.css_w, self.css_h, self.dpr, dt)
@@ -203,16 +346,31 @@ local function Panel:stop()
   self.closing = true
   self:close_raf()
   for i = 1, #self.listeners do self.listeners[i]:close() end
+  -- A press still held gives its pointer capture back to the page.
+  if self.button ~= nil then
+    do
+      self.target:invoke("releasePointerCapture", BV.is_float(self.pointer + 0.0))
+    catch
+    end
+    self:cancel_press()
+  end
 end
+
+local const NAVIGATION_KEYS: string = "Tab,Enter,NumpadEnter,Space,ArrowLeft,ArrowRight,ArrowUp,ArrowDown,Home,End,PageUp,PageDown"
 
 local const SPECS: {browser.DomEventSpec} = {
   browser.DomEventSpec { type = "pointerdown", prevent_default = true },
   browser.DomEventSpec { type = "pointermove", coalesce = "replace" },
   browser.DomEventSpec { type = "pointerup" },
   browser.DomEventSpec { type = "pointercancel" },
+  browser.DomEventSpec { type = "lostpointercapture" },
   browser.DomEventSpec { type = "pointerleave" },
   browser.DomEventSpec { type = "wheel", passive = false, prevent_default = true },
   browser.DomEventSpec { type = "contextmenu", prevent_default = true },
+  browser.DomEventSpec { type = "keydown", prevent_codes = NAVIGATION_KEYS },
+  browser.DomEventSpec { type = "keyup" },
+  browser.DomEventSpec { type = "focus" },
+  browser.DomEventSpec { type = "blur" },
 }
 
 function main(_args: {string}): integer
@@ -228,14 +386,15 @@ function main(_args: {string}): integer
   const ready = browser.binding("hudReady")
   defer ready:close()
   const owner = async.running()
-  const hud = web.attach_hud(gl, cui.THEME_DARK, cui.ACCENT_VIOLET)
-  defer hud:close()
   const p = Panel {
-    gl = gl, scene = scene, target = target, hud = hud, o = orbit.new_orbit(), owner = owner,
-    token = async.ResumeToken { source = "orbital-hud HUD" }, listeners = {}, raf = nil, waiting = false,
-    tick = false, wanted = true, animating = false, closing = false, sized = false, css_w = 0.0, css_h = 0.0,
-    dpr = 1.0, last_ns = timer.monotonic_ns(),
+    gl = gl, scene = scene, target = target, hud = web.attach_hud(gl, THEME, ACCENT), o = orbit.new_orbit(),
+    owner = owner, token = async.ResumeToken { source = "orbital-hud HUD" }, listeners = {}, raf = nil,
+    waiting = false, tick = false, wanted = true, animating = false, closing = false, sized = false, lost = false,
+    stale = false, css_w = 0.0, css_h = 0.0, dpr = 1.0, last_ns = timer.monotonic_ns(), pointer = NO_POINTER,
+    button = nil, focused = false,
   }
+  -- The Hud the panel has at the end (a restored context replaces it).
+  defer p.hud:close()
   defer p:stop()
   p.listeners[1] = browser.listen_dom_events(target, SPECS, function (...: BV): BV
     p:dom_event(...)
@@ -243,14 +402,12 @@ function main(_args: {string}): integer
   end, function (...: BV): BV
     -- (message, thrown, terminal): an overflow drops input and asks for a fresh frame;
     -- a terminal failure (the page went away) ends the program.
-    if #... >= 3 then
-      case ...[3]
-      when is_boolean(terminal) then
-        if terminal then p.closing = true end
-      else
-      end
+    if #... >= 3 and flag(...[3]) then
+      p.closing = true
+      p:wake()
+    else
+      p:want()
     end
-    p:want()
     return BV.is_nil()
   end)
   p.listeners[2] = browser.listen_resize(target, function (w: float, h: float, _bw: float, _bh: float, dpr: float)
@@ -259,6 +416,7 @@ function main(_args: {string}): integer
     p:want()
   end)
   ready:call(BV.is_callable(function (...: BV): BV
+    if #... >= 1 and str(...[1]) == "restored" then p.stale = true end
     p:want()
     return BV.is_nil()
   end), BV.is_callable(function (...: BV): BV
@@ -269,9 +427,9 @@ function main(_args: {string}): integer
   while not p.closing do
     if p.tick then
       p.tick = false
-      if p.sized then p:frame() end
+      p:frame()
     end
-    if p.wanted or p.o.playing or p.animating then p:open_raf() else p:close_raf() end
+    if p:needs_frames() then p:open_raf() else p:close_raf() end
     if not p.closing then p:sleep() end
   end
   return 0

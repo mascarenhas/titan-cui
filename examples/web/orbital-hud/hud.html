@@ -15,18 +15,25 @@
   - The page lends its WebGL2 context as binding `hudgl` (cui-webgl.bindings.mjs grants
     the panel exactly the calls it makes on it), a `drawScene(x, y, r)` function that
     draws the whole scene and returns the drawing buffer's height, and #hud-target as
-    roots.hudtarget (cui-hud.bindings.mjs): an element over exactly the panel's region.
-    Pointer and wheel events there are the panel's, and their defaults are prevented as
-    they are dispatched. A click anywhere else is the page's: here it recolors the Earth.
+    roots.hudtarget (cui-hud.bindings.mjs): a focusable element over exactly the panel's
+    region. Pointer and wheel events there are the panel's, and their defaults are
+    prevented as they are dispatched; so are the navigation keys the panel uses while it
+    has keyboard focus (Tab moves between its controls, Escape gives focus back to the
+    page). A click anywhere else is the page's: here it recolors the Earth.
   - The program calls `hudReady(requestFrame, close)` once the panel is up. The page
     calls requestFrame() whenever its scene changes or the canvas is resized: the
     browser then clears the drawing buffer (preserveDrawingBuffer is false), and the
     program redraws scene and panel together in one frame. The page never presents a
-    frame on its own while the panel is attached.
-  - Detaching (the button, or leaving the page): the page calls close() and waits for
-    the program to return (its listeners, animation frames and GL objects are gone),
-    releases both callables and disposes the instance. The context stays the page's,
-    which draws its scene itself from then on.
+    frame on its own while the panel is attached. After a lost context is restored, the
+    page rebuilds its own GL objects and calls requestFrame("restored"): the program
+    attaches a new panel before drawing.
+  - Detaching (the button, leaving the page, or the program ending on its own) is one
+    teardown, whichever comes first and however often it is asked for. A program still
+    starting is waited for (it either hands over its callables or ends). The page calls
+    close() and waits for the program to return (its listeners, animation frames and GL
+    objects are gone), releases both callables whatever happened, disposes the instance,
+    and retires #hud-target, so the region is the scene's again. The context stays the
+    page's, which draws its scene itself from then on.
 -->
 <html lang="en">
 <head>
@@ -38,13 +45,16 @@
   #stage { position: fixed; inset: 0; }
   #scene { display: block; width: 100%; height: 100%; }
   #hud-target { position: absolute; left: 0; top: 0; width: 360px; height: 380px; touch-action: none; }
+  #hud-target:focus { outline: none; }
+  #hud-target:focus-visible { outline: 2px solid #8b5cf6; outline-offset: -2px; border-radius: 16px; }
   #detach { position: absolute; right: 12px; top: 12px; font: 13px system-ui, sans-serif; padding: 6px 10px; }
 </style>
 </head>
 <body>
 <div id="stage">
   <canvas id="scene" aria-label="Orbit scene"></canvas>
-  <div id="hud-target" aria-label="Orbit controls"></div>
+  <div id="hud-target" tabindex="0" aria-label="Orbit controls"
+       aria-description="Tab moves between the controls; Escape returns to the page"></div>
   <button id="detach" type="button">Detach HUD</button>
 </div>
 <script type="module">
@@ -64,25 +74,30 @@ void main() { gl_Position = vec4(a_pos, 0.0, 1.0); gl_PointSize = a_size; v_colo
 const FS = `#version 300 es
 precision mediump float; in vec3 v_color; out vec4 color;
 void main() { vec2 d = gl_PointCoord - 0.5; if (dot(d, d) > 0.25) discard; color = vec4(v_color, 1.0); }`;
-const program = gl.createProgram();
-for (const [type, source] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
-  const s = gl.createShader(type);
-  gl.shaderSource(s, source);
-  gl.compileShader(s);
-  gl.attachShader(program, s);
-  gl.deleteShader(s);
+let program, vao, buffer;
+// The page's GL objects; made again after a lost context is restored.
+function buildScene() {
+  program = gl.createProgram();
+  for (const [type, source] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, source);
+    gl.compileShader(s);
+    gl.attachShader(program, s);
+    gl.deleteShader(s);
+  }
+  ["a_pos", "a_size", "a_color"].forEach((name, i) => gl.bindAttribLocation(program, i, name));
+  gl.linkProgram(program);
+  vao = gl.createVertexArray();
+  buffer = gl.createBuffer();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  for (const [i, size, offset] of [[0, 2, 0], [1, 1, 8], [2, 3, 12]]) {
+    gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(i, size, gl.FLOAT, false, 24, offset);
+  }
+  gl.bindVertexArray(null);
 }
-["a_pos", "a_size", "a_color"].forEach((name, i) => gl.bindAttribLocation(program, i, name));
-gl.linkProgram(program);
-const vao = gl.createVertexArray();
-const buffer = gl.createBuffer();
-gl.bindVertexArray(vao);
-gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-for (const [i, size, offset] of [[0, 2, 0], [1, 1, 8], [2, 3, 12]]) {
-  gl.enableVertexAttribArray(i);
-  gl.vertexAttribPointer(i, size, gl.FLOAT, false, 24, offset);
-}
-gl.bindVertexArray(null);
+buildScene();
 
 const SKY = [0x10 / 255, 0x1a / 255, 0x3a / 255];
 const BLUE = [0.15, 0.39, 0.92], GREEN = [0.13, 0.77, 0.37];
@@ -96,6 +111,7 @@ let last = [0, 0, 0];
 // It sets every piece of GL state it uses: the panel leaves its own (cui.web's contract).
 function drawScene(x, y, r) {
   last = [x, y, r];
+  if (gl.isContextLost()) return canvas.height;
   const w = canvas.width, h = canvas.height, dpr = devicePixelRatio || 1;
   const panel = target.offsetWidth * dpr;
   const cx = panel + (w - panel) / 2, cy = h / 2, scale = Math.min(w - panel, h) * 0.45;
@@ -122,29 +138,10 @@ function drawScene(x, y, r) {
   return h;
 }
 
-// The panel, attached as a HUD. `orbitalHud` is the page's handle on it.
+// The panel, attached as a HUD.
 let callables = null;
-const hud = window.orbitalHud = {
-  state: "starting",   // starting | running | detaching | detached | failed
-  requestFrame() {
-    if (callables) callables.requestFrame.call();
-    else if (hud.state === "detached") drawScene(...last);
-  },
-  async detach() {
-    if (hud.state !== "running") return;
-    hud.state = "detaching";
-    const { requestFrame, close } = callables;
-    callables = null;
-    await close.call();
-    await running;            // main returned: listeners, animation frames, the panel's GL objects gone
-    requestFrame.release();
-    close.release();
-    await instance.dispose();
-    hud.state = "detached";
-    drawScene(last[0], last[1], last[2]);   // the page's context, now drawn by the page alone
-  },
-};
-
+let ready;
+const handedOver = new Promise(resolve => { ready = resolve; });
 const generated = [
   cui.createGenerated({}, { allowAmbient: cui.requestedGlobalAnchors }),
   webgl.createGenerated({}, { allowAmbient: webgl.requestedGlobalAnchors }),
@@ -153,16 +150,71 @@ const generated = [
 const { bindings, reflection } = cui.composeBindings(generated, {
   hudgl: gl,
   drawScene,
-  hudReady(requestFrame, close) { callables = { requestFrame, close }; hud.state = "running"; },
+  hudReady(requestFrame, close) {
+    callables = { requestFrame, close };
+    if (hud.state === "starting") hud.state = "running";
+    ready();
+  },
 });
 const instance = create({ bindings, reflection });
 const text = bytes => new TextDecoder().decode(bytes ?? new Uint8Array());
+// Settles when main returns or fails, never rejects; a program that ends on its own
+// (a failure, or its listeners terminated) is torn down like a detach.
 const running = instance.run([]).then(result => {
   if (result.kind === "failed") {
-    hud.state = "failed";
+    hud.failed = true;
     console.error(`orbital-hud HUD failed: ${text(result.bytes)}\n${text(result.trace)}`);
   }
-});
+}, error => {
+  hud.failed = true;
+  console.error(`orbital-hud HUD failed: ${error}`);
+}).finally(() => { hud.detach(); });
+
+// Escape gives keyboard focus back to the page.
+function onEscape(event) { if (event.key === "Escape") target.blur(); }
+target.addEventListener("keydown", onEscape);
+
+// The region is the scene's again: no hit target, no focus, no listener.
+function retireTarget() {
+  target.removeEventListener("keydown", onEscape);
+  target.blur();
+  target.removeAttribute("tabindex");
+  target.hidden = true;
+}
+
+// The one teardown (detach, pagehide, or the program ending): runs once; every later
+// call gets the same promise.
+let teardown = null;
+async function retire() {
+  hud.state = "detaching";
+  // A program still starting either hands over its callables or ends.
+  await Promise.race([handedOver, running]);
+  const c = callables;
+  callables = null;
+  let closed = false;
+  if (c) {
+    try { await c.close.call(); closed = true; } catch { /* already ended: dispose settles it */ }
+  }
+  if (closed) await running;   // main returned: listeners, animation frames, the panel's GL objects gone
+  for (const f of c ? [c.requestFrame, c.close] : []) {
+    try { f.release(); } catch { /* released with the instance */ }
+  }
+  try { await instance.dispose(); } catch { /* already disposed */ }
+  retireTarget();
+  hud.state = hud.failed ? "failed" : "detached";
+  drawScene(...last);   // the page's context, now drawn by the page alone
+}
+
+// The page's handle on the panel. state: starting | running | detaching | detached | failed.
+const hud = window.orbitalHud = {
+  state: "starting",
+  failed: false,
+  requestFrame(reason) {
+    if (callables) callables.requestFrame.call(...(reason ? [reason] : []));
+    else if (hud.state === "detached" || hud.state === "failed") drawScene(...last);
+  },
+  detach() { return (teardown ??= retire()); },
+};
 
 // The canvas's backing store in device pixels; a resize clears it, so ask for a frame.
 function fit() {
@@ -176,6 +228,14 @@ function fit() {
 }
 new ResizeObserver(fit).observe(canvas);
 fit();
+
+// A lost context can come back only if the loss is prevented; once it is back, the
+// page's objects are made again and the program is told to attach a new panel.
+canvas.addEventListener("webglcontextlost", event => event.preventDefault());
+canvas.addEventListener("webglcontextrestored", () => {
+  buildScene();
+  hud.requestFrame("restored");
+});
 
 // The page's own input: a click on the scene (the panel's region never gets here) recolors the Earth.
 canvas.addEventListener("pointerdown", () => {

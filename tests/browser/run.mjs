@@ -14,6 +14,8 @@
 // --bindings  directory with the generated *.bindings.mjs (default gen/browser;
 //             the package smoke passes the installed dist/browser/cui).
 // --native-shot  the native headless hello-cui screenshot at scale 1 (BW-2 compares bytes).
+//             Without it, BW-2:native-identity is skipped (and counted as skipped, not
+//             passed) when every case runs, and fails when a --case selected it.
 // --case ID   run only this case (repeatable): the case whose id is ID, or every case
 //             whose id starts with "ID:" (`--case BW-2` runs BW-2:software and
 //             BW-2:native-identity). A --case that selects nothing fails the run.
@@ -97,6 +99,9 @@ function countText(o, value) { return o.split(`text=${value}|`).length - 1; }
 const results = [];
 const h = await Harness.start({ root: ROOT, chrome: process.env.TITAN_CHROME });
 
+// Thrown by a case that cannot run in this configuration; counted apart from passes.
+class Skip extends Error {}
+
 async function run(name, fn) {
   if (!wanted(name)) return;
   const pages = [];
@@ -113,6 +118,11 @@ async function run(name, fn) {
     results.push({ name, ok: true, note: note ?? "" });
     console.log(`ok   ${name} (${Date.now() - t0} ms)${note ? " — " + note : ""}`);
   } catch (error) {
+    if (error instanceof Skip) {
+      results.push({ name, ok: true, skipped: true, note: error.message });
+      console.log(`skip ${name}: ${error.message}`);
+      return;
+    }
     results.push({ name, ok: false, note: error.message });
     console.log(`FAIL ${name}: ${error.message}`);
     for (const p of pages) {
@@ -148,6 +158,10 @@ for (const renderer of ["webgl2", "software"]) {
 
 // BW-2: software hello-cui equals the native headless screenshot byte for byte.
 await run("BW-2:native-identity", async open => {
+  if (!nativeShot) {
+    if (cases.length) throw new Error("selected without --native-shot PNG (the native headless hello-cui screenshot it compares against)");
+    throw new Skip("no --native-shot");
+  }
   const page = await open({ image: image("hello-cui"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", env: { CUI_RENDERER: "software" } }, { width: 480, height: 360 });
   await page.waitFor("window.__cui && window.__cui.status === 'running'");
   await sleep(1500);
@@ -160,7 +174,6 @@ await run("BW-2:native-identity", async open => {
   for (let i = 0; i < img.data.length; i += 4) { if (img.data[i] < 200) fgSw++; if (gl.data[i] < 200) fgGl++; }
   const ratio = fgGl / fgSw;
   assert(ratio > 0.95 && ratio < 1.05, `WebGL2 foreground ${fgGl} vs software ${fgSw}`);
-  if (!nativeShot) return `software foreground ${fgSw}, WebGL2 ${fgGl}; native comparison skipped (no --native-shot)`;
   const native = decodePng(await readFile(nativeShot));
   assert(native.width === img.width && native.height === img.height, `native ${native.width}x${native.height} vs ${img.width}x${img.height}`);
   let diff = 0, maxd = 0;
@@ -547,7 +560,10 @@ await exampleCases({ run, h, deployed, webImage, webMod, shots, sleep, assert, o
 
 await h.close();
 const failed = results.filter(r => !r.ok);
+const skipped = results.filter(r => r.skipped);
 const unmatched = cases.filter(c => !selected.has(c));
 for (const c of unmatched) console.log(`FAIL --case ${c}: no such case`);
-console.log(`\n${results.length - failed.length}/${results.length} browser gates passed`);
+const ran = results.length - skipped.length;
+const skips = skipped.length ? `, ${skipped.length} skipped (${skipped.map(r => r.name).join(", ")})` : "";
+console.log(`\n${ran - failed.length}/${ran} browser gates passed${skips}`);
 process.exitCode = failed.length || unmatched.length ? 1 : 0;

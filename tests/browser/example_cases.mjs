@@ -6,11 +6,37 @@
 // never written into them. Coordinates come from the examples' own layout, which is
 // the same in the browser as in the native offscreen tests at the same size.
 
+import { readFile, writeFile, rm } from "node:fs/promises";
+import { dirname, join as joinPath, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
 // Counts requestAnimationFrame calls (titan:raf schedules every animation frame with it).
 const COUNT_RAF = `(() => {
   const real = window.requestAnimationFrame.bind(window);
   window.__raf = 0;
   window.requestAnimationFrame = cb => { window.__raf++; return real(cb); };
+})();`;
+
+// Detaches the HUD the moment the page defines its handle, while the program is still
+// starting (before it has handed over its callables), and records the state it saw.
+const DETACH_EARLY = `(() => {
+  let hud;
+  Object.defineProperty(window, "orbitalHud", {
+    configurable: true,
+    get: () => hud,
+    set: v => { hud = v; queueMicrotask(() => { window.__detachState = v.state; v.detach(); }); },
+  });
+})();`;
+
+// Records, for every wheel and keydown that reaches the window, whether its default
+// was prevented on the way (by the HUD's listener on its hit target).
+const RECORD_DEFAULTS = `(() => {
+  window.__wheel = [];
+  window.__keys = [];
+  addEventListener("wheel", e => window.__wheel.push(e.defaultPrevented), { passive: true });
+  addEventListener("keydown", e => window.__keys.push(e.code + ":" + e.defaultPrevented));
 })();`;
 
 // Tracks the WebGL objects the HUD program's image creates (its frames are on the stack)
@@ -227,26 +253,65 @@ export async function exampleCases({ run, h, deployed, shots, sleep, assert, col
   // paces its frames on animation frames; a click in the panel's hit target toggles
   // play, a click outside reaches the page; detaching leaves no listener, animation
   // frame or panel GL object behind, and the page's context and scene live on.
-  await run("EX:orbital-hud:hud", () => withPage("orbital-hud", "hud.html", { width: 960, height: 600 }, { init: COUNT_RAF + TRACK_HUD_GL }, async page => {
+  // orbital-hud's panel as a HUD over the page's WebGL2 scene (binding addendum §8.1,
+  // §8.2): paced by animation frames only while something changes; input inside the hit
+  // target is the panel's, outside it the page's; keyboard input only while the panel
+  // has focus; no frames while the panel has no area or the context is lost; a lost
+  // drag does not stick; detach leaves no listener, animation frame, panel GL object or
+  // hit target behind.
+  await run("EX:orbital-hud:hud", () => withPage("orbital-hud", "hud.html", { width: 960, height: 600 }, { init: COUNT_RAF + TRACK_HUD_GL + RECORD_DEFAULTS }, async page => {
+    const SKY = [0x10, 0x1a, 0x3a], BLUE = [38, 99, 235], GREEN = [33, 196, 94];
+    const eval_ = expr => page.eval(expr);
+    const panelShown = img => !near(pixel(img, 100, 300), SKY, 8);
+    // Play/Pause, then the pointer leaves the panel (once the click has been taken: a
+    // press, release and leave in one frame's input is no click).
+    const clickPlayAndLeave = async () => {
+      await page.click(ORBIT_PLAY.x, ORBIT_PLAY.y);
+      await sleep(300);
+      await page.mouse("mouseMoved", EARTH.x, EARTH.y, "none", 0, 0);
+    };
     await page.waitFor("window.orbitalHud && window.orbitalHud.state === 'running'", 20000);
     await sleep(1500);
     const playing = await rafOver(page, 1000);
     assert(playing >= 10 && playing <= 240, `playing: ${playing} animation frames in 1 s`);
     const shot = await page.screenshot(join(shots, "ex-orbital-hud-hud.png"));
-    const SKY = [0x10, 0x1a, 0x3a], BLUE = [38, 99, 235], GREEN = [33, 196, 94];
     let sky = 0;
     for (let x = 700; x < 940; x++) if (near(pixel(shot, x, 590), SKY, 3)) sky++;
     assert(sky > 200, `the page's scene is not under the panel's frame (${sky}/240 sky pixels)`);
-    assert(!near(pixel(shot, 100, 300), SKY, 8), "no panel over the scene at (100,300)");
-    const objects = await page.eval("window.__gl.hud.size");
+    assert(panelShown(shot), "no panel over the scene at (100,300)");
+    const objects = await eval_("window.__gl.hud.size");
     assert(objects > 0, "the panel made no GL objects");
     const listening = await page.listeners("#hud-target");
-    assert(listening && listening.includes("pointerdown") && listening.includes("wheel"), `hit target listeners ${listening}`);
+    for (const type of ["pointerdown", "lostpointercapture", "wheel", "keydown", "focus", "blur"]) {
+      assert(listening && listening.includes(type), `hit target listeners ${listening}: no ${type}`);
+    }
+    await page.wheel(100, 300, 0, 40);
+    await sleep(200);
+    assert(await eval_("window.__wheel.at(-1)") === true, "a wheel over the panel kept its default");
     // Inside the hit target: the panel's Play/Pause (the window's layout: a 16-point column).
     await page.click(ORBIT_PLAY.x, ORBIT_PLAY.y);
     await sleep(700);
     const paused = await rafOver(page, 1000);
     assert(paused === 0, `paused: ${paused} animation frames in 1 s`);
+
+    // A drag on the eccentricity slider that loses its pointer capture is cancelled: the
+    // knob stays where the drag left it when the pointer moves on with its button down.
+    const knob0 = knobX(await page.screenshot());
+    assert(knob0 > 40, "no eccentricity knob");
+    await page.mouse("mouseMoved", knob0, E_SLIDER_Y, "none", 0, 0);
+    await page.mouse("mousePressed", knob0, E_SLIDER_Y, "left", 1, 1);
+    for (let k = 1; k <= 6; k++) { await page.mouse("mouseMoved", knob0 + 5 * k, E_SLIDER_Y, "left", 0, 1); await sleep(30); }
+    await sleep(300);
+    const dragged = knobX(await page.screenshot());
+    assert(Math.abs(dragged - (knob0 + 30)) <= 4, `the drag did not move the knob: ${knob0} → ${dragged}`);
+    await eval_("document.getElementById('hud-target').releasePointerCapture(1), true");
+    await sleep(200);
+    for (let k = 1; k <= 8; k++) { await page.mouse("mouseMoved", dragged + 10 * k, E_SLIDER_Y, "left", 0, 1); await sleep(30); }
+    await sleep(300);
+    const after_loss = knobX(await page.screenshot());
+    assert(Math.abs(after_loss - dragged) <= 2, `the lost drag stuck: the knob followed the pointer ${dragged} → ${after_loss}`);
+    await page.mouse("mouseReleased", dragged + 80, E_SLIDER_Y, "left", 1, 0);
+
     // Outside it: the page's own handler recolors the Earth and asks for one frame. The
     // pointer leaves the panel first (its hover fades out over a few dozen frames).
     await page.mouse("mouseMoved", EARTH.x, EARTH.y, "none", 0, 0);
@@ -264,26 +329,187 @@ export async function exampleCases({ run, h, deployed, shots, sleep, assert, col
     assert(repaint >= 1 && repaint <= 4, `the host's request took ${repaint} animation frames`);
     const still = await rafOver(page, 1000);
     assert(still === 0, `the panel did not see the page's click, and stays paused: ${still} animation frames`);
-    // Detach: close() → main returns → release both callables → dispose.
-    const hostObjects = await page.eval("window.__gl.host()");
-    await page.eval("window.orbitalHud.detach()");
-    assert(await page.eval("window.orbitalHud.state") === "detached", "not detached");
-    assert(await page.eval("window.__gl.hud.size") === 0, "panel GL objects left after close");
-    assert(await page.eval("window.__gl.host()") === hostObjects, "the panel deleted page GL objects");
+
+    // Keyboard: the page's keys keep their defaults while the panel lacks focus; Tab
+    // focuses the hit target, Tab again the panel's first control (Play), Space plays and
+    // pauses; Escape gives focus back and the panel no longer sees Space.
+    const key = async (k, code, vk, text) => { await page.key(k, code, { windowsVirtualKeyCode: vk, text }); await sleep(250); };
+    await key(" ", "Space", 32, " ");
+    assert(await eval_("window.__keys.at(-1)") === "Space:false", "the page's Space was prevented");
+    assert(await rafOver(page, 600) === 0, "Space played the panel without focus");
+    await key("Tab", "Tab", 9);
+    assert(await eval_("document.activeElement.id") === "hud-target", "Tab did not focus the panel");
+    await key("Tab", "Tab", 9);
+    assert(await eval_("window.__keys.at(-1)") === "Tab:true", "the panel's Tab kept its default");
+    await key(" ", "Space", 32, " ");
+    assert(await eval_("window.__keys.at(-1)") === "Space:true", "the panel's Space kept its default");
+    await sleep(400);
+    const keyed = await rafOver(page, 1000);
+    assert(keyed >= 10, `Tab, Space did not play the orbit: ${keyed} animation frames in 1 s`);
+    await key(" ", "Space", 32, " ");
+    await sleep(700);
+    assert(await rafOver(page, 1000) === 0, "Space did not pause the orbit");
+    await key("Escape", "Escape", 27);
+    assert(await eval_("document.activeElement.id") !== "hud-target", "Escape left the panel focused");
+    await key(" ", "Space", 32, " ");
+    assert(await eval_("window.__keys.at(-1)") === "Space:false", "Space after Escape was prevented");
+    assert(await rafOver(page, 800) === 0, "the panel saw Space after Escape");
+
+    // No area: no animation frames, playing or not; the first resize back takes one frame
+    // (paused) or resumes the animation (playing).
+    const target = "document.getElementById('hud-target')";
+    await clickPlayAndLeave();
+    await sleep(800);
+    const replaying = await rafOver(page, 1000);
+    await page.screenshot(join(shots, "ex-orbital-hud-hud-replay.png"));
+    assert(replaying >= 10, `Play did not play the orbit again: ${replaying} animation frames in 1 s`);
+    await eval_(`${target}.style.width = '0px', true`);
+    await sleep(500);
+    const hidden_playing = await rafOver(page, 1000);
+    assert(hidden_playing === 0, `playing with no panel area: ${hidden_playing} animation frames in 1 s`);
+    await eval_(`${target}.style.width = '', true`);
+    await sleep(500);
+    const restored_playing = await rafOver(page, 1000);
+    assert(restored_playing >= 10, `the restored panel did not resume playing: ${restored_playing} animation frames`);
+    assert(panelShown(await page.screenshot()), "the restored panel is not drawn");
+    await clickPlayAndLeave();
+    await sleep(1200);
+    assert(await rafOver(page, 500) === 0, "not paused");
+    await eval_(`${target}.style.width = '0px', true`);
+    await sleep(500);
+    assert(await rafOver(page, 1000) === 0, "paused with no panel area: animation frames");
+    const r1 = await raf(page);
+    await eval_(`${target}.style.width = '', true`);
+    await sleep(800);
+    const one = (await raf(page)) - r1;
+    assert(one >= 1 && one <= 3, `the first resize back took ${one} animation frames`);
+
+    // A lost context: no frames while it is lost (playing), the panel back after the
+    // restore with a new Hud's GL objects.
+    await clickPlayAndLeave();
+    await sleep(800);
+    await eval_("window.__lose = document.getElementById('scene').getContext('webgl2').getExtension('WEBGL_lose_context'), window.__lose.loseContext(), true");
+    await sleep(500);
+    const lost = await rafOver(page, 1000);
+    assert(lost === 0, `playing with a lost context: ${lost} animation frames in 1 s`);
+    await eval_("window.__lose.restoreContext(), true");
+    await sleep(1500);
+    const back = await rafOver(page, 1000);
+    assert(back >= 10, `the orbit did not resume after the restore: ${back} animation frames`);
+    const restored = await page.screenshot(join(shots, "ex-orbital-hud-hud-restored.png"));
+    assert(panelShown(restored), "no panel after the restore");
+    assert(await eval_("window.__gl.hud.size") === objects, "the restored panel's GL objects");
+    await clickPlayAndLeave();
+    await sleep(1200);
+
+    // Detach: close() → main returns → release both callables → dispose → hit target retired.
+    const hostObjects = await eval_("window.__gl.host()");
+    await eval_("window.orbitalHud.detach()");
+    assert(await eval_("window.orbitalHud.state") === "detached", "not detached");
+    assert(await eval_("window.__gl.hud.size") === 0, "panel GL objects left after close");
+    assert(await eval_("window.__gl.host()") === hostObjects, "the panel deleted page GL objects");
     const left = await page.listeners("#hud-target");
     assert(left && left.length === 0, `hit target listeners after detach: ${left}`);
     const idle = await rafOver(page, 1000);
     assert(idle === 0, `animation frames after detach: ${idle}`);
-    assert(await page.eval("!document.getElementById('scene').getContext('webgl2').isContextLost()"), "the page's context was lost");
+    assert(await eval_("!document.getElementById('scene').getContext('webgl2').isContextLost()"), "the page's context was lost");
+    // Without the panel, the page's scene centers the Earth in the whole canvas.
     const alone = await page.screenshot(join(shots, "ex-orbital-hud-hud-detached.png"));
-    assert(near(pixel(alone, EARTH.x, EARTH.y), GREEN, 12), "the page no longer draws its scene");
-    assert(near(pixel(alone, 100, 300), SKY, 3) || near(pixel(alone, 100, 300), [229, 235, 255], 30), "the panel is still drawn after detach");
-    return `playing ${playing} rAF/s, ${objects} panel GL objects, paused 0 rAF; host click repainted in ${repaint} frame(s); detached: 0 listeners, 0 panel objects, ${hostObjects} page objects kept, 0 rAF`;
+    const earth = pixel(alone, CANVAS_CENTER.x, CANVAS_CENTER.y);
+    assert(near(earth, GREEN, 12), `the page no longer draws its scene: ${earth}`);
+    assert(!panelShown(alone) || near(pixel(alone, 100, 300), [229, 235, 255], 30), "the panel is still drawn after detach");
+    // The former panel region is the scene's: the topmost element there, the page's click
+    // handler, unprevented wheels, and no focusable hit target.
+    assert(await eval_("document.elementFromPoint(100, 300).id") === "scene", "the hit target still covers the panel region");
+    await page.click(100, 300);
+    await sleep(400);
+    const recolored = pixel(await page.screenshot(), CANVAS_CENTER.x, CANVAS_CENTER.y);
+    assert(near(recolored, BLUE, 12), `a click in the former panel region did not reach the page: ${recolored}`);
+    await page.wheel(100, 300, 0, 40);
+    await sleep(200);
+    assert(await eval_("window.__wheel.at(-1)") === false, "a wheel in the former panel region was prevented");
+    assert(await eval_(`${target}.hidden && ${target}.tabIndex === -1`), "the hit target is still focusable");
+    return `playing ${playing} rAF/s, ${objects} panel GL objects; lost drag cancelled (knob ${dragged} → ${after_loss}); `
+      + `keyboard only while focused (Tab, Space played ${keyed} rAF/s); no area 0 rAF playing and paused, ${one} frame back; `
+      + `lost context 0 rAF, restored ${back} rAF/s; detached: 0 listeners, 0 panel objects, ${hostObjects} page objects kept, `
+      + `0 rAF, the region's clicks and wheels the page's`;
   }));
+
+  // The page detaches while the program is still starting: the teardown waits for it,
+  // closes it and leaves the page alone, with nothing of the panel left.
+  await run("EX:orbital-hud:hud:early", () => withPage("orbital-hud", "hud.html", { width: 960, height: 600 }, { init: COUNT_RAF + TRACK_HUD_GL + DETACH_EARLY }, async page => {
+    await page.waitFor("window.orbitalHud && window.orbitalHud.state === 'detached'", 20000);
+    const seen = await page.eval("window.__detachState");
+    assert(seen === "starting", `detach was not asked for while starting (${seen})`);
+    const left = await page.listeners("#hud-target");
+    assert(left && left.length === 0, `hit target listeners after an early detach: ${left}`);
+    assert(await page.eval("window.__gl.hud.size") === 0, "panel GL objects left after an early detach");
+    const idle = await rafOver(page, 1000);
+    assert(idle === 0, `animation frames after an early detach: ${idle}`);
+    assert(await page.eval("document.getElementById('hud-target').hidden"), "the hit target was not retired");
+    assert(await page.eval("document.elementFromPoint(100, 300).id") === "scene", "the region is not the scene's");
+    // The program never drew, so the page's scene is its sky and stars (no orbit yet).
+    const img = await page.screenshot(join(shots, "ex-orbital-hud-hud-early.png"));
+    let sky = 0;
+    for (let x = 0; x < 360; x++) if (near(pixel(img, x, 300), [0x10, 0x1a, 0x3a], 3)) sky++;
+    assert(sky > 300, `the page does not draw its scene over the former panel region (${sky}/360 sky pixels)`);
+    return "detached while starting: 0 listeners, 0 panel GL objects, 0 rAF, hit target retired, the page draws";
+  }));
+
+  // A page that does not compose cui-hud.bindings.mjs: cui.web.hud_target() is nil, the
+  // program fails with its diagnostic, and the page takes its region back. The variant
+  // page is written next to the deployed one for this case only.
+  await run("EX:orbital-hud:hud:no-target", async () => {
+    const page_path = await deployed("orbital-hud", "hud.html");
+    const source = await readFile(joinPath(ROOT, page_path), "utf8");
+    const variant = source
+      .replace('import * as hudBindings from "./cui/cui-hud.bindings.mjs";\n', "")
+      .replace(/^ {2}hudBindings\.createGenerated\(.*\n/m, "");
+    assert(variant !== source && !variant.includes("hudBindings"), "hud.html no longer composes cui-hud the way this case removes it");
+    const variant_path = page_path.replace(/hud\.html$/, "hud.no-target.test.html");
+    await writeFile(joinPath(ROOT, variant_path), variant);
+    try {
+      return await withPage("orbital-hud", "hud.no-target.test.html", { width: 960, height: 600 }, { init: COUNT_RAF + TRACK_HUD_GL }, async page => {
+        await page.waitFor("window.orbitalHud && window.orbitalHud.state === 'failed'", 20000);
+        const errors = page.console.filter(m => m.level === "error");
+        assert(errors.length === 1 && errors[0].text.includes("compose cui-hud.bindings.mjs"),
+          `not the program's diagnostic: ${errors.map(m => m.text.split("\n")[0]).join(" | ")}`);
+        assert(await page.eval("window.__gl.hud.size") === 0, "panel GL objects without a hit target");
+        assert(await page.eval("document.getElementById('hud-target').hidden"), "the hit target was not retired");
+        assert(await page.eval("document.elementFromPoint(100, 300).id") === "scene", "the region is not the scene's");
+        const idle = await rafOver(page, 1000);
+        assert(idle === 0, `animation frames after the failure: ${idle}`);
+        const img = await page.screenshot(join(shots, "ex-orbital-hud-hud-no-target.png"));
+        let sky = 0;
+        for (let x = 0; x < 360; x++) if (near(pixel(img, x, 300), [0x10, 0x1a, 0x3a], 3)) sky++;
+        assert(sky > 300, `the page does not draw its scene over the former panel region (${sky}/360 sky pixels)`);
+        page.console = page.console.filter(m => m !== errors[0]);
+        return `failed with its diagnostic ("${errors[0].text.split("\n")[0].slice(0, 90)}…"); region and scene the page's`;
+      });
+    } finally {
+      await rm(joinPath(ROOT, variant_path), { force: true });
+    }
+  });
+}
+
+// The eccentricity slider's knob: the brightest pixels on its track row (y = 150 in the
+// HUD's layout, x 32..328), as their mean x.
+const E_SLIDER_Y = 150;
+function knobX(img) {
+  let sum = 0, n = 0;
+  for (let y = E_SLIDER_Y - 4; y <= E_SLIDER_Y + 4; y++) {
+    for (let x = 28; x < 336; x++) {
+      const i = (y * img.width + x) * 4;
+      if (img.data[i] > 235 && img.data[i + 1] > 235 && img.data[i + 2] > 235) { sum += x; n++; }
+    }
+  }
+  return n ? Math.round(sum / n) : -1;
 }
 
 // examples/web/orbital-hud/hud.html at 960x600: the Earth's center (the scene's middle right of the 340-point panel).
 const EARTH = { x: 650, y: 300 };
+// The same page once the panel is gone: the scene's Earth at the canvas's center.
+const CANVAS_CENTER = { x: 480, y: 300 };
 // examples/hello-cui at 480x360 points: the "Click me" button's center.
 const HELLO_BUTTON = { x: 80, y: 172 };
 // examples/orbital-hud at 960x600 points: the Play/Pause button's center (view_test's `s.play`).

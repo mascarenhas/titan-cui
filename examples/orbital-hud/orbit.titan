@@ -138,7 +138,9 @@ function hud(ui: cui.Context, o: Orbit): cui.Rect
   layout.card { ui = ui, id = "orbit-panel", width = cui.FILL, pad = 16.0, gap = 10.0, body = function ()
     controls.heading(ui, "Orbit", 3)
     layout.row { ui = ui, gap = 8.0, body = function ()
-      const label = o.playing and "Pause" or "Play"
+      -- "###play" keeps one identity across the label change, so the button keeps
+      -- keyboard focus when it toggles.
+      const label = o.playing and "Pause###play" or "Play###play"
       const icon = o.playing and icons.PAUSE or icons.PLAY
       if controls.button { ui = ui, label = label, icon = icon, variant = cui.BUTTON_PRIMARY } then
         o.playing = not o.playing
