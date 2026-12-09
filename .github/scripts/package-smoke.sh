@@ -374,7 +374,7 @@ done | tar --null -T - -cf -) | (cd "$src" && tar -xf -)
 rocks=$workspace/rocks
 mkdir "$rocks"
 src_url=$src
-if ((windows)); then src_url=/$(cygpath -m "$src"); fi
+if ((windows)); then src_url=$(cygpath -m "$src"); fi
 pack_install() {   # $1 rockspec: packed from $src into $rocks, then installed
   local rock=${1%.rockspec}.src.rock
   sed "s|^   url = \"git+https://github.com/mascarenhas/titan-cui.git\",|   url = \"git+file://$src_url\",|" \

@@ -626,7 +626,12 @@ local function sdk_root(o)
 end
 
 local function provider_path(o)
-   return o.provider .. ";" .. sdk_root(o) .. (o.target == "browser" and "/lib/titan-browser/0.6" or "/lib/titan/0.6")
+   if o.target == "browser" then
+      return o.provider .. ";" .. sdk_root(o) .. "/lib/titan-browser/0.6"
+   end
+   -- Keep ;; so native launchers (especially Windows .exe launchers whose module
+   -- DLLs are referenced relative to !/../lib/titan/0.6) retain the runtime default.
+   return o.provider .. ";" .. sdk_root(o) .. "/lib/titan/0.6;;"
 end
 
 -- The environment of a titanc run: the build profile chosen for this build
