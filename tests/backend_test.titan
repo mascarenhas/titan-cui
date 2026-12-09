@@ -31,13 +31,15 @@ end
 function test_explicit_backend_is_honored(_: test.Context)
   const name = auto_backend()
   test.assert(name ~= "", "auto selected a backend")
-  const window = app.create { title = "explicit", width = 160, height = 120, hidden = true, backend = name }
-  const selected = window:backend()
-  window:close()
-  test.assert(selected == name, "explicit " .. name .. " selected " .. selected)
+  do
+    const window = app.create { title = "explicit", width = 160, height = 120, hidden = true, backend = name }
+    defer window:close()
+    const selected = window:backend()
+    test.assert(selected == name, "explicit " .. name .. " selected " .. selected)
+  end
   const again = app.create { title = "auto-name", width = 160, height = 120, hidden = true, backend = "auto" }
+  defer again:close()
   const auto_selected = again:backend()
-  again:close()
   test.assert(auto_selected == name, "\"auto\" selects " .. name .. ", got " .. auto_selected)
 end
 
@@ -57,17 +59,17 @@ function test_unknown_backend_is_refused_and_frees_the_gate(_: test.Context)
   test.assert(op == "app.create", "an unknown backend raises app.create, got " .. op)
   test.assert(strings.find(message, "nosuch", 1, true) ~= nil, "the message names the request: " .. message)
   const window = app.create { title = "after", width = 160, height = 120, hidden = true }
+  defer window:close()
   test.assert(window:backend() == name, "the gate was released and auto still selects " .. name)
-  window:close()
 end
 
--- Each Linux backend asked for by name either opens (and is the one used) or is refused with
+-- Each backend asked for by name either opens (and is the one used) or is refused with
 -- `app.create` and a reason naming it (no compositor, no display, a single-backend build);
 -- either way the gate stays usable. In a `linux` build, headless opens in any environment.
 function test_each_named_backend_opens_or_explains(_: test.Context)
   const name = auto_backend()
   const opened: {string} = {}
-  const names: {string} = { "wayland", "x11", "headless" }
+  const names: {string} = { "wayland", "x11", "headless", "cocoa", "win32" }
   for i = 1, #names do
     const want = names[i]
     local op = "<no error>"
@@ -91,6 +93,6 @@ function test_each_named_backend_opens_or_explains(_: test.Context)
   end
   test.assert(#opened >= 1, "at least the auto backend (" .. name .. ") opens by name")
   const window = app.create { title = "after-all", width = 160, height = 120, hidden = true }
+  defer window:close()
   test.assert(window:backend() == name, "auto still selects " .. name)
-  window:close()
 end

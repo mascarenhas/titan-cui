@@ -163,12 +163,13 @@ async function visit(cdp, base, page, outDir, problems) {
   const loaded = cdp.once("Page.loadEventFired", sessionId);
   await cdp.send("Page.navigate", { url: `${base}${page.route}` }, sessionId);
   await loaded;
-  // Fonts and lazy images settle after load.
+  // Switch lazy images to eager so full-page screenshots render below-the-fold
+  // shots and img.decode() does not hang in full Chromium headless.
   await cdp.send(
     "Runtime.evaluate",
     {
       expression:
-        "Promise.all([document.fonts.ready, ...[...document.images].map((i) => i.decode().catch(() => {}))]).then(() => true)",
+        "Promise.all([document.fonts.ready, ...[...document.images].map((i) => { if (i.loading === 'lazy') i.loading = 'eager'; return i.decode().catch(() => {}); })]).then(() => true)",
       awaitPromise: true,
     },
     sessionId,
@@ -253,6 +254,7 @@ async function main() {
       console.log(`[shots] Pagefind "${SEARCH.query}": ${search.length} result(s); ${SEARCH.expect} at rank ${rank + 1}`);
       if (rank < 0) problems.push(`Pagefind "${SEARCH.query}" did not return ${SEARCH.expect} (got ${search.join(", ")})`);
     }
+    await cdp.send("Browser.close", {}).catch(() => {});
     cdp.ws.close();
     if (problems.length > 0) {
       console.error(`\n[shots] FAILED with ${problems.length} problem(s):`);
@@ -280,7 +282,14 @@ async function stop(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const exited = new Promise((resolve) => child.once("exit", resolve));
   child.kill();
-  await exited;
+  const timer = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }, 3000);
+  try {
+    await exited;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 main().catch((err) => {

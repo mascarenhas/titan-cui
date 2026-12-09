@@ -1187,8 +1187,11 @@ local function run_on_display(o, d, argv, env)
    local ok
    if d == "wayland" then
       local status = xdg .. "/status"
+      -- cage exports its own lazy XWayland DISPLAY into the child; unset it inside
+      -- the child so Wayland tests never connect to XWayland (which crashes older
+      -- wlroots/cage under pixman).
       append(cmd, { "WLR_BACKENDS=headless", "WLR_LIBINPUT_NO_DEVICES=1", "WLR_RENDERER=pixman",
-                    "cage", "--", "sh", "-c", cmdline(argv) .. "; echo $? > " .. quote(status) })
+                    "cage", "--", "sh", "-c", "unset DISPLAY; " .. cmdline(argv) .. "; echo $? > " .. quote(status) })
       run(cmd, { allow_fail = true })
       ok = (read_file(status) or ""):match("^%s*(%d+)") == "0"
    else

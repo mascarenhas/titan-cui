@@ -80,8 +80,11 @@ local function to_lua(v, indent)
   return "{\n" .. table.concat(parts, ",\n") .. ",\n" .. indent .. "}"
 end
 
+local LUA = arg[-1] or "lua"
+local function q(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
+
 local function run(args)
-  local cmd = "lua tools/gen_cui_bindings.lua " .. args .. " 2>&1"
+  local cmd = q(LUA) .. " tools/gen_cui_bindings.lua " .. args .. " 2>&1"
   local p = io.popen(cmd)
   local text = p:read("a")
   local ok = p:close()
