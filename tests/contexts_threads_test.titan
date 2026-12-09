@@ -1,0 +1,94 @@
+--- Independent offscreen Contexts on two native worker threads at the same time: the
+-- widgets whose C code kept scratch state in globals (the file browser's sort, the
+-- signature pad's stroke ends) give each Context its own results (vendored patch 0007).
+
+local cui = import "cui"
+local data = import "cui.data"
+local inputs = import "cui.inputs"
+local layout = import "cui.layout"
+local test = import "test"
+local thread = import "thread"
+local off = import "support.offscreen"
+
+local ENTRIES = 3000
+local ROUNDS = 300
+local READS = 40
+
+-- One worker: a Context with a signature pad of `strokes` strokes and a file browser over
+-- a synthetic listing, re-sorted every frame. Returns "" or what went wrong.
+function worker(strokes: integer): string
+  const ui = off.context(640, 480)
+  defer ui:close()
+  const prefix = "w" .. strokes .. "-"
+  const listing: {cui.FileEntry} = {}
+  for i = 1, ENTRIES do
+    listing[i] = { name = prefix .. ((i * 7919) % ENTRIES), dir = i % 5 == 0, size = i, modified = 0 }
+  end
+  const list = function (_path: string, _hidden: boolean): {cui.FileEntry} return listing end
+  const path = cui.TextBuffer("/listing", 256)
+  local pad = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  local filter: string? = nil
+  local problem = ""
+  const body = function (u: cui.Context)
+    layout.column { ui = u, pad = 8.0, body = function ()
+      inputs.signature_pad { ui = u, id = "sig", width = cui.px(400.0), height = 120.0 }
+      pad = u:last_rect()
+      data.file_browser { ui = u, id = "fb", path = path, height = cui.px(200.0), filter = filter, list = list }
+    end }
+  end
+  off.frames(ui, 2, body)
+  -- draw `strokes` strokes, one frame per pointer step
+  for s = 1, strokes do
+    const x = pad.x + 20.0 + 30.0 * s
+    ui:input_mouse_move(x, pad.y + 20.0)
+    ui:frame(body)
+    ui:input_mouse_button(cui.MOUSE_LEFT, true)
+    ui:frame(body)
+    ui:input_mouse_move(x + 15.0, pad.y + 60.0)
+    ui:frame(body)
+    ui:input_mouse_move(x + 25.0, pad.y + 90.0)
+    ui:frame(body)
+    ui:input_mouse_button(cui.MOUSE_LEFT, false)
+    ui:frame(body)
+  end
+  local total = 0
+  const first: {integer} = {}
+  ui:frame(function (u: cui.Context)
+    body(u)
+    const n, _, ends = inputs.signature_points(u, "sig")
+    total = n
+    for k = 1, #ends do first[k] = ends[k] end
+  end)
+  if #first ~= strokes or first[#first] ~= total then
+    return prefix .. "drew " .. #first .. " strokes ending at " .. (first[#first] or -1) .. " of " .. total
+  end
+  for round = 1, ROUNDS do
+    if round % 2 == 0 then filter = "*" else filter = nil end   -- a new key: the listing is sorted again
+    ui:frame(function (u: cui.Context)
+      body(u)
+      for _ = 1, READS do
+        const n, _, ends = inputs.signature_points(u, "sig")
+        if problem == "" and (n ~= total or #ends ~= #first) then
+          problem = prefix .. "round " .. round .. ": " .. #ends .. " stroke ends, expected " .. #first
+        elseif problem == "" then
+          for k = 1, #ends do
+            if ends[k] ~= first[k] then
+              problem = prefix .. "round " .. round .. ": stroke end " .. k .. " is " .. ends[k] .. ", expected " .. first[k]
+              break
+            end
+          end
+        end
+      end
+    end)
+    if problem ~= "" then return problem end
+  end
+  return ""
+end
+
+function test_independent_contexts_on_two_threads(_: test.Context)
+  const results = thread.map(2, { 1, 3 }, worker)
+  test.assert(#results == 2, "both workers finished, got " .. #results)
+  for i = 1, 2 do
+    test.assert(results[i] == "", "worker " .. i .. ": " .. results[i])
+  end
+end

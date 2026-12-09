@@ -36,7 +36,8 @@ return {
    -- from files. Every other suite also runs on the browser target, offscreen in Node
    -- (build_cui.lua browser-offscreen-test), so a new suite is covered there by default.
    native_only_tests = {
-      "app_window_test", "backend_test", "files_test", "pixels_test", "wake_test",
+      "app_window_test", "backend_test", "contexts_threads_test", "files_test", "pixels_test",
+      "wake_test",
    },
 
    -- The generated JavaScript bindings modules (tools/gen_bindings_js.lua) the

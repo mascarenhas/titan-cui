@@ -16,6 +16,7 @@ Change `patches/` (and `patches/series`) and re-run the script instead.
 - `0004-linux-runtime-backends.patch` (sha256 `851430c8c759c7d68bd2abcbbcc6686d60a301d8b6cfeb8f07a9eda7f17c3bcd`)
 - `0005-render-gl-shader-sources.patch` (sha256 `db97cd2e68d1d6052702c525d2fcc0f63cdc5609ea6d8c970dbfc1436608fc7d`)
 - `0006-catalog-implicit-int.patch` (sha256 `d6ad5f0830d5250c2ade604eda0d1603268a8f785a7f7fb3d93e02fc8a3b2585`)
+- `0007-contexts-share-no-scratch.patch` (sha256 `43cf59719f955d87dd099c2eb81b57d924b86ebecae6412e3e4a73922fa41cba`)
 
 ## Removed from the upstream tree
 
