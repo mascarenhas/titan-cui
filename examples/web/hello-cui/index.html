@@ -1,0 +1,59 @@
+<!doctype html>
+<!--
+  hello-cui in a web page. The same examples/hello-cui sources as the native window,
+  compiled with `titanc -T browser ... --exe hello-cui.mjs main` (`make browser-examples`).
+
+  Files next to this page:
+    hello-cui.mjs, hello-cui.wasm, hello-cui.wasm.trace (the image; hello-cui.wasm.map
+      is optional)
+    cui/cui.bindings.mjs, cui/cui-panel.bindings.mjs, cui/cui-webgl.bindings.mjs
+      (from titan-cui-browser: <tree>/lib/titan-browser/0.6/cui/)
+
+  The page owns the canvas and the hidden IME textarea and lends exactly those two
+  elements to the app (the confined panel profile): the app gets no document access.
+  It adds the WebGL2 grants only where the browser has WebGL2; elsewhere the app
+  draws with Canvas 2D.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hello, CUI (titan-cui)</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  #app { position: relative; width: 100%; height: 100%; }
+  #app canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas aria-label="Hello, CUI"></canvas>
+  <textarea aria-hidden="true"></textarea>
+</div>
+<script type="module">
+import create from "./hello-cui.mjs";
+import * as cui from "./cui/cui.bindings.mjs";
+import * as panel from "./cui/cui-panel.bindings.mjs";
+
+const app = document.getElementById("app");
+const roots = { canvas: app.querySelector("canvas"), textarea: app.querySelector("textarea") };
+const generated = [
+  cui.createGenerated(roots, { allowAmbient: cui.requestedGlobalAnchors }),
+  panel.createGenerated(roots, { allowAmbient: panel.requestedGlobalAnchors }),
+];
+if (globalThis.WebGL2RenderingContext) {
+  const webgl = await import("./cui/cui-webgl.bindings.mjs");
+  generated.push(webgl.createGenerated(roots, { allowAmbient: webgl.requestedGlobalAnchors }));
+}
+const { bindings, reflection } = cui.composeBindings(generated);
+const instance = create({ bindings, reflection });
+const text = bytes => new TextDecoder().decode(bytes ?? new Uint8Array());
+try {
+  const result = await instance.run([]);
+  if (result.kind === "failed") console.error(`hello-cui failed: ${text(result.bytes)}\n${text(result.trace)}`);
+} finally {
+  await instance.dispose();
+}
+</script>
+</body>
+</html>

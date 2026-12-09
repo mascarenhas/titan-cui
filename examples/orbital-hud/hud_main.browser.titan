@@ -1,0 +1,278 @@
+--- orbital-hud's browser HUD: the orbit panel drawn over the host page's own WebGL2 scene.
+--
+-- The page owns the WebGL2 context, the canvas and the scene; this program owns the
+-- panel: its frames, their timing and the input over it. It draws every composite frame
+-- in one go: the page's scene (`drawScene`), then the panel (`Hud:render`), with nothing
+-- in between that could let the browser present one without the other, so a context
+-- made with `preserveDrawingBuffer: false` never flickers.
+--
+-- What the page gives the program (examples/web/orbital-hud/hud.html):
+--   bindings.hudgl       the WebGL2RenderingContext; cui-webgl.bindings.mjs authorizes
+--                        the calls the panel makes on it
+--   bindings.drawScene   function (x, y, r): height. Draws the scene with the Earth of
+--                        radius r at the center and the satellite at (x, y), in scene
+--                        units ([-1, 1] spans the scene's half height), and returns the
+--                        drawing buffer's height in pixels.
+--   bindings.hudReady    function (requestFrame, close). Receives the program's two
+--                        callables once the panel is up.
+--   roots.hudtarget      the panel's hit target (cui-hud.bindings.mjs): an element over
+--                        exactly the region the panel draws in, at the canvas's top-left
+--                        corner. Pointer and wheel events there are the panel's, and their
+--                        defaults are prevented as they are dispatched; events anywhere
+--                        else never reach the program and go to the page's own handlers.
+--
+-- `requestFrame()` asks for one composite frame, for a page whose scene changed or was
+-- resized (the browser clears the drawing buffer, and only the program draws). `close()`
+-- ends the program: it closes its listeners and animation frames, deletes the panel's GL
+-- objects (never the page's) and returns from `main`. The page then releases both
+-- callables (`release()`) and disposes the instance; the context stays the page's.
+--
+-- Frames come on animation frames, and only while something changes: the orbit plays,
+-- input or a request arrived, or a control animates. Paused and still, the program asks
+-- for no animation frame at all.
+-- @module hud_main
+
+local async = import "async"
+local browser = import "browser"
+local cui = import "cui"
+local web = import "cui.web"
+local layout = import "cui.layout"
+local math = import "math"
+local timer = import "timer"
+local orbit = import "orbit"
+
+local type BV = browser.BrowserValue
+
+-- The panel's state, shared with the listeners and the two exported callables.
+local record Panel
+  const gl: browser.BrowserHandle
+  const scene: browser.BrowserHandle
+  const target: browser.BrowserHandle
+  const hud: web.Hud
+  const o: orbit.Orbit
+  const owner: async.Task<|value, value|>
+  const token: async.ResumeToken
+  local const listeners: {browser.BrowserRequest}
+  raf: browser.BrowserRequest?
+  waiting: boolean
+  tick: boolean
+  wanted: boolean
+  animating: boolean
+  closing: boolean
+  sized: boolean
+  css_w: float
+  css_h: float
+  dpr: float
+  last_ns: integer
+end
+
+local function num(v: BV): float
+  case v
+  when is_float(f) then return f
+  when is_integer(i) then return i
+  else
+  end
+  return 0.0
+end
+
+local function Panel:wake()
+  if self.waiting then
+    self.waiting = false
+    self.owner:resume(self.token)
+  end
+end
+
+-- Asks for a composite frame at the next animation frame.
+local function Panel:want()
+  self.wanted = true
+  self:wake()
+end
+
+local function Panel:sleep()
+  self.waiting = true
+  const p = self
+  async.suspend(self.token, function () p.waiting = false end)
+  self.waiting = false
+end
+
+local function Panel:open_raf()
+  if self.raf ~= nil then return end
+  const p = self
+  self.raf = browser.listen_raf(function (_ts: float, _skipped: integer)
+    p.tick = true
+    p:wake()
+  end)
+end
+
+local function Panel:close_raf()
+  const r? = self.raf
+  self.raf = nil
+  if r ~= nil then r:close() end
+end
+
+-- Pointer origin: the hit target's top-left corner in client coordinates.
+local function Panel:origin(): (float, float)
+  const r = self.target:invoke("getBoundingClientRect")
+  case r
+  when is_handle(rect) then
+    defer rect:close()
+    return num(rect:get("left")), num(rect:get("top"))
+  else
+  end
+  return 0.0, 0.0
+end
+
+local function button_of(b: integer): cui.MouseButton?
+  if b == 0 then return cui.MOUSE_LEFT end
+  if b == 1 then return cui.MOUSE_MIDDLE end
+  if b == 2 then return cui.MOUSE_RIGHT end
+  return nil
+end
+
+-- One DOM event from the hit target, forwarded to the panel's context between frames.
+-- Pointer: (type, ts, prevented, clientX, clientY, button, buttons, pointerId, ...).
+-- Wheel: (type, ts, prevented, dX, dY, dZ, deltaMode, clientX, clientY, ...).
+local function Panel:dom_event(...: BV)
+  if self.closing or #... < 5 then return end
+  local kind = ""
+  case ...[1]
+  when is_string(s) then kind = s
+  else
+  end
+  const ui = self.hud:ui()
+  if kind == "wheel" then
+    if #... < 7 then return end
+    -- DOM deltas grow downward; CUI scrolls up for positive values (lines of 100 px).
+    local scale = 100.0
+    const mode = num(...[7])
+    if mode == 1.0 then scale = 3.0 elseif mode == 2.0 then scale = 0.1 end
+    ui:input_scroll(-num(...[4]) / scale, -num(...[5]) / scale)
+  elseif kind == "pointerleave" then
+    ui:input_mouse_leave()
+  else
+    const ox, oy = self:origin()
+    const x, y = num(...[4]) - ox, num(...[5]) - oy
+    ui:input_mouse_move(x, y)
+    const b? = button_of(math.tointeger(num(...[6])) or -1)
+    if b ~= nil and (kind == "pointerdown" or kind == "pointerup" or kind == "pointercancel") then
+      if kind == "pointerdown" then
+        -- Keeps moves and the release coming when a drag leaves the panel; fails
+        -- harmlessly when the pointer is already up.
+        self.target:invoke("setPointerCapture", ...[8])
+      catch
+      end
+      ui:input_mouse_button(b, kind == "pointerdown")
+    end
+  end
+  self:want()
+end
+
+local function physical(css: float, dpr: float): integer
+  return math.tointeger(math.floor(css * dpr + 0.5)) or 0
+end
+
+-- One composite frame: the page's scene, then the panel over its region.
+local function Panel:frame()
+  const now = timer.monotonic_ns()
+  const dt = (now - self.last_ns) / 1e9
+  self.last_ns = now
+  self.wanted = false
+  const o = self.o
+  o:advance(dt)
+  -- The satellite in scene units: the apoapsis distance spans the scene's half height.
+  const x, y = o:position(o.t)
+  const span = o:apoapsis() * 1.1
+  local height = 0
+  const result = self.scene:call(BV.is_float(x / span), BV.is_float(y / span), BV.is_float(orbit.EARTH_RADIUS / span))
+  case result
+  when is_float(f) then height = math.tointeger(math.floor(f)) or 0
+  when is_integer(i) then height = i
+  else
+  end
+  const hud = self.hud
+  hud:begin_frame(self.css_w, self.css_h, self.dpr, dt)
+  const ui = hud:ui()
+  layout.column { ui = ui, pad = 16.0, width = cui.FILL, body = function () orbit.hud(ui, o) end }
+  hud:end_frame()
+  self.animating = ui:needs_redraw()
+  const w, h = physical(self.css_w, self.dpr), physical(self.css_h, self.dpr)
+  hud:render(0, height - h, w, h)
+end
+
+local function Panel:stop()
+  self.closing = true
+  self:close_raf()
+  for i = 1, #self.listeners do self.listeners[i]:close() end
+end
+
+local const SPECS: {browser.DomEventSpec} = {
+  browser.DomEventSpec { type = "pointerdown", prevent_default = true },
+  browser.DomEventSpec { type = "pointermove", coalesce = "replace" },
+  browser.DomEventSpec { type = "pointerup" },
+  browser.DomEventSpec { type = "pointercancel" },
+  browser.DomEventSpec { type = "pointerleave" },
+  browser.DomEventSpec { type = "wheel", passive = false, prevent_default = true },
+  browser.DomEventSpec { type = "contextmenu", prevent_default = true },
+}
+
+function main(_args: {string}): integer
+  const target? = web.hud_target()
+  if target == nil then
+    raise "orbital-hud HUD: compose cui-hud.bindings.mjs with the panel's hit target (roots.hudtarget)"
+  end
+  defer target:close()
+  const gl = browser.binding("hudgl")
+  defer gl:close()
+  const scene = browser.binding("drawScene")
+  defer scene:close()
+  const ready = browser.binding("hudReady")
+  defer ready:close()
+  const owner = async.running()
+  const hud = web.attach_hud(gl, cui.THEME_DARK, cui.ACCENT_VIOLET)
+  defer hud:close()
+  const p = Panel {
+    gl = gl, scene = scene, target = target, hud = hud, o = orbit.new_orbit(), owner = owner,
+    token = async.ResumeToken { source = "orbital-hud HUD" }, listeners = {}, raf = nil, waiting = false,
+    tick = false, wanted = true, animating = false, closing = false, sized = false, css_w = 0.0, css_h = 0.0,
+    dpr = 1.0, last_ns = timer.monotonic_ns(),
+  }
+  defer p:stop()
+  p.listeners[1] = browser.listen_dom_events(target, SPECS, function (...: BV): BV
+    p:dom_event(...)
+    return BV.is_nil()
+  end, function (...: BV): BV
+    -- (message, thrown, terminal): an overflow drops input and asks for a fresh frame;
+    -- a terminal failure (the page went away) ends the program.
+    if #... >= 3 then
+      case ...[3]
+      when is_boolean(terminal) then
+        if terminal then p.closing = true end
+      else
+      end
+    end
+    p:want()
+    return BV.is_nil()
+  end)
+  p.listeners[2] = browser.listen_resize(target, function (w: float, h: float, _bw: float, _bh: float, dpr: float)
+    p.css_w, p.css_h, p.dpr = w, h, dpr
+    p.sized = w >= 1.0 and h >= 1.0
+    p:want()
+  end)
+  ready:call(BV.is_callable(function (...: BV): BV
+    p:want()
+    return BV.is_nil()
+  end), BV.is_callable(function (...: BV): BV
+    p.closing = true
+    p:wake()
+    return BV.is_nil()
+  end))
+  while not p.closing do
+    if p.tick then
+      p.tick = false
+      if p.sized then p:frame() end
+    end
+    if p.wanted or p.o.playing or p.animating then p:open_raf() else p:close_raf() end
+    if not p.closing then p:sleep() end
+  end
+  return 0
+end

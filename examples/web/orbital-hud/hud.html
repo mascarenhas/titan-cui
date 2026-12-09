@@ -1,0 +1,189 @@
+<!doctype html>
+<!--
+  orbital-hud's panel as a HUD over the page's own WebGL2 scene. The page owns the
+  context, the canvas and the scene (this file's script, the only handwritten JavaScript
+  in the examples); the Titan program examples/orbital-hud/hud_main.browser.titan owns
+  the panel: its frames, their timing and the input over it.
+
+  Files next to this page:
+    orbital-hud-hud.mjs, orbital-hud-hud.wasm, orbital-hud-hud.wasm.trace (the HUD
+      program's image, `make browser-examples`)
+    cui/cui.bindings.mjs, cui/cui-webgl.bindings.mjs, cui/cui-hud.bindings.mjs
+      (from titan-cui-browser: <tree>/lib/titan-browser/0.6/cui/)
+
+  The contract (see hud_main.browser.titan):
+  - The page lends its WebGL2 context as binding `hudgl` (cui-webgl.bindings.mjs grants
+    the panel exactly the calls it makes on it), a `drawScene(x, y, r)` function that
+    draws the whole scene and returns the drawing buffer's height, and #hud-target as
+    roots.hudtarget (cui-hud.bindings.mjs): an element over exactly the panel's region.
+    Pointer and wheel events there are the panel's, and their defaults are prevented as
+    they are dispatched. A click anywhere else is the page's: here it recolors the Earth.
+  - The program calls `hudReady(requestFrame, close)` once the panel is up. The page
+    calls requestFrame() whenever its scene changes or the canvas is resized: the
+    browser then clears the drawing buffer (preserveDrawingBuffer is false), and the
+    program redraws scene and panel together in one frame. The page never presents a
+    frame on its own while the panel is attached.
+  - Detaching (the button, or leaving the page): the page calls close() and waits for
+    the program to return (its listeners, animation frames and GL objects are gone),
+    releases both callables and disposes the instance. The context stays the page's,
+    which draws its scene itself from then on.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbital HUD over a WebGL2 scene (titan-cui)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05060a; }
+  #stage { position: fixed; inset: 0; }
+  #scene { display: block; width: 100%; height: 100%; }
+  #hud-target { position: absolute; left: 0; top: 0; width: 360px; height: 380px; touch-action: none; }
+  #detach { position: absolute; right: 12px; top: 12px; font: 13px system-ui, sans-serif; padding: 6px 10px; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="scene" aria-label="Orbit scene"></canvas>
+  <div id="hud-target" aria-label="Orbit controls"></div>
+  <button id="detach" type="button">Detach HUD</button>
+</div>
+<script type="module">
+import create from "./orbital-hud-hud.mjs";
+import * as cui from "./cui/cui.bindings.mjs";
+import * as webgl from "./cui/cui-webgl.bindings.mjs";
+import * as hudBindings from "./cui/cui-hud.bindings.mjs";
+
+const canvas = document.getElementById("scene");
+const target = document.getElementById("hud-target");
+const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, preserveDrawingBuffer: false });
+
+// The scene: a sky, a seeded star field, the Earth and the satellite, all round points.
+const VS = `#version 300 es
+in vec2 a_pos; in float a_size; in vec3 a_color; out vec3 v_color;
+void main() { gl_Position = vec4(a_pos, 0.0, 1.0); gl_PointSize = a_size; v_color = a_color; }`;
+const FS = `#version 300 es
+precision mediump float; in vec3 v_color; out vec4 color;
+void main() { vec2 d = gl_PointCoord - 0.5; if (dot(d, d) > 0.25) discard; color = vec4(v_color, 1.0); }`;
+const program = gl.createProgram();
+for (const [type, source] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, source);
+  gl.compileShader(s);
+  gl.attachShader(program, s);
+  gl.deleteShader(s);
+}
+["a_pos", "a_size", "a_color"].forEach((name, i) => gl.bindAttribLocation(program, i, name));
+gl.linkProgram(program);
+const vao = gl.createVertexArray();
+const buffer = gl.createBuffer();
+gl.bindVertexArray(vao);
+gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+for (const [i, size, offset] of [[0, 2, 0], [1, 1, 8], [2, 3, 12]]) {
+  gl.enableVertexAttribArray(i);
+  gl.vertexAttribPointer(i, size, gl.FLOAT, false, 24, offset);
+}
+gl.bindVertexArray(null);
+
+const SKY = [0x10 / 255, 0x1a / 255, 0x3a / 255];
+const BLUE = [0.15, 0.39, 0.92], GREEN = [0.13, 0.77, 0.37];
+let earth = BLUE;
+let seed = 2026;
+const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+const stars = Array.from({ length: 240 }, () => [next() * 2 - 1, next() * 2 - 1]);
+let last = [0, 0, 0];
+
+// Draws the whole scene and returns the drawing buffer's height (the panel's origin).
+// It sets every piece of GL state it uses: the panel leaves its own (cui.web's contract).
+function drawScene(x, y, r) {
+  last = [x, y, r];
+  const w = canvas.width, h = canvas.height, dpr = devicePixelRatio || 1;
+  const panel = target.offsetWidth * dpr;
+  const cx = panel + (w - panel) / 2, cy = h / 2, scale = Math.min(w - panel, h) * 0.45;
+  const points = [];
+  const point = (px, py, size, color) => points.push((px / w) * 2 - 1, 1 - (py / h) * 2, size, ...color);
+  for (const [sx, sy] of stars) point((sx + 1) * w / 2, (sy + 1) * h / 2, 2 * dpr, [0.9, 0.92, 1.0]);
+  if (r > 0) {
+    point(cx, cy, 2 * r * scale, earth);
+    point(cx + x * scale, cy - y * scale, 12 * dpr, [0.94, 0.27, 0.27]);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, w, h);
+  gl.disable(gl.BLEND);
+  gl.disable(gl.SCISSOR_TEST);
+  gl.clearColor(...SKY, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.useProgram(program);
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(points), gl.STREAM_DRAW);
+  gl.drawArrays(gl.POINTS, 0, points.length / 6);
+  gl.bindVertexArray(null);
+  gl.useProgram(null);
+  return h;
+}
+
+// The panel, attached as a HUD. `orbitalHud` is the page's handle on it.
+let callables = null;
+const hud = window.orbitalHud = {
+  state: "starting",   // starting | running | detaching | detached | failed
+  requestFrame() {
+    if (callables) callables.requestFrame.call();
+    else if (hud.state === "detached") drawScene(...last);
+  },
+  async detach() {
+    if (hud.state !== "running") return;
+    hud.state = "detaching";
+    const { requestFrame, close } = callables;
+    callables = null;
+    await close.call();
+    await running;            // main returned: listeners, animation frames, the panel's GL objects gone
+    requestFrame.release();
+    close.release();
+    await instance.dispose();
+    hud.state = "detached";
+    drawScene(last[0], last[1], last[2]);   // the page's context, now drawn by the page alone
+  },
+};
+
+const generated = [
+  cui.createGenerated({}, { allowAmbient: cui.requestedGlobalAnchors }),
+  webgl.createGenerated({}, { allowAmbient: webgl.requestedGlobalAnchors }),
+  hudBindings.createGenerated({ hudtarget: target }, { allowAmbient: hudBindings.requestedGlobalAnchors }),
+];
+const { bindings, reflection } = cui.composeBindings(generated, {
+  hudgl: gl,
+  drawScene,
+  hudReady(requestFrame, close) { callables = { requestFrame, close }; hud.state = "running"; },
+});
+const instance = create({ bindings, reflection });
+const text = bytes => new TextDecoder().decode(bytes ?? new Uint8Array());
+const running = instance.run([]).then(result => {
+  if (result.kind === "failed") {
+    hud.state = "failed";
+    console.error(`orbital-hud HUD failed: ${text(result.bytes)}\n${text(result.trace)}`);
+  }
+});
+
+// The canvas's backing store in device pixels; a resize clears it, so ask for a frame.
+function fit() {
+  const dpr = devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+    hud.requestFrame();
+  }
+}
+new ResizeObserver(fit).observe(canvas);
+fit();
+
+// The page's own input: a click on the scene (the panel's region never gets here) recolors the Earth.
+canvas.addEventListener("pointerdown", () => {
+  earth = earth === BLUE ? GREEN : BLUE;
+  hud.requestFrame();
+});
+document.getElementById("detach").addEventListener("click", () => hud.detach());
+addEventListener("pagehide", () => hud.detach());
+</script>
+</body>
+</html>

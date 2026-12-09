@@ -1,0 +1,203 @@
+--- The window drawn offscreen and driven with the pointer: a click on the chart pours a
+-- cup, a drag moves one, a double click removes one; the event track's selection kept by
+-- the caller or by the track itself; results copied or written into a record; and the
+-- chart's dots in a measured band.
+
+local cui = import "cui"
+local instruments = import "cui.instruments"
+local theme = import "cui.theme"
+local math = import "math"
+local strings = import "string"
+local test = import "test"
+local model = import "model"
+local view = import "view"
+
+local const W: integer = 900
+local const H: integer = 700
+local const DT: float = 1.0 / 60.0
+-- Pixels in the accent color (the selected cup's series, the selected dot and its label)
+-- on the native offscreen software renderer; the window's headless screenshot agrees.
+local const ACCENT_PIXELS: integer = 4363
+
+local function offscreen(): cui.Context
+  return cui.Context.offscreen(W, H, 1.0, view.THEME, view.ACCENT)
+end
+
+local function frames(ui: cui.Context, s: view.Screen, n: integer)
+  for _ = 1, n do ui:frame(function (u: cui.Context) view.build(u, s) end, DT) end
+end
+
+local function press(ui: cui.Context, s: view.Screen, down: boolean)
+  ui:input_mouse_button(cui.MOUSE_LEFT, down)
+  frames(ui, s, 1)
+end
+
+local function move(ui: cui.Context, s: view.Screen, x: float, y: float)
+  ui:input_mouse_move(x, y)
+  frames(ui, s, 1)
+end
+
+local function click(ui: cui.Context, s: view.Screen, x: float, y: float)
+  move(ui, s, x, y)
+  press(ui, s, true)
+  press(ui, s, false)
+end
+
+function test_a_click_on_the_chart_pours_a_cup(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = view.new_screen(model.new_model())
+  frames(ui, s, 2)
+  test.assert(s.chart.w > 600.0 and s.track.w > 600.0, "the chart and the track have a size")
+  -- 16:05 snaps to 16:00.
+  click(ui, s, s:chart_x(16.0 + 5.0 / 60.0), s.chart.y + s.chart.h * 0.7)
+  const m = s.m
+  test.assert(#m.cups == 4 and m.cups[4] == 16.0, "a cup at 16:00, got " .. #m.cups .. " cups, last " .. m.cups[#m.cups])
+  test.assert(m.selected == 4, "the new cup is selected: " .. m.selected)
+  frames(ui, s, 1)
+  test.assert(m.verdict == "OVER THE LINE EVEN WITHOUT THE LAST CUP", "the verdict follows: " .. m.verdict)
+end
+
+function test_a_drag_moves_a_cup_and_a_double_click_removes_one(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = view.new_screen(model.new_model())
+  frames(ui, s, 2)
+  const m = s.m
+  -- Drag the 12:15 cup to 15:00 (the track snaps to quarter hours).
+  const x0, y = s:track_point(12.25)
+  move(ui, s, x0, y)
+  press(ui, s, true)
+  for k = 1, 6 do move(ui, s, x0 + (s:track_point(15.0) - x0) * k / 6.0, y) end
+  press(ui, s, false)
+  test.assert(#m.cups == 3 and m.cups[3] == 15.0, "the last cup moved to 15:00: " .. m.cups[3])
+  test.assert(m.selected == 3, "and stays selected")
+  -- Double-click the 08:00 cup.
+  const x1 = s:track_point(8.0)
+  click(ui, s, x1, y)
+  test.assert(m.selected == 1, "a click selects the cup")
+  click(ui, s, x1, y)
+  test.assert(#m.cups == 2 and m.cups[1] == 10.75, "the 08:00 cup is gone: " .. #m.cups .. " left")
+  test.assert(m.selected == 0, "nothing is selected after a removal")
+end
+
+-- What a standalone widget frame saw: the event track's or chart's result and rectangle.
+local record Seen
+  track: instruments.EventTrackResult?
+  selected: integer
+  chart: instruments.DotChartResult?
+  rect: cui.Rect
+end
+
+local function seen(): Seen
+  return Seen { track = nil, selected = 0, chart = nil, rect = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 } }
+end
+
+-- One event track alone in a frame, with `selected` passed or not.
+local function track(ui: cui.Context, v: Seen, times: {float}, selected: integer?): instruments.EventTrackResult
+  ui:frame(function (u: cui.Context)
+    v.track, v.selected = instruments.event_track { ui = u, id = "t", times = times, capacity = 8, min = 6.0,
+                                                    max = 30.0, step = 0.25, units = cui.AXIS_HOURS,
+                                                    selected = selected }
+    v.rect = u:last_rect()
+  end, DT)
+  const r? = v.track
+  if r == nil then raise "no track result" end
+  return r
+end
+
+function test_the_track_keeps_its_own_selection_without_one(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const times: {float} = { 8.0, 12.0, 16.0 }
+  const v = seen()
+  -- Rectangles are known from the second frame on.
+  track(ui, v, times, nil)
+  track(ui, v, times, nil)
+  -- Press on the 12:00 dot: the track selects it and keeps it with no `selected` passed.
+  ui:input_mouse_move(v.rect.x + (v.rect.w - 34.0) * 6.0 / 24.0, v.rect.y + 12.0)
+  track(ui, v, times, nil)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  local res = track(ui, v, times, nil)
+  test.assert(res.selected == 2 and v.selected == 0, "the track selected the second event: " .. res.selected)
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  for _ = 1, 5 do
+    res = track(ui, v, times, nil)
+    test.assert(res.selected == 2, "the selection stays in the track: " .. res.selected)
+  end
+  test.assert(times[1] == 8.0 and times[2] == 12.0 and times[3] == 16.0, "a press without a drag moves nothing")
+end
+
+function test_the_callers_selection_first_none_last(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const times: {float} = { 8.0, 12.0, 16.0 }
+  const v = seen()
+  -- (passed, returned): first, none, last, and one past the end, which the track clears.
+  const cases: {{integer}} = { { 1, 1 }, { 0, 0 }, { 3, 3 }, { 4, 0 } }
+  for i = 1, #cases do
+    const given, want = cases[i][1], cases[i][2]
+    const res = track(ui, v, times, given)
+    test.assert(v.selected == want and res.selected == want,
+      "selected " .. given .. " comes back as " .. v.selected .. " (result " .. res.selected .. ")")
+  end
+  test.assert(#times == 3, "the times are unchanged")
+end
+
+-- One dot chart of `values` alone in a frame, written into `into` when given.
+local function chart(ui: cui.Context, v: Seen, values: {float}, into: instruments.DotChartResult?): instruments.DotChartResult
+  ui:frame(function (u: cui.Context)
+    v.chart = instruments.dot_chart { ui = u, id = "c", series = { instruments.DotSeries { values = values } },
+                                      count = #values, height = 200.0, into = into }
+    v.rect = u:last_rect()
+  end, DT)
+  const r? = v.chart
+  if r == nil then raise "no chart result" end
+  return r
+end
+
+function test_results_are_copies_and_into_is_written_in_place(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const values: {float} = {}
+  for i = 1, 41 do values[i] = i end
+  const v = seen()
+  chart(ui, v, values, nil)
+  chart(ui, v, values, nil)
+  -- The pointer over the middle sample (21 of 41): the result names it.
+  ui:input_mouse_move(v.rect.x + (v.rect.w - 34.0) / 2.0, v.rect.y + v.rect.h / 2.0)
+  const copied = chart(ui, v, values, nil)
+  const into = instruments.DotChartResult { hovered = -7, x = -7.0, value = -7.0, clicked = true }
+  const written = chart(ui, v, values, into)
+  test.assert(written == into, "with `into` the same record comes back")
+  test.assert(copied.hovered == 21, "the middle sample is hovered: " .. copied.hovered)
+  test.assert(copied.hovered == into.hovered and copied.x == into.x and copied.value == into.value
+    and copied.clicked == into.clicked, "the same frame state gives the same result either way")
+  test.assert(copied.value == 21.0 and copied.x == 20.0, "its value, and its x from 0 to count - 1")
+  -- Later frames with the pointer gone do not touch a copied result.
+  ui:input_mouse_leave()
+  const later = chart(ui, v, values, into)
+  test.assert(later == into and into.hovered == 0, "`into` follows the frame: " .. into.hovered)
+  test.assert(copied.hovered == 21 and copied.value == 21.0, "the copy keeps its frame's values")
+end
+
+function test_accent_pixels_band(t: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = view.new_screen(model.new_model())
+  frames(ui, s, 3)
+  const px = ui:render_rgba()
+  test.assert(#px == W * H * 4, "the frame renders")
+  const c = theme.resolve(ui, cui.COLOR_ACCENT)
+  const cr, cg, cb = (c >> 24) & 0xff, (c >> 16) & 0xff, (c >> 8) & 0xff
+  local count = 0
+  for i = 1, #px, 4 do
+    if math.abs(strings.byte(px, i) - cr) <= 6 and math.abs(strings.byte(px, i + 1) - cg) <= 6
+      and math.abs(strings.byte(px, i + 2) - cb) <= 6 then
+      count = count + 1
+    end
+  end
+  t:log("accent pixels: " .. count)
+  test.assert(count >= ACCENT_PIXELS * 9 // 10 and count <= ACCENT_PIXELS * 11 // 10,
+    "accent pixels " .. count .. " within 10% of " .. ACCENT_PIXELS)
+end

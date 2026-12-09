@@ -1,0 +1,66 @@
+<!doctype html>
+<!--
+  orbital-hud as a transparent overlay over the page's own drawing. The page paints a
+  star field into its own canvas; the app runs with --overlay in a container stacked
+  above it, so its canvas is transparent wherever it draws nothing and the stars show
+  through around the orbit. Files as for index.html (the full-page profile, cui-page).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbital HUD over a star field (titan-cui)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05060a; }
+  #sky, #app { position: fixed; inset: 0; }
+  #sky { width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="sky" aria-hidden="true"></canvas>
+<div id="app" aria-label="Orbital HUD"></div>
+<script type="module">
+import create from "./orbital-hud.mjs";
+import * as cui from "./cui/cui.bindings.mjs";
+import * as page from "./cui/cui-page.bindings.mjs";
+
+// The page's own scene: a deep blue sky with a fixed, seeded star field.
+const sky = document.getElementById("sky");
+function paintSky() {
+  const dpr = devicePixelRatio || 1;
+  sky.width = Math.round(innerWidth * dpr);
+  sky.height = Math.round(innerHeight * dpr);
+  const g = sky.getContext("2d");
+  g.fillStyle = "#101a3a";
+  g.fillRect(0, 0, sky.width, sky.height);
+  let seed = 2026;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  g.fillStyle = "#e8ecff";
+  for (let i = 0; i < 400; i++) g.fillRect(Math.floor(next() * sky.width), Math.floor(next() * sky.height), dpr, dpr);
+}
+paintSky();
+addEventListener("resize", paintSky);
+
+const roots = { root: document.getElementById("app") };
+const generated = [
+  cui.createGenerated(roots, { allowAmbient: cui.requestedGlobalAnchors }),
+  page.createGenerated(roots, { allowAmbient: page.requestedGlobalAnchors }),
+];
+if (globalThis.WebGL2RenderingContext) {
+  const webgl = await import("./cui/cui-webgl.bindings.mjs");
+  generated.push(webgl.createGenerated(roots, { allowAmbient: webgl.requestedGlobalAnchors }));
+}
+const { bindings, reflection } = cui.composeBindings(generated);
+const instance = create({ bindings, reflection });
+const args = ["--overlay"];
+if (new URLSearchParams(location.search).has("snapshot")) args.push("--snapshot");
+const text = bytes => new TextDecoder().decode(bytes ?? new Uint8Array());
+try {
+  const result = await instance.run(args);
+  if (result.kind === "failed") console.error(`orbital-hud failed: ${text(result.bytes)}\n${text(result.trace)}`);
+} finally {
+  await instance.dispose();
+}
+</script>
+</body>
+</html>

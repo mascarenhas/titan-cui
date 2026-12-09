@@ -1,0 +1,58 @@
+<!doctype html>
+<!--
+  async-dashboard filling the page. The same examples/async-dashboard sources as the
+  native window, compiled with `titanc -T browser ... --exe async-dashboard.mjs main`
+  (`make browser-examples`).
+
+  Files next to this page:
+    async-dashboard.mjs, async-dashboard.wasm, async-dashboard.wasm.trace (the image;
+      async-dashboard.wasm.map is optional)
+    cui/cui.bindings.mjs, cui/cui-page.bindings.mjs, cui/cui-webgl.bindings.mjs
+      (from titan-cui-browser: <tree>/lib/titan-browser/0.6/cui/)
+
+  This page trusts the app with its document (the full-page profile, cui-page): the app
+  creates its own canvas and hidden IME textarea inside #app. The telemetry is generated
+  in the page from a fixed seed (no network); between samples the page takes no animation
+  frames, and paused it takes none at all. Ctrl+K (Command+K) opens the command palette.
+  ?snapshot opens a fixed, paused minute of samples.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Async dashboard (titan-cui)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111111; }
+  #app { position: fixed; inset: 0; }
+</style>
+</head>
+<body>
+<div id="app" aria-label="Async dashboard"></div>
+<script type="module">
+import create from "./async-dashboard.mjs";
+import * as cui from "./cui/cui.bindings.mjs";
+import * as page from "./cui/cui-page.bindings.mjs";
+
+const roots = { root: document.getElementById("app") };
+// Approve exactly the global prototypes each module says it needs.
+const generated = [
+  cui.createGenerated(roots, { allowAmbient: cui.requestedGlobalAnchors }),
+  page.createGenerated(roots, { allowAmbient: page.requestedGlobalAnchors }),
+];
+if (globalThis.WebGL2RenderingContext) {
+  const webgl = await import("./cui/cui-webgl.bindings.mjs");
+  generated.push(webgl.createGenerated(roots, { allowAmbient: webgl.requestedGlobalAnchors }));
+}
+const { bindings, reflection } = cui.composeBindings(generated);
+const instance = create({ bindings, reflection });
+const args = new URLSearchParams(location.search).has("snapshot") ? ["--snapshot"] : [];
+const text = bytes => new TextDecoder().decode(bytes ?? new Uint8Array());
+try {
+  const result = await instance.run(args);
+  if (result.kind === "failed") console.error(`async-dashboard failed: ${text(result.bytes)}\n${text(result.trace)}`);
+} finally {
+  await instance.dispose();
+}
+</script>
+</body>
+</html>

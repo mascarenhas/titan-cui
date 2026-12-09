@@ -1,0 +1,100 @@
+--- The window's frame drawn offscreen: the orbit in the accent color, the periapsis marker
+-- where the model puts it, and the panel's controls.
+
+local cui = import "cui"
+local theme = import "cui.theme"
+local math = import "math"
+local strings = import "string"
+local test = import "test"
+local orbit = import "orbit"
+local scene = import "scene"
+local main = import "main"
+
+local const W: integer = 960
+local const H: integer = 600
+-- Measured on the native offscreen software renderer (the window's headless screenshot
+-- agrees): the ellipse is about 1800 points long and two points wide.
+local const ORBIT_PIXELS: integer = 3605
+
+local function frames(ui: cui.Context, s: main.Screen, n: integer)
+  for _ = 1, n do ui:frame(function (u: cui.Context) main.build(u, s) end) end
+end
+
+local function rgb_at(px: string, x: integer, y: integer): (integer, integer, integer)
+  const i = (y * W + x) * 4 + 1
+  return strings.byte(px, i), strings.byte(px, i + 1), strings.byte(px, i + 2)
+end
+
+local function near(px: string, x: integer, y: integer, c: cui.Color, tolerance: integer): boolean
+  const r, g, b = rgb_at(px, x, y)
+  return math.abs(r - ((c >> 24) & 0xff)) <= tolerance and math.abs(g - ((c >> 16) & 0xff)) <= tolerance
+    and math.abs(b - ((c >> 8) & 0xff)) <= tolerance
+end
+
+local function floor(v: float): integer
+  return math.tointeger(math.floor(v)) or 0
+end
+
+local function offscreen(): cui.Context
+  return cui.Context.offscreen(W, H, 1.0, main.THEME, main.ACCENT)
+end
+
+function test_orbit_and_periapsis_pixels(t: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = main.new_screen(main.snapshot_orbit())
+  frames(ui, s, 3)
+  const px = ui:render_rgba()
+  test.assert(#px == W * H * 4, "the frame renders")
+  const view = s.view
+  test.assert(view.w > 300.0 and view.h > 300.0, "the orbit view has a size: " .. view.w .. "x" .. view.h)
+  -- The marker sits where the model's own mapping puts periapsis.
+  const v = scene.view_for(s.orbit, view.w, view.h)
+  const mx, my = v:point(s.orbit:periapsis(), 0.0)
+  const cx = floor(view.x + mx)
+  const cy = floor(view.y + my)
+  test.assert(near(px, cx, cy, scene.PERIAPSIS_COLOR, 8), "periapsis marker lit at " .. cx .. "," .. cy)
+  test.assert(not near(px, cx, cy - 20, scene.PERIAPSIS_COLOR, 60), "and only there")
+  -- The ellipse: pixels in the resolved accent color, inside the view, within the band.
+  const accent = theme.resolve(ui, scene.ORBIT_COLOR)
+  local count = 0
+  const x0, y0 = floor(view.x), floor(view.y)
+  for y = y0, y0 + floor(view.h) - 1 do
+    for x = x0, x0 + floor(view.w) - 1 do
+      if near(px, x, y, accent, 24) then count = count + 1 end
+    end
+  end
+  t:log("orbit pixels: " .. count)
+  test.assert(count >= ORBIT_PIXELS * 90 // 100 and count <= ORBIT_PIXELS * 110 // 100,
+    "orbit pixels " .. count .. " within 10% of " .. ORBIT_PIXELS)
+end
+
+-- Move to (x, y), press and release the left button, one frame each, then settle.
+local function click(ui: cui.Context, s: main.Screen, x: float, y: float)
+  ui:input_mouse_move(x, y)
+  frames(ui, s, 1)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  frames(ui, s, 1)
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  frames(ui, s, 2)
+end
+
+function test_play_button_starts_the_clock(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = main.new_screen(main.snapshot_orbit())
+  frames(ui, s, 3)
+  const play = s.play
+  test.assert(play.w > 0.0, "the Play button was laid out")
+  click(ui, s, play.x + play.w / 2.0, play.y + play.h / 2.0)
+  test.assert(s.orbit.playing, "Play starts the clock")
+  const t0 = s.orbit.t
+  for _ = 1, 5 do
+    ui:frame(function (u: cui.Context)
+      main.step(u, s.orbit)
+      main.build(u, s)
+    end, 0.1)
+  end
+  test.assert(s.orbit.t > t0, "playing frames advance the clock")
+  test.assert(ui:needs_redraw(), "a playing frame asks for the next one")
+end

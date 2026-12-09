@@ -1,0 +1,67 @@
+<!doctype html>
+<!--
+  orbital-hud as a fixed 480x360 panel inside an article: the confined panel profile
+  (cui-panel). The page creates the canvas and the hidden IME textarea and lends
+  exactly those two elements; the app gets no document access. Scrolling over the
+  panel goes to the app (its wheel input); everywhere else the article scrolls as
+  usual. Files as for index.html, with cui/cui-panel.bindings.mjs instead of cui-page.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbital HUD in an article (titan-cui)</title>
+<style>
+  body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: #1d2433; background: #f7f7f5; }
+  article { max-width: 720px; margin: 0 auto; padding: 32px 24px 1200px; }
+  figure { margin: 24px 0; }
+  #orbit { position: relative; width: 480px; height: 360px; border-radius: 12px; overflow: hidden;
+           box-shadow: 0 1px 3px rgba(0, 0, 0, .2); }
+  #orbit canvas { display: block; width: 100%; height: 100%; }
+  figcaption { font-size: 14px; color: #5b6475; }
+</style>
+</head>
+<body>
+<article>
+  <h1>Ellipses all the way down</h1>
+  <p>A satellite on a Kepler orbit moves fastest at periapsis and slowest at apoapsis,
+     sweeping equal areas in equal times. Drag the eccentricity slider and watch the
+     ellipse stretch while the clock keeps running.</p>
+  <figure>
+    <div id="orbit">
+      <canvas aria-label="Orbit simulation"></canvas>
+      <textarea aria-hidden="true"></textarea>
+    </div>
+    <figcaption>The same Titan program as the desktop window, in a 480×360 panel.</figcaption>
+  </figure>
+  <p>The period depends only on the semi-major axis: an orbit 16,000 km across the
+     middle takes about five and a half hours, whatever its eccentricity.</p>
+</article>
+<script type="module">
+import create from "./orbital-hud.mjs";
+import * as cui from "./cui/cui.bindings.mjs";
+import * as panel from "./cui/cui-panel.bindings.mjs";
+
+const box = document.getElementById("orbit");
+const roots = { canvas: box.querySelector("canvas"), textarea: box.querySelector("textarea") };
+const generated = [
+  cui.createGenerated(roots, { allowAmbient: cui.requestedGlobalAnchors }),
+  panel.createGenerated(roots, { allowAmbient: panel.requestedGlobalAnchors }),
+];
+if (globalThis.WebGL2RenderingContext) {
+  const webgl = await import("./cui/cui-webgl.bindings.mjs");
+  generated.push(webgl.createGenerated(roots, { allowAmbient: webgl.requestedGlobalAnchors }));
+}
+const { bindings, reflection } = cui.composeBindings(generated);
+const instance = create({ bindings, reflection });
+const args = new URLSearchParams(location.search).has("snapshot") ? ["--snapshot"] : [];
+const text = bytes => new TextDecoder().decode(bytes ?? new Uint8Array());
+try {
+  const result = await instance.run(args);
+  if (result.kind === "failed") console.error(`orbital-hud failed: ${text(result.bytes)}\n${text(result.trace)}`);
+} finally {
+  await instance.dispose();
+}
+</script>
+</body>
+</html>

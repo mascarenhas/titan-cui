@@ -1,0 +1,86 @@
+--- The Kepler model: the equation's residual, period and energy invariants, the ellipse
+-- the view samples, and the clock.
+
+local math = import "math"
+local test = import "test"
+local orbit = import "orbit"
+
+local function orbit_with(a: float, e: float): orbit.Orbit
+  const o = orbit.new_orbit()
+  o.a = a
+  o.e = e
+  return o
+end
+
+function test_kepler_residual(_: test.Context)
+  const eccentricities = { 0.0, 0.5, 0.9 }
+  for i = 1, #eccentricities do
+    const e = eccentricities[i]
+    for k = 0, 360 do
+      const m = 2.0 * math.pi * k / 360.0
+      const ea = orbit.solve_kepler(m, e)
+      const residual = math.abs(ea - e * math.sin(ea) - m)
+      test.assert(residual < 1e-12, "e = " .. e .. ", M = " .. m .. ": residual " .. residual)
+    end
+  end
+end
+
+function test_period_returns_to_the_same_place(_: test.Context)
+  const o = orbit_with(16000.0, 0.5)
+  const period = o:period()
+  test.assert(math.abs(period - 20140.0) < 10.0, "period of a = 16000 km is about 5.59 h, got " .. period)
+  for k = 0, 9 do
+    const t = period * k / 10.0
+    const x0, y0 = o:position(t)
+    const x1, y1 = o:position(t + period)
+    test.assert(math.abs(x1 - x0) < 1e-6 and math.abs(y1 - y0) < 1e-6, "one period later, the same position")
+  end
+end
+
+function test_energy_and_distance_are_invariant(_: test.Context)
+  const eccentricities = { 0.0, 0.5, 0.9 }
+  for i = 1, #eccentricities do
+    const o = orbit_with(12000.0, eccentricities[i])
+    const energy = -orbit.MU / (2.0 * o.a)
+    for k = 0, 99 do
+      const t = o:period() * k / 100.0
+      const x, y = o:position(t)
+      const vx, vy = o:velocity(t)
+      const r = math.sqrt(x * x + y * y)
+      test.assert(math.abs(r - o:radius(t)) < 1e-6, "radius matches the position")
+      const specific = (vx * vx + vy * vy) / 2.0 - orbit.MU / r
+      test.assert(math.abs((specific - energy) / energy) < 1e-9,
+        "e = " .. o.e .. ": specific energy " .. specific .. " vs " .. energy)
+    end
+    const px, py = o:position(0.0)
+    test.assert(math.abs(px - o:periapsis()) < 1e-6 and math.abs(py) < 1e-9, "t = 0 is periapsis")
+    const ax, _ = o:position(o:period() / 2.0)
+    test.assert(math.abs(-ax - o:apoapsis()) < 1e-6, "half a period later is apoapsis")
+  end
+end
+
+function test_samples_lie_on_the_ellipse(_: test.Context)
+  const o = orbit_with(16000.0, 0.7)
+  const b = o:semi_minor()
+  const pts = o:sample(256)
+  test.assert(#pts == 512, "256 x, y pairs")
+  for k = 1, #pts, 2 do
+    const u = (pts[k] + o.a * o.e) / o.a
+    const v = pts[k + 1] / b
+    test.assert(math.abs(u * u + v * v - 1.0) < 1e-12, "sample " .. k .. " is on the ellipse")
+  end
+end
+
+function test_clock_wraps_and_pauses(_: test.Context)
+  const o = orbit.new_orbit()
+  const period = o:period()
+  o.warp = 3                         -- 3600x
+  o:advance(period / 3600.0 * 1.25)  -- one and a quarter orbits
+  test.assert(math.abs(o.t - period / 4.0) < 1e-6, "the clock stays within one period: " .. o.t)
+  o.playing = false
+  o:advance(10.0)
+  test.assert(math.abs(o.t - period / 4.0) < 1e-6, "a paused clock does not move")
+  o.playing = true
+  o:advance(-1.0)
+  test.assert(math.abs(o.t - period / 4.0) < 1e-6, "a negative step is ignored")
+end

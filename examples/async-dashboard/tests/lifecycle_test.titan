@@ -1,0 +1,113 @@
+--- The feed's Tasks: pause discards and stops delivering at once, resume starts a fresh
+-- pair, and stop leaves no Task behind, with the channel full, empty, or while its own
+-- Task is being cancelled. A counting sink stands in for the window.
+
+local async = import "async"
+local test = import "test"
+local timer = import "timer"
+local telemetry = import "telemetry"
+
+-- Stands in for the window: counts deliveries, and deliveries after it closed.
+local record Sink
+  delivered: integer
+  closed: boolean
+  after_close: integer
+end
+
+local function sink(): Sink
+  return Sink { delivered = 0, closed = false, after_close = 0 }
+end
+
+local function deliver_to(s: Sink): function (telemetry.Sample)
+  return function (_: telemetry.Sample)
+    if s.closed then s.after_close = s.after_close + 1 else s.delivered = s.delivered + 1 end
+  end
+end
+
+local function now_ms(): integer
+  return timer.monotonic_ns() // 1000000
+end
+
+function test_pause_resume_pause_close(_: test.Context)
+  const s = sink()
+  const f = telemetry.feed(telemetry.source(1), 10, deliver_to(s))
+  f:start()
+  test.assert(f:is_running() and f:live_tasks() == 2, "a running feed has its producer and decoder")
+  timer.sleep(200)
+  const first = s.delivered
+  test.assert(first >= 3, "samples arrive while running: " .. first)
+  f:pause()
+  test.assert(not f:is_running(), "paused")
+  const at_pause = s.delivered
+  timer.sleep(150)
+  test.assert(s.delivered == at_pause, "nothing is delivered after pause")
+  test.assert(f:live_tasks() == 0, "the paused generation's Tasks finished")
+  f:start()
+  timer.sleep(200)
+  test.assert(s.delivered > at_pause, "resume delivers again")
+  f:pause()
+  -- The window's shutdown order: stop the feed, then close the window.
+  f:stop()
+  s.closed = true
+  timer.sleep(100)
+  test.assert(f:live_tasks() == 0, "no Task outlives stop")
+  test.assert(s.after_close == 0, "no delivery reaches a closed window")
+end
+
+function test_stop_with_a_full_channel(_: test.Context)
+  local slow = 0
+  -- The decoder blocks in its first delivery; the producer fills the channel and blocks.
+  const f = telemetry.feed(telemetry.source(2), 1, function (_: telemetry.Sample)
+    slow = slow + 1
+    timer.sleep(60000)
+  end)
+  f:start()
+  timer.sleep(100)
+  const t0 = now_ms()
+  f:stop()
+  const took = now_ms() - t0
+  test.assert(took < 1000, "stop returned after " .. took .. " ms")
+  test.assert(f:live_tasks() == 0, "both Tasks finished")
+  test.assert(slow == 1, "only the first sample was delivered: " .. slow)
+end
+
+function test_stop_right_after_start(_: test.Context)
+  const s = sink()
+  const f = telemetry.feed(telemetry.source(5), 10, deliver_to(s))
+  -- Both Tasks are still waiting for their first turn when they are cancelled.
+  f:start()
+  f:stop()
+  test.assert(f:live_tasks() == 0, "stop returned with " .. f:live_tasks() .. " Task(s) unfinished")
+  timer.sleep(50)
+  test.assert(s.delivered == 0, "nothing was delivered")
+end
+
+function test_stop_with_an_empty_channel(_: test.Context)
+  const s = sink()
+  -- Ten seconds per tick: the decoder waits on an empty channel, the producer sleeps.
+  const f = telemetry.feed(telemetry.source(3), 10000, deliver_to(s))
+  f:start()
+  timer.sleep(50)
+  const t0 = now_ms()
+  f:stop()
+  test.assert(now_ms() - t0 < 1000, "stop does not wait for the next tick")
+  test.assert(f:live_tasks() == 0 and s.delivered == 0, "both Tasks finished, nothing delivered")
+end
+
+function test_stop_waits_even_when_its_task_is_cancelled(_: test.Context)
+  const s = sink()
+  const f = telemetry.feed(telemetry.source(4), 5, deliver_to(s))
+  const owner = async.run<|integer, value|>(function (): integer
+    f:start()
+    defer f:stop()
+    timer.sleep(60000)
+    return 0
+  end)
+  timer.sleep(100)
+  owner:cancel()
+  const status = async.join(owner)
+  const cancelled, _ = status:has_cancelled()
+  test.assert(cancelled, "the owner was cancelled")
+  test.assert(f:live_tasks() == 0, "its deferred stop still waited for both Tasks")
+  test.assert(s.delivered > 0, "the feed ran before the cancel")
+end

@@ -1,0 +1,64 @@
+--- The model: the ring keeps the latest samples in order, the headline figures, the
+-- services table's sort order, and the burst log.
+
+local test = import "test"
+local telemetry = import "telemetry"
+local model = import "model"
+local strings = import "string"
+
+local function filled(capacity: integer, n: integer): model.Model
+  const m = model.new_model(capacity)
+  const src = telemetry.source(2026)
+  for _ = 1, n do m:push(src:sample()) end
+  return m
+end
+
+function test_ring_keeps_the_latest_in_order(_: test.Context)
+  const m = filled(4, 6)
+  test.assert(m:size() == 4, "the ring holds its capacity")
+  for i = 1, 4 do test.assert(m:at(i).tick == i + 2, "sample " .. i .. " is tick " .. (i + 2)) end
+  const latest? = m:latest()
+  test.assert(latest ~= nil and latest.tick == 6, "the latest is tick 6")
+  const series = m:rps_series()
+  test.assert(#series == 4 and series[4] == m:at(4).rps, "the series follows the ring, oldest first")
+  test.assert(model.new_model(3):latest() == nil, "an empty model has no latest sample")
+end
+
+function test_kpis(_: test.Context)
+  const m = filled(120, 2)
+  const k = m:kpis()
+  const a, b = m:at(1), m:at(2)
+  test.assert(k.rps == b.rps and k.p95_ms == b.p95_ms and k.cpu_pct == b.cpu_pct, "headline figures are the latest")
+  test.assert(k.error_pct == b.error_bp / 100.0, "error rate in percent")
+  test.assert(k.rps_change == 100.0 * (b.rps - a.rps) / a.rps, "change since the previous sample")
+  const empty = model.new_model(2):kpis()
+  test.assert(empty.rps == 0 and empty.rps_change == 0.0, "all zero before the first sample")
+end
+
+local function names(rows: {telemetry.ServiceSample}): string
+  local out = ""
+  for i = 1, #rows do out = out .. rows[i].name .. ";" end
+  return out
+end
+
+function test_sort_order_and_flip(_: test.Context)
+  const m = filled(8, 1)
+  test.assert(m.sort_column == model.COLUMN_RPS and m.sort_desc, "busiest first by default")
+  const rows = m:rows()
+  for i = 2, #rows do test.assert(rows[i - 1].rps >= rows[i].rps, "descending requests per second") end
+  m:sort_by(model.COLUMN_NAME)
+  test.assert(names(m:rows()) == "auth;billing;catalog;gateway;orders;search;", "names ascending first")
+  m:sort_by(model.COLUMN_NAME)
+  test.assert(names(m:rows()) == "search;orders;gateway;catalog;billing;auth;", "the same column flips")
+  m:sort_by(model.COLUMN_P95)
+  const by_p95 = m:rows()
+  for i = 2, #by_p95 do test.assert(by_p95[i - 1].p95_ms >= by_p95[i].p95_ms, "slowest first") end
+end
+
+function test_bursts_are_logged(_: test.Context)
+  const m = filled(120, 80)
+  const log = m:event_log()
+  test.assert(#log == 2, "two bursts in 80 ticks: " .. #log)
+  test.assert(strings.sub(log[1], 1, 8) == "tick 37:" and strings.sub(log[2], 1, 8) == "tick 74:",
+    "at ticks 37 and 74")
+end

@@ -1,0 +1,65 @@
+--- The instrument call path allocates nothing on the Titan heap (design §9.3, narrowed):
+-- `dot_chart` and `event_track` with prebuilt series, annotation and id values, `into`
+-- results and no label callback, 1000 times in one offscreen frame, leave `gc.count()`
+-- where it was with the collector paused. Their C copies go to CUI's frame arena. The
+-- example's whole frame (closure-form layouts, formatted labels) is not claimed.
+--
+-- One warm-up pair runs first: a Context's first publication registers it in the
+-- dispatch registry (`live[serial]` in dispatch.titan), and the Map may grow once.
+
+local cui = import "cui"
+local instruments = import "cui.instruments"
+local gc = import "gc"
+local strings = import "string"
+local test = import "test"
+local model = import "model"
+
+local const CALLS: integer = 1000
+
+function test_instrument_calls_allocate_nothing(t: test.Context)
+  const ui = cui.Context.offscreen(900, 700, 1.0, cui.THEME_DARK, cui.ACCENT_BLUE)
+  defer ui:close()
+  const m = model.new_model()
+  const series: {instruments.DotSeries} = {}
+  for c = 1, #m.cups do series[c] = instruments.DotSeries { values = m.curves[c], accent = c == m.selected } end
+  const notes: {cui.ChartAnnotation} = {
+    cui.ChartAnnotation { kind = cui.ANNOTATION_Y, y = model.LIMIT_MG, label = "50" },
+    cui.ChartAnnotation { kind = cui.ANNOTATION_X, x = model.BEDTIME, label = "BED 23:00", detail = "53 MG" },
+    cui.ChartAnnotation { kind = cui.ANNOTATION_X, x = m.peak_at, label = "PEAK 201 MG", detail = "13:00" },
+  }
+  -- Index 0 is the warm-up pair.
+  const chart_ids: {string} = {}
+  const track_ids: {string} = {}
+  for i = 1, CALLS + 1 do
+    chart_ids[i] = strings.format("level-%d", i - 1)
+    track_ids[i] = strings.format("cups-%d", i - 1)
+  end
+  const chart = instruments.DotChartResult { hovered = 0, x = 0.0, value = 0.0, clicked = false }
+  const track = instruments.EventTrackResult { changed = false, added = 0, removed = 0, selected = 0, dragging = false }
+  const cups = m.cups
+  local selected = m.selected
+  local written = track
+  const pair = function (i: integer)
+    instruments.dot_chart { ui = ui, id = chart_ids[i + 1], series = series, count = model.SAMPLES, height = 300.0,
+                            x_min = model.DAY_START, x_max = model.DAY_END, x_units = cui.AXIS_HOURS, min = 0.0,
+                            max = 260.0, unit = "MG", no_axis = true, annotations = notes, into = chart }
+    written, selected = instruments.event_track { ui = ui, id = track_ids[i + 1], times = cups,
+                                                  capacity = model.MAX_CUPS, min = model.DAY_START,
+                                                  max = model.DAY_END, step = 0.25, units = cui.AXIS_HOURS,
+                                                  label_step = 6.0, selected = selected, into = track }
+  end
+  gc.collect()
+  gc.pause()
+  defer gc.resume()
+  ui:begin_frame()
+  const start = gc.count()
+  pair(0)
+  const warm = gc.count()
+  for i = 1, CALLS do pair(i) end
+  const grew = gc.count() - warm
+  ui:end_frame()
+  t:log("warm-up pair: " .. (warm - start) .. " GC bytes; " .. CALLS .. " dot_chart + event_track pairs: "
+        .. grew .. " GC bytes")
+  test.assert(grew == 0, "the call path allocated " .. grew .. " bytes")
+  test.assert(selected == m.selected and #cups == 3 and written == track, "the track kept the cups and the selection")
+end

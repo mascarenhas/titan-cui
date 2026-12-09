@@ -1,0 +1,93 @@
+--- The window drawn offscreen with the snapshot model: the sidebar switches sections, a
+-- click on a sortable header sorts the services table and a second click flips it, and
+-- Ctrl+K (MOD_PRIMARY+K) opens the command palette, which runs what is typed.
+
+local cui = import "cui"
+local test = import "test"
+local model = import "model"
+local view = import "view"
+local main = import "main"
+
+local const W: integer = 1100
+local const H: integer = 720
+local const DT: float = 1.0 / 60.0
+
+local function offscreen(): cui.Context
+  return cui.Context.offscreen(W, H, 1.0, view.THEME, view.ACCENT)
+end
+
+local function frames(ui: cui.Context, s: view.Screen, n: integer)
+  for _ = 1, n do ui:frame(function (u: cui.Context) view.build(u, s) end, DT) end
+end
+
+local function click(ui: cui.Context, s: view.Screen, x: float, y: float)
+  ui:input_mouse_move(x, y)
+  frames(ui, s, 1)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  frames(ui, s, 1)
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  frames(ui, s, 2)
+end
+
+local function click_rect(ui: cui.Context, s: view.Screen, r: cui.Rect)
+  click(ui, s, r.x + r.w / 2.0, r.y + r.h / 2.0)
+end
+
+function test_sidebar_switches_sections(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = view.new_screen(main.snapshot_model(), nil)
+  frames(ui, s, 2)
+  test.assert(s.m.section == model.SECTION_OVERVIEW, "the overview first")
+  test.assert(s.nav[2].w > 100.0 and s.nav[3].y > s.nav[2].y, "the items are laid out down the sidebar")
+  click_rect(ui, s, s.nav[model.SECTION_SERVICES])
+  test.assert(s.m.section == model.SECTION_SERVICES, "services")
+  click_rect(ui, s, s.nav[model.SECTION_EVENTS])
+  test.assert(s.m.section == model.SECTION_EVENTS, "events")
+  click_rect(ui, s, s.nav[model.SECTION_OVERVIEW])
+  test.assert(s.m.section == model.SECTION_OVERVIEW, "back to the overview")
+end
+
+function test_header_click_sorts_and_flips(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const m = main.snapshot_model()
+  m.section = model.SECTION_SERVICES
+  const s = view.new_screen(m, nil)
+  frames(ui, s, 2)
+  const t = s.table
+  test.assert(t.w > 400.0 and t.h > 100.0, "the table has a size: " .. t.w .. "x" .. t.h)
+  -- The p95 header: the third of four equal columns, in the header row at the top.
+  const x, y = t.x + t.w * 2.5 / 4.0, t.y + 20.0
+  click(ui, s, x, y)
+  test.assert(m.sort_column == model.COLUMN_P95 and m.sort_desc, "slowest first after a click")
+  const rows = m:rows()
+  for i = 2, #rows do test.assert(rows[i - 1].p95_ms >= rows[i].p95_ms, "rows follow the sort") end
+  click(ui, s, x, y)
+  test.assert(m.sort_column == model.COLUMN_P95 and not m.sort_desc, "a second click flips it")
+end
+
+function test_palette_on_primary_k_runs_a_command(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = view.new_screen(main.snapshot_model(), nil)
+  frames(ui, s, 2)
+  test.assert(not s.palette_open, "closed at first")
+  ui:input_key(cui.KEY_K, true, cui.MOD_PRIMARY)
+  frames(ui, s, 1)
+  -- K comes up, then the modifier (CUI takes modifier changes from CUI_KEY_NONE events),
+  -- so the typing below is plain text.
+  ui:input_key(cui.KEY_K, false, cui.MOD_PRIMARY)
+  ui:input_key(cui.KEY_NONE, false, 0)
+  frames(ui, s, 3)
+  test.assert(s.palette_open, "Ctrl+K opened the palette")
+  ui:input_text("latency")
+  frames(ui, s, 2)
+  ui:input_key(cui.KEY_ENTER, true)
+  frames(ui, s, 1)
+  ui:input_key(cui.KEY_ENTER, false)
+  frames(ui, s, 3)
+  test.assert(not s.palette_open, "running a command closes the palette")
+  test.assert(s.m.section == model.SECTION_SERVICES and s.m.sort_column == model.COLUMN_P95 and s.m.sort_desc,
+    "the typed command ran: services sorted by latency")
+end

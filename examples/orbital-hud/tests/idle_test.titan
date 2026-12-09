@@ -1,0 +1,81 @@
+--- The window's frame loop: a paused orbit takes no frames while the window waits
+-- embedded (X11, Wayland, headless), and a playing one is paced by presentation rather
+-- than spinning. N1 waits (macOS, Windows, CUI_TEST_FORCE_N1=1) wake periodically by
+-- design: their counts are reported, not gated. Native window backends only.
+
+local async = import "async"
+local cui = import "cui"
+local app = import "cui.app"
+local theme = import "cui.theme"
+local os = import "os"
+local strings = import "string"
+local test = import "test"
+local timer = import "timer"
+local main = import "main"
+
+local function describe(err: value): string
+  if err is cui.Error then return (err as cui.Error):text() end
+  return strings.tostring(err)
+end
+
+local function open(): app.App
+  do
+    const window = app.create { title = "orbital-hud", width = 960, height = 600, hidden = true,
+                                theme = main.THEME, accent = main.ACCENT }
+    theme.set_reduced_motion(window:ui(), true)
+    return window
+  catch
+    if os.getenv("CUI_REQUIRE_APP") == "1" then
+      raise "app.create failed in a required cell: " .. describe(error)
+    end
+    test.skip("no window backend available: " .. describe(error))
+  end
+  raise "unreachable"
+end
+
+-- Frames the window begins in `ms` milliseconds after three requested settle frames.
+local function frames_in(window: app.App, s: main.Screen, ms: integer): integer
+  const body = function (ui: cui.Context)
+    main.step(ui, s.orbit)
+    main.build(ui, s)
+  end
+  for _ = 1, 3 do
+    window:request_redraw()
+    test.assert(window:frame(), "settle frame")
+    body(window:ui())
+  end
+  const quitter = async.run<|integer, value|>(function (): integer
+    timer.sleep(ms)
+    if not window:is_closed() then window:quit() end
+    return 0
+  end)
+  local frames = 0
+  while window:frame() do
+    frames = frames + 1
+    body(window:ui())
+  end
+  async.join(quitter)
+  return frames
+end
+
+function test_paused_window_is_idle(t: test.Context)
+  const window = open()
+  defer window:close()
+  const mode = window:wake_mode()
+  const frames = frames_in(window, main.new_screen(main.snapshot_orbit()), 1000)
+  t:log("paused, " .. mode .. " wait: " .. frames .. " frames in 1 s")
+  if mode == "embedded" then test.assert(frames == 0, "a paused orbit took " .. frames .. " frames in 1 s") end
+end
+
+function test_playing_window_is_paced(t: test.Context)
+  const window = open()
+  defer window:close()
+  const s = main.new_screen(main.snapshot_orbit())
+  s.orbit.playing = true
+  const t0 = s.orbit.t
+  const frames = frames_in(window, s, 1000)
+  t:log("playing, " .. window:wake_mode() .. " wait: " .. frames .. " frames in 1 s")
+  test.assert(frames >= 10, "a playing orbit animates: " .. frames .. " frames in 1 s")
+  test.assert(frames <= 400, "and is paced, not spinning: " .. frames .. " frames in 1 s")
+  test.assert(s.orbit.t ~= t0, "the clock advanced")
+end

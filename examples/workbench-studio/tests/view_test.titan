@@ -1,0 +1,186 @@
+--- The window drawn offscreen and driven with the pointer and keyboard: typing in the
+-- editor reaches the buffer and survives a trip through the diff tab; Titan keywords and
+-- types are drawn in their highlight colors; a card dragged to another column moves; a
+-- file dragged onto a folder moves into it, with the tree's callbacks called from its
+-- end; the frame's accent pixels in a measured band.
+
+local cui = import "cui"
+local theme = import "cui.theme"
+local math = import "math"
+local strings = import "string"
+local test = import "test"
+local project = import "project"
+local assistant = import "assistant"
+local workspace = import "workspace"
+local view = import "view"
+local main = import "main"
+
+local const W: integer = 1280
+local const H: integer = 900
+local const DT: float = 1.0 / 60.0
+-- Highlight colors of CUI's code view on the dark theme (keywords, types), measured.
+local const KEYWORD: {integer} = { 198, 153, 248 }
+local const TYPE: {integer} = { 87, 212, 212 }
+-- Accent pixels in the snapshot frame on the native offscreen software renderer.
+local const ACCENT_PIXELS: integer = 20785
+
+local function names(p: project.Project, parent: integer): string
+  local out = ""
+  const kids = p:children(parent)
+  for i = 1, #kids do out = out .. project.NAMES[kids[i]] .. ";" end
+  return out
+end
+
+local function screen(a: assistant.Assistant): view.Screen
+  return view.new_screen(project.new_project(), workspace.new_workspace(), a, function (prompt: string)
+    a:ask(prompt)
+  end)
+end
+
+local function offscreen(): cui.Context
+  const ui = cui.Context.offscreen(W, H, 1.0, view.THEME, view.ACCENT)
+  theme.set_reduced_motion(ui, true)
+  return ui
+end
+
+local function frames(ui: cui.Context, s: view.Screen, n: integer)
+  for _ = 1, n do ui:frame(function (u: cui.Context) view.build(u, s) end, DT) end
+end
+
+local function press(ui: cui.Context, s: view.Screen, down: boolean)
+  ui:input_mouse_button(cui.MOUSE_LEFT, down)
+  frames(ui, s, 1)
+end
+
+local function move(ui: cui.Context, s: view.Screen, x: float, y: float)
+  ui:input_mouse_move(x, y)
+  frames(ui, s, 1)
+end
+
+-- Press at (x0, y0), move to (x1, y1) in steps, release.
+local function drag(ui: cui.Context, s: view.Screen, x0: float, y0: float, x1: float, y1: float)
+  move(ui, s, x0, y0)
+  press(ui, s, true)
+  for k = 1, 12 do move(ui, s, x0 + (x1 - x0) * k / 12.0, y0 + (y1 - y0) * k / 12.0) end
+  frames(ui, s, 2)
+  press(ui, s, false)
+  frames(ui, s, 2)
+end
+
+local function count_color(px: string, x0: integer, y0: integer, x1: integer, y1: integer, c: {integer}): integer
+  local n = 0
+  for y = y0, y1 - 1 do
+    for x = x0, x1 - 1 do
+      const i = (y * W + x) * 4 + 1
+      if math.abs(strings.byte(px, i) - c[1]) <= 12 and math.abs(strings.byte(px, i + 1) - c[2]) <= 12
+        and math.abs(strings.byte(px, i + 2) - c[3]) <= 12 then
+        n = n + 1
+      end
+    end
+  end
+  return n
+end
+
+function test_typing_reaches_the_buffer_and_survives_the_diff_tab(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = screen(main.snapshot_assistant())
+  frames(ui, s, 3)
+  -- Click at the end of line 13 (empty), then type.
+  move(ui, s, 600.0, 324.0)
+  press(ui, s, true)
+  press(ui, s, false)
+  ui:input_text("-- typed")
+  frames(ui, s, 2)
+  const text = s.w.main:text()
+  test.assert(strings.find(text, "-- typed", 1, true) ~= nil, "the buffer has the typed text")
+  test.assert(#text == #project.EDITED + 8, "and only that: " .. #text .. " bytes")
+  s.w.tab = workspace.TAB_DIFF
+  frames(ui, s, 2)
+  s.w.tab = workspace.TAB_EDITOR
+  frames(ui, s, 2)
+  test.assert(s.w.main:text() == text, "the buffer is unchanged by the diff tab")
+end
+
+function test_titan_keywords_and_types_are_highlighted(t: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = screen(main.snapshot_assistant())
+  frames(ui, s, 3)
+  const px = ui:render_rgba()
+  -- The editor's text area (main.titan's 13 lines).
+  const kw = count_color(px, 280, 62, 820, 330, KEYWORD)
+  const ty = count_color(px, 280, 62, 820, 330, TYPE)
+  t:log("keyword pixels " .. kw .. ", type pixels " .. ty)
+  test.assert(kw > 250, "keywords (local, function, return, if, end) are drawn in the keyword color: " .. kw)
+  test.assert(ty > 100, "types (string, boolean, integer) in the type color: " .. ty)
+  -- The Lua plugin, highlighted as Lua: keywords, and no Titan types (Lua has none).
+  s.w.file = project.PLUGIN_LUA
+  frames(ui, s, 2)
+  const lua = ui:render_rgba()
+  const lua_kw = count_color(lua, 280, 62, 820, 330, KEYWORD)
+  const lua_ty = count_color(lua, 280, 62, 820, 330, TYPE)
+  t:log("Lua: keyword pixels " .. lua_kw .. ", type pixels " .. lua_ty)
+  test.assert(lua_kw > 100 and lua_ty == 0, "Lua keywords, no types: " .. lua_kw .. ", " .. lua_ty)
+end
+
+function test_a_card_moves_to_another_column(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = screen(main.snapshot_assistant())
+  frames(ui, s, 3)
+  const from? = s.cards[1]
+  const done? = s.cards[4]
+  test.assert(from ~= nil and done ~= nil, "the cards were laid out")
+  drag(ui, s, from.x + 10.0, from.y + from.h / 2.0, done.x + 20.0, done.y + done.h + 60.0)
+  const col = s.p.columns[3]
+  test.assert(#col == 2 and col[2].id == 1, "card 1 is last in Done: " .. #col .. " cards")
+  test.assert(#s.p.columns[1] == 1 and s.p.columns[1][1].id == 2, "Todo keeps card 2")
+end
+
+function test_a_file_dragged_onto_a_folder_moves_into_it(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = screen(main.snapshot_assistant())
+  frames(ui, s, 3)
+  const t = s.tree
+  test.assert(t.w > 200.0, "the tree has a size")
+  -- Rows are 32 points from the first one's center (src); main.titan is row 2, tests row 5.
+  const row = function (k: integer): float return t.y + 87.0 + 32.0 * (k - 1) end
+  const before = s.labels + s.drop_checks
+  drag(ui, s, t.x + 110.0, row(2), t.x + 90.0, row(5))
+  test.assert(#s.dropped == 1 and s.dropped[1] == project.MAIN, "main.titan was dropped")
+  test.assert(s.drop_target == project.TESTS, "on tests: " .. s.drop_target)
+  test.assert(s.drop_checks > 0, "can_drop was asked")
+  test.assert(s.labels + s.drop_checks > before, "the tree's callbacks ran")
+  const kids = s.p:children(project.TESTS)
+  test.assert(#kids == 2 and kids[2] == project.MAIN, "main.titan is now in tests")
+end
+
+function test_a_file_never_drops_loose_at_the_top_level(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = screen(main.snapshot_assistant())
+  frames(ui, s, 3)
+  const t = s.tree
+  const row = function (k: integer): float return t.y + 87.0 + 32.0 * (k - 1) end
+  -- view.titan (row 3) onto the lower half of README.md (row 7): after a top-level file.
+  drag(ui, s, t.x + 110.0, row(3), t.x + 90.0, row(7) + 8.0)
+  test.assert(s.drop_checks > 0, "can_drop was asked")
+  test.assert(#s.dropped == 0, "the drop was refused")
+  test.assert(names(s.p, 0) == "src;tests;README.md;", "the top level is unchanged: " .. names(s.p, 0))
+  test.assert(names(s.p, project.SRC) == "main.titan;view.titan;plugin.lua;", "view.titan stays in src")
+end
+
+function test_accent_pixels_band(t: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = screen(main.snapshot_assistant())
+  frames(ui, s, 3)
+  const px = ui:render_rgba()
+  const c = theme.resolve(ui, cui.COLOR_ACCENT)
+  const n = count_color(px, 0, 0, W, H, { (c >> 24) & 0xff, (c >> 16) & 0xff, (c >> 8) & 0xff })
+  t:log("accent pixels: " .. n)
+  test.assert(n >= ACCENT_PIXELS * 9 // 10 and n <= ACCENT_PIXELS * 11 // 10,
+    "accent pixels " .. n .. " within 10% of " .. ACCENT_PIXELS)
+end
