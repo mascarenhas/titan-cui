@@ -348,6 +348,7 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
   -- CUI_TEST_FORCE_N1=1 selects the bounded-wait path on any backend (tests of that path).
   app.embed = ffi.cui_app_poll_supported(raw) and os.getenv("CUI_TEST_FORCE_N1") ~= "1"
   cui.attach(ctx, ffi.cui_app_ui(raw))
+  cui.bind_gl(ctx)
   return app
 end
 
@@ -452,6 +453,8 @@ end
 local function App:begin(): boolean
   const ctx = self.ctx
   const raw = self.raw
+  -- A frame resumed after a wait: nobody may have taken the GPU context meanwhile.
+  cui.check_gl_free(ctx, "App:frame")
   cui.host_begin(ctx)
   cui.publish(ctx, function ()
     cui.destroy_textures(ctx)

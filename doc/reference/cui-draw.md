@@ -74,6 +74,58 @@ function Image:close()
 
 Release the texture (idempotent). It is destroyed once no frame can draw it any more: an image closed during a frame is still drawn by that frame's paint functions, and destroyed when the next frame begins (or the context closes).
 
+### `create_target`
+
+```titan signature
+function create_target(ui: cui.Context, width: integer, height: integer): Image
+```
+
+An RGBA8 Image without pixels, for another renderer that shares the Context's GPU context to attach to a framebuffer of its own and draw into, with zero copies and no readback (see [sharing the GPU context](#sharing-the-gpu-context)). CUI shows it like any Image; a framebuffer's first row is the bottom of the picture, so draw it with `v0 = 1, v1 = 0`. Its pixels are undefined (natively) or zero (in the browser) until drawn. The Image stays CUI's: release it with `close()`, never delete its texture.
+
+- `width`, `height`: Size in pixels, 1..16384 each.
+
+Raises: `gl.unavailable` when the Context has no GPU context to share (`ui:gl_epoch()` is 0: the software renderer, the Canvas 2D presenter, an offscreen context, a lost context); `gl.busy` while another renderer holds the context; `callback.reentry` inside a callback; `image.create` when the texture cannot be made.
+
+### `gl_loader`
+
+```titan signature target=native
+function gl_loader(ui: cui.Context): foreign function (const *char): *void
+```
+
+Native only. The loader `ui`'s OpenGL renderer resolved its functions with (`loader("glClear")`, NULL for an unknown name): what another renderer resolves its own OpenGL functions with. A raw, borrowed capability that knows nothing of epochs or tickets: call what it resolves only on the Task that builds `ui`'s frames, only while holding a ticket of `ui:gl_acquire`, and only while `ui:gl_epoch()` is the epoch you saw.
+
+Raises: `gl.unavailable` under the software renderer or after close.
+
+### `gl_texture_name`
+
+```titan signature target=native
+function gl_texture_name(image: Image): integer
+```
+
+Native only. The OpenGL name of `image`'s texture, borrowed: attach it to a framebuffer or sample it, never delete it or change its storage. Valid until the Image is closed.
+
+Raises: `image.closed` after `close`; `gl.unavailable` when the Image has no OpenGL texture (the software renderer).
+
+### `gl_texture`
+
+```titan signature target=browser
+function gl_texture(image: Image): value
+```
+
+Browser only. The `WebGLTexture` of `image`, a borrowed `browser.BrowserHandle` typed `value` (cast it with `as browser.BrowserHandle`): attach it or sample it, never delete it or close the handle. Valid until the Image is closed or `ui:gl_epoch()` changes. The handle is typed `value` so that `cui.draw` does not carry the browser module's interface in every browser program.
+
+Raises: `image.closed` after `close`; `image.lost` when it went with a lost WebGL2 context; `gl.unavailable` under the Canvas 2D presenter.
+
+### `gl_context`
+
+```titan signature target=browser
+function gl_context(ui: cui.Context): value
+```
+
+Browser only. The `WebGL2RenderingContext` `ui` draws with, a borrowed `browser.BrowserHandle` typed `value`: never close it. Like `gl_loader`, a raw capability that knows nothing of epochs or tickets. Its calls are whatever the page granted for the context: CUI's own grants (`cui-webgl.bindings.mjs`) cover only CUI's calls, so a renderer composes the grants for its own (titan-gpu ships them).
+
+Raises: `gl.unavailable` under the Canvas 2D presenter or after close.
+
 ### `CanvasResult`
 
 ```titan signature
@@ -315,3 +367,35 @@ function DrawList:wheel_region(id: integer, x: float, y: float, w: float, h: flo
 ```
 
 Make a rectangle of this canvas take the wheel (to zoom, pan or scroll what it draws) instead of an enclosing scroll area; read it with `draw.wheel_take(ui, id)`. Give the region an id of its own, not the canvas's. Like every hit area it uses the rectangle painted in the previous frame.
+
+## Sharing the GPU context
+
+A window's OpenGL context (natively), the browser App's WebGL2 context and a [`cui.hud`](cui-hud.md) or [`cui.web`](cui-web.md) Hud's host context can be shared with another renderer: a 3D scene, a game, a 2D lightmap, drawn by [titan-gpu](https://github.com/mascarenhas/titan-gpu) or by your own OpenGL or WebGL2 code. The scene stays on the GPU: the renderer draws into a target CUI owns, and CUI shows it like any Image, behind the interface or docked in a pane.
+
+- The Context owns the context. `ui:gl_epoch()` names the generation of its objects, and is 0 when there is nothing to share. A renderer keeps the epoch it saw and compares it before every use.
+- A pass holds the context: `ui:gl_acquire(who)` returns the epoch and a ticket, and `ui:gl_release(ticket)` (in a `defer`) gives it back. In between, CUI keeps off the context (`gl.busy`) and the renderer may change any GL state. Before releasing it, the renderer leaves the default framebuffer bound and no pixel pack or unpack buffer bound. CUI resets the pixel store state itself before every transfer, and sets everything else it draws with.
+- `create_target` lends a texture: the renderer attaches `gl_texture_name(image)` (natively) or `gl_texture(image)` (in the browser) to a framebuffer of its own. The Image stays CUI's, so closing it is enough. A lent texture never outlives its Context, so it never dangles.
+- Show the target with `v0 = 1, v1 = 0`, because a framebuffer's first row is the bottom of the picture. CUI samples Images as straight (not premultiplied) RGBA. Draw an opaque scene (alpha 1) to composite it exactly.
+
+```titan module
+local cui = import "cui"
+local draw = import "cui.draw"
+
+-- One pass of the other renderer: hold the context, check the epoch, draw, give it back.
+function pass(ui: cui.Context, seen: integer, draw_scene: function()): boolean
+  const epoch, ticket = ui:gl_acquire("scene")
+  defer ui:gl_release(ticket)
+  if epoch ~= seen then return false end   -- what was made under `seen` is gone: make it again
+  draw_scene()
+  return true
+end
+
+-- The target, the right way up, filling a canvas.
+function show(ui: cui.Context, target: draw.Image)
+  draw.canvas(ui, "scene", cui.FILL, cui.FILL, function (d: draw.DrawList, w: float, h: float)
+    d:image(target, 0.0, 0.0, w, h, 0.0, 1.0, 1.0, 0.0)
+  end)
+end
+```
+
+Natively, `app.create` picks the software renderer over a software OpenGL driver (Mesa's llvmpipe) unless asked for `renderer = app.RENDERER_OPENGL`. With the software renderer there is nothing to share, and `create_target` raises `gl.unavailable`.

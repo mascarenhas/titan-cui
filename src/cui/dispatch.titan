@@ -87,14 +87,23 @@ local function callback_name(kind: integer): string
   return "CUI"
 end
 
---- Refuse `operation` unless no callback runs on `ui` and no helper callback runs anywhere
--- (frame transitions, close, publishing entries).
+--- Refuse `operation` unless no callback runs on `ui`, no helper callback runs anywhere, and
+-- no other renderer holds `ui`'s GPU context (frame transitions, close, image calls,
+-- publishing entries).
 local function check_host(ui: Context, operation: string)
   const kind = ui.callback
   if kind ~= CALLBACK_NONE then
     fail("callback.reentry", operation .. " inside a " .. callback_name(kind) .. " callback")
   end
   if helper_depth > 0 then fail("callback.reentry", operation .. " inside a helper callback") end
+  check_gl_free(ui, operation)
+end
+
+--- Whether `ui`'s native context can be destroyed now: no callback, C call, scope or GPU holder.
+local function teardown_safe(ui: Context): boolean
+  const depth: integer = ui.dispatch.depth
+  return ui.callback == CALLBACK_NONE and helper_depth == 0 and depth == 0 and ui.scopes == 0
+    and ui.scope_depth == 0 and not gl_held(ui)
 end
 
 --- Mark `kind` running on `ui`; returns the previous kind for `leave_callback`.

@@ -7,6 +7,7 @@
 local gc = import "gc"
 local strings = import "string"
 local math = import "math"
+local coroutine = import "coroutine"
 foreign import "cui/cui.h"
 foreign import "cui/cui_render.h"
 foreign import "cui/cui_titan_dispatch.h"

@@ -1,0 +1,11 @@
+-- Contributor of `cui` (browser): the epoch of the WebGL2 context a Context shares with another
+-- renderer (`Context:gl_acquire`, `gl_release` and `gl_owns_errors` are in context.titan).
+
+--- The generation of the GPU context's objects; 0 when there is none to share now.
+function Context:gl_epoch(): integer
+  if self.raw == nil then return 0 end
+  const p? = gl_presenter_of(self)
+  if p == nil then return 0 end
+  -- The presenter's generation: a new serial at creation and after every restore, 0 while lost.
+  return p:epoch()
+end

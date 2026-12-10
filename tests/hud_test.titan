@@ -1,0 +1,194 @@
+--- cui.hud over an OpenGL context the host owns: Mesa's surfaceless EGL platform with a pbuffer
+-- as the default framebuffer, on OpenGL 3.3 core and on OpenGL ES 3, every OpenGL call CUI makes
+-- counted (tests/support/gl_test.h). No window system and no linked OpenGL library. Skips where
+-- surfaceless EGL is missing; CUI_REQUIRE_GL=1 makes that a failure.
+
+local cui = import "cui"
+local hud = import "cui.hud"
+local draw = import "cui.draw"
+local gc = import "gc"
+local os = import "os"
+local strings = import "string"
+local test = import "test"
+local off = import "support.offscreen"
+foreign import "support/gl_test.h"
+
+local const W: integer = 160
+local const H: integer = 120
+local const RED: integer = 0xff0000ff
+local const GL_INVALID_ENUM: integer = 0x0500
+
+local function operation_of(action: function()): string
+  local got = "<no error>"
+  do action() catch got = error is cui.Error and (error as cui.Error).operation or strings.tostring(error) end
+  return got
+end
+
+-- The host's context, current on this thread (skips where there is none).
+local function open_host(gles: boolean)
+  const err = ffi.gl_host_open(W, H, gles and 1 or 0)
+  if err ~= nil then
+    const why = (gles and "OpenGL ES 3" or "OpenGL 3.3 core") .. " on surfaceless EGL: " .. (err as string)
+    if os.getenv("CUI_REQUIRE_GL") == "1" then raise "no " .. why .. " in a required cell" end
+    test.skip("no " .. why)
+  end
+end
+
+local function red_box(ui: cui.Context)
+  draw.canvas(ui, "box", cui.px(100.0), cui.px(50.0), function (d: draw.DrawList, w: float, h: float)
+    d:rect(0.0, 0.0, w, h, RED)
+  end)
+end
+
+-- One built frame (and an Image) on a fresh Hud: what a teardown has to deal with.
+local function hud_with_frame(): hud.Hud
+  const h = hud.attach(ffi.gl_host_counting_proc)
+  draw.create_image(h:ui(), 2, 2, strings.rep("\255\255\255\255", 4))
+  h:begin_frame(W * 1.0, H * 1.0, 1.0, 1.0 / 60.0)
+  red_box(h:ui())
+  h:end_frame()
+  h:render()
+  return h
+end
+
+local function render_and_errors(gles: boolean)
+  const h = hud.attach(ffi.gl_host_counting_proc)
+  defer h:close()
+  const ui = h:ui()
+  test.assert(ui:gl_epoch() > 0, "a Hud shares the host's context")
+  test.assert(not ui:gl_owns_errors(), "the host's GL error flag is the host's")
+  ffi.gl_host_clear(0.0, 0.0, 0.0)
+  -- The host's pending error survives every Hud call.
+  ffi.gl_host_raise_error()
+  h:begin_frame(W * 1.0, H * 1.0, 1.0, 1.0 / 60.0)
+  red_box(ui)
+  h:end_frame()
+  const rw, rh = h:render_size()
+  test.assert(rw == W and rh == H, "render size " .. rw .. "x" .. rh)
+  h:render()
+  test.assert(ffi.gl_host_take_error() == GL_INVALID_ENUM, "the host's pending GL error is untouched")
+  test.assert(ffi.gl_host_take_error() == 0, "and CUI raised none of its own")
+  -- `render` covers the whole framebuffer, origin at its bottom-left corner: the box drawn at
+  -- the frame's top-left corner is at the framebuffer's top-left corner.
+  test.assert(ffi.gl_host_pixel(50, 25, H) == RED, "the overlay is drawn top-left")
+  test.assert(ffi.gl_host_pixel(150, 110, H) ~= RED, "and nowhere else")
+  -- Repeatable after every host redraw.
+  ffi.gl_host_clear(0.0, 0.0, 0.0)
+  h:render()
+  test.assert(ffi.gl_host_pixel(50, 25, H) == RED, "render again after the host cleared")
+  test.assert(ffi.gl_host_take_error() == 0, "no GL error")
+end
+
+local function guards(gles: boolean)
+  const h = hud_with_frame()
+  defer h:close()
+  const ui = h:ui()
+  -- Another renderer holds the context: the Hud keeps off it.
+  const _, ticket = ui:gl_acquire("scene")
+  off.expect_error("gl.busy", function () h:render() end)
+  off.expect_error("gl.busy", function () h:begin_frame(W * 1.0, H * 1.0, 1.0, 0.0) end)
+  off.expect_error("gl.busy", function () h:close() end)
+  ui:gl_release(ticket)
+  h:render()
+  -- Never from inside its own callbacks.
+  local render_inside, close_inside = "<not run>", "<not run>"
+  h:begin_frame(W * 1.0, H * 1.0, 1.0, 1.0 / 60.0)
+  draw.canvas(ui, "reentry", cui.px(20.0), cui.px(20.0), function (_d: draw.DrawList, _w: float, _h: float)
+    render_inside = operation_of(function () h:render() end)
+    close_inside = operation_of(function () h:close() end)
+  end)
+  h:end_frame()
+  test.assert(render_inside == "callback.reentry", "render inside a paint callback raised " .. render_inside)
+  test.assert(close_inside == "callback.reentry", "close inside a paint callback raised " .. close_inside)
+  test.assert(not h:is_closed(), "the Hud is still open")
+end
+
+local function teardowns(gles: boolean)
+  -- close deletes what the Hud made, with the context current.
+  const closing = hud_with_frame()
+  const ui = closing:ui()
+  local before: integer = ffi.gl_host_calls()
+  closing:close()
+  test.assert(ffi.gl_host_calls() > before, "close deletes the Hud's OpenGL objects")
+  test.assert(closing:is_closed() and ui:gl_epoch() == 0, "closed, nothing to share")
+  before = ffi.gl_host_calls()
+  closing:close()
+  closing:abandon()
+  test.assert(ffi.gl_host_calls() == before, "close and abandon after close do nothing")
+
+  -- abandon makes no OpenGL call: the context is not even current.
+  const gone = hud_with_frame()
+  ffi.gl_host_release_current()
+  before = ffi.gl_host_calls()
+  gone:abandon()
+  gone:abandon()
+  gone:close()
+  test.assert(ffi.gl_host_calls() == before, "abandon makes no OpenGL call")
+  test.assert(gone:is_closed(), "abandoned")
+  off.expect_error("hud.closed", function () gone:ui() end)
+  ffi.gl_host_make_current()
+
+  -- abandon while another renderer holds the context: disarmed at once, freed on release.
+  const held = hud_with_frame()
+  const hui = held:ui()
+  const _, ticket = hui:gl_acquire("scene")
+  before = ffi.gl_host_calls()
+  held:abandon()
+  test.assert(held:is_closed() and hui:gl_epoch() == 0, "abandon disarms at once")
+  test.assert(not hui:is_closed(), "the Context waits for the holder")
+  hui:gl_release(ticket)
+  test.assert(hui:is_closed(), "freed when the holder lets go")
+  test.assert(ffi.gl_host_calls() == before, "abandon while held makes no OpenGL call")
+
+  -- abandon inside the Hud's own paint callback: disarmed at once, freed after the frame.
+  const inner = hud.attach(ffi.gl_host_counting_proc)
+  const iui = inner:ui()
+  local at_abandon = -1
+  inner:begin_frame(W * 1.0, H * 1.0, 1.0, 1.0 / 60.0)
+  red_box(iui)
+  draw.canvas(iui, "abandon", cui.px(20.0), cui.px(20.0), function (_d: draw.DrawList, _w: float, _h: float)
+    at_abandon = ffi.gl_host_calls()
+    inner:abandon()
+  end)
+  inner:end_frame()
+  test.assert(at_abandon >= 0, "the paint callback ran")
+  test.assert(ffi.gl_host_calls() == at_abandon, "nothing after abandon reached OpenGL (the frame's uploads included)")
+  test.assert(inner:is_closed() and iui:is_closed(), "freed once the frame unwound")
+  test.assert(ffi.gl_host_take_error() == 0, "no GL error")
+end
+
+local function drop(probe: {value: value})
+  probe["hud"] = hud_with_frame()
+end
+
+local function dropped(gles: boolean)
+  const probe: {value: value} = {}
+  gc.weak(probe)
+  drop(probe)
+  const before: integer = ffi.gl_host_calls()
+  gc.collect()
+  gc.collect()
+  test.assert(probe["hud"] == nil, "a dropped Hud is collected")
+  test.assert(ffi.gl_host_calls() == before, "its finalizer makes no OpenGL call")
+end
+
+local function suite(gles: boolean)
+  open_host(gles)
+  defer ffi.gl_host_close()
+  render_and_errors(gles)
+  guards(gles)
+  teardowns(gles)
+  dropped(gles)
+end
+
+function test_hud_on_opengl_core(_: test.Context)
+  suite(false)
+end
+
+function test_hud_on_opengl_es(_: test.Context)
+  suite(true)
+end
+
+function test_attach_needs_a_loader(_: test.Context)
+  test.assert(operation_of(function () hud.attach(nil) end) == "hud.create", "attach without a loader")
+end

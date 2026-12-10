@@ -103,6 +103,8 @@ local record GlPresenter
   local const user: owned *cui_web_tex_user
   -- The context is the presenter's own: GL errors after its calls are its own.
   local const owns_errors: boolean
+  -- `Context:gl_epoch`: a new serial at creation and at each restore (`first_live` is only an id cutoff).
+  local generation: integer
   local program: browser.BrowserHandle?
   local vao: browser.BrowserHandle?
   local vbo: browser.BrowserHandle?
@@ -421,7 +423,7 @@ local function new_presenter(ui: Context, gl: browser.BrowserHandle, owns_errors
   const p = GlPresenter {
     id = id, gl = gl, user = user, owns_errors = owns_errors, program = nil, vao = nil, vbo = nil,
     ebo = nil, u_viewport = nil, u_tex = nil, max_texture = MAX_SIDE, textures = {}, next_texture = 0,
-    first_live = 1, lost = false, closed = false, objects = 0,
+    first_live = 1, lost = false, closed = false, objects = 0, generation = new_serial(),
   }
   -- Register before allocating any GL object so Map growth cannot fail after
   -- `build()` commits; a failed `build()` rolls back its own GL objects and
@@ -456,6 +458,35 @@ end
 -- it never reads or clears the host's GL error state.
 local function gl_presenter_shared(ui: Context, gl: browser.BrowserHandle): GlPresenter
   return new_presenter(ui, gl, false)
+end
+
+--- The presenter making `ui`'s textures (nil: the Canvas 2D presenter, or retired).
+local function gl_presenter_of(ui: Context): GlPresenter?
+  const serial: integer = ui.dispatch.serial
+  for _, p in iteration.pairs(gl_presenters) do
+    const s: integer = p.user.dispatch.serial
+    if s == serial then return p end
+  end
+  return nil
+end
+
+--- The WebGL2 context (borrowed: never close it).
+local function GlPresenter:context(): browser.BrowserHandle
+  return self.gl
+end
+
+--- The serial of the current span of valid GL objects; 0 while lost or once retired.
+local function GlPresenter:epoch(): integer
+  if self.lost or self.closed then return 0 end
+  return self.generation
+end
+
+--- The WebGLTexture of a live texture id (borrowed), nil for a stale or unknown one.
+local function GlPresenter:texture_handle(id: integer): browser.BrowserHandle?
+  if self:texture_lost(id) then return nil end
+  const t? = self.textures[id]
+  if t == nil then return nil end
+  return t.handle
 end
 
 --- GL objects this presenter currently owns (program, VAO, buffers, textures):
@@ -527,6 +558,7 @@ local function GlPresenter:restore()
     raise Error { operation = "app.present", message = "WebGL2 context restore failed: " .. text }
   end
   self.lost = false
+  self.generation = new_serial()
   self.first_live = self.next_texture + 1
   self.user.dispatch.first_live_texture = self.first_live
 end

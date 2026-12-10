@@ -5019,6 +5019,7 @@
       "edges": [
         "browser: cui.GlPresenter:create_context -> ffi",
         "browser: cui.SwPresenter:create_context -> ffi",
+        "native: cui.hud.attach -> ffi",
         "shared: cui.Context.offscreen -> ffi"
       ],
       "kind": "hand",
@@ -5205,6 +5206,8 @@
         "browser: cui.app.retire_app -> ffi",
         "browser: cui.web.finalize_hud -> ffi",
         "browser: cui.web.retire_hud -> ffi",
+        "native: cui.hud.free_hud -> ffi",
+        "native: cui.hud.retire_hud -> ffi",
         "shared: cui.retire_context -> ffi"
       ],
       "kind": "hand",
@@ -5974,6 +5977,8 @@
         "browser: cui.app.App:screenshot -> ffi",
         "browser: cui.web.Hud:render -> ffi",
         "native: cui.app.App:screenshot -> ffi",
+        "native: cui.hud.Hud:render -> ffi",
+        "native: cui.hud.Hud:render_size -> ffi",
         "shared: cui.Context:render_rgba -> ffi",
         "shared: cui.Context:render_size -> ffi"
       ],
@@ -6247,7 +6252,11 @@
     "cui_image_create": {
       "browser": true,
       "class": "bound",
-      "edges": ["shared: cui.draw.create_image -> ffi"],
+      "edges": [
+        "browser: cui.draw.create_target -> ffi",
+        "native: cui.draw.create_target -> ffi",
+        "shared: cui.draw.create_image -> ffi"
+      ],
       "kind": "hand",
       "module": "draw",
       "native": true,
@@ -8150,6 +8159,7 @@
       "edges": [
         "browser: cui.app.App:frame -> ffi",
         "browser: cui.web.Hud:begin_frame -> ffi",
+        "native: cui.hud.Hud:begin_frame -> ffi",
         "shared: cui.Context:begin_frame -> ffi"
       ],
       "kind": "hand",
@@ -12549,8 +12559,8 @@
       "kind": "hand",
       "module": "cui.draw",
       "paths": {
-        "browser": ["cui.draw.create_image"],
-        "native": ["cui.draw.create_image"]
+        "browser": ["cui.draw.create_image", "cui.draw.create_target"],
+        "native": ["cui.draw.create_image", "cui.draw.create_target"]
       }
     },
     "cui_image_destroy": {
@@ -12579,7 +12589,9 @@
           "cui.Context:close",
           "cui.Context:frame",
           "cui.app.App:frame",
-          "cui.app.App:run"
+          "cui.app.App:run",
+          "cui.hud.Hud:begin_frame",
+          "cui.hud.Hud:close"
         ]
       }
     },

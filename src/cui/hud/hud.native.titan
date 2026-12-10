@@ -1,0 +1,270 @@
+--- A CUI overlay drawn into an OpenGL context the host owns (native only): the native
+-- counterpart of `cui.web.attach_hud`, for hosts that render with OpenGL 3.3 core or OpenGL
+-- ES 3 and can lend that context: GLFW, SDL with `SDL_GL_*`, EGL, an engine's OpenGL backend.
+-- A host that renders with Vulkan, Metal, Direct3D, SDL's GPU API or wgpu has no OpenGL
+-- context to lend, and this module is not for it.
+--
+-- ```titan
+-- local h = hud.attach(loader)        -- loader: the host's resolver (SDL_GL_GetProcAddress, ...)
+-- defer h:close()
+-- h:begin_frame(width, height, scale, dt)
+-- local ui = h:ui()
+-- ...                                 -- widgets, as in any frame
+-- h:end_frame()
+-- h:render()                          -- after the host's scene, into the bound framebuffer
+-- ```
+--
+-- The host drives everything: it owns the window, the context, the swap and the events
+-- (forward input with `h:ui():input_*` between frames). The context must be current on the
+-- calling thread for `attach`, every frame call, image calls and `close`. When it is already
+-- gone (the window was destroyed), call `abandon` instead of `close`: it frees everything
+-- without an OpenGL call.
+--
+-- One context, one owner: the Hud's Context is the owner of the host's context for every other
+-- renderer that draws in it through CUI's sharing calls (`Context:gl_acquire`, titan-gpu):
+-- give them `h:ui()`. Never attach a second Hud, or another owner, to the same context.
+--
+-- `render` covers the whole framebuffer bound for drawing: its viewport is (0, 0, width_px,
+-- height_px) of the frame, origin at the framebuffer's bottom-left corner, and it never
+-- clears. To put the overlay in a part of a window, give it a framebuffer of that size and
+-- composite it.
+--
+-- GL state. `render` sets the viewport, the scissor box and test, premultiplied blending
+-- (ONE, ONE_MINUS_SRC_ALPHA, FUNC_ADD), depth test and culling off, its program, vertex array,
+-- array and element buffers, texture unit 0 and its 2D texture; it leaves blending on, scissor
+-- off, no program and no vertex array. Texture uploads (`begin_frame`, `end_frame`, image
+-- calls) unbind the pixel unpack buffer and set the unpack alignment, row length and skips.
+-- The host provides the rest before `end_frame` and `render`: no sampler object on unit 0,
+-- color mask all true, stencil test, rasterizer discard, sample coverage, framebuffer sRGB,
+-- primitive restart and polygon offset off, polygon mode FILL, no transform feedback or query
+-- active. The Hud never reads or clears the host's GL error flag.
+-- @module cui.hud
+local cui = import "cui.titan"
+local gc = import "gc"
+foreign import "cui/cui.h"
+foreign import "cui/cui_render.h"
+
+local const HUD_IDLE: integer = 0
+local const HUD_OPEN: integer = 1
+local const HUD_CLOSED: integer = 2
+-- `abandon` ran while a call was under way on the context: no OpenGL call any more, memory
+-- freed once nothing is under way (`settle`).
+local const HUD_ABANDONED: integer = 3
+
+--- A CUI context drawing into a host OpenGL context.
+record Hud
+  local raw: foreign *cui_ctx
+  local gl: foreign *cui_gl_renderer
+  local const ctx: cui.Context
+  local state: integer
+  local ended: boolean
+end
+
+local function hud_fail(operation: string, message: string)
+  raise cui.Error { operation = operation, message = message }
+end
+
+-- Explicit close, the host's context current: queued textures, the context (its atlas goes
+-- through the renderer), then the renderer's own GL objects.
+local function retire_hud(hud: Hud)
+  hud.state = HUD_CLOSED
+  const raw = hud.raw
+  const gl = hud.gl
+  hud.raw = nil
+  hud.gl = nil
+  if raw ~= nil then
+    cui.host_begin(hud.ctx)
+    do cui.destroy_textures_published(hud.ctx) catch end
+  end
+  cui.detach(hud.ctx)
+  if raw ~= nil then ffi.cui_destroy(raw) end
+  cui.release_detached(hud.ctx)
+  if gl ~= nil then ffi.cui_gl_destroy(gl) end
+end
+
+-- Free every allocation of an abandoned Hud. The renderer was disarmed, so the textures
+-- `cui_destroy` releases through it and its own objects are forgotten, not deleted: no OpenGL
+-- call. Allocation-free, never raises.
+local function free_hud(hud: Hud)
+  hud.state = HUD_CLOSED
+  const raw = hud.raw
+  const gl = hud.gl
+  hud.raw = nil
+  hud.gl = nil
+  cui.detach(hud.ctx)
+  if raw ~= nil then ffi.cui_destroy(raw) end
+  cui.release_detached(hud.ctx)
+  if gl ~= nil then ffi.cui_gl_destroy(gl) end
+end
+
+-- An abandoned Hud frees its memory as soon as nothing is under way on its context: no CUI
+-- callback, C call or scope, and no other renderer holding the GPU context (then it waits for
+-- the release).
+local function settle(hud: Hud)
+  if hud.state ~= HUD_ABANDONED then return end
+  if cui.teardown_safe(hud.ctx) then
+    free_hud(hud)
+  else
+    cui.after_gl_release(hud.ctx, function() settle(hud) end)
+  end
+end
+
+-- Disarm (no OpenGL call from here on; `gl_epoch` is 0), then free now or once safe.
+local function abandon_hud(hud: Hud)
+  if hud.state == HUD_CLOSED then return end
+  const gl = hud.gl
+  if gl ~= nil then ffi.cui_gl_abandon(gl) end
+  hud.state = HUD_ABANDONED
+  settle(hud)
+end
+
+-- A Hud dropped without `close`: nothing can be under way on its context (the context keeps
+-- its Hud alive), so everything is freed now, without an OpenGL call.
+local function finalize_hud(candidate: value)
+  const hud: Hud = candidate
+  if hud.state == HUD_CLOSED then return end
+  const gl = hud.gl
+  if gl ~= nil then ffi.cui_gl_abandon(gl) end
+  free_hud(hud)
+end
+
+local function Hud:live(operation: string): foreign *cui_ctx
+  settle(self)
+  const raw = self.raw
+  if raw == nil or self.state ~= HUD_IDLE and self.state ~= HUD_OPEN then
+    hud_fail("hud.closed", operation .. " after the Hud was closed")
+  end
+  return raw
+end
+
+--- Attach a CUI overlay to the OpenGL context current on this thread (borrowed: the host
+-- keeps owning it). Raises `hud.create` when the context is not OpenGL 3.3 core or ES 3.
+-- @param loader Resolves OpenGL functions by name in the host's context.
+-- @param theme `cui.THEME_LIGHT` (default) or `cui.THEME_DARK`.
+-- @param accent `cui.ACCENT_*`.
+-- @return Hud; close it with `defer h:close()`.
+function attach(loader: foreign function (const *char): *void, theme: cui.ThemeMode?, accent: cui.Accent?): Hud
+  if loader == nil then hud_fail("hud.create", "no OpenGL loader") end
+  const ctx = cui.new_context(false)
+  const hud = Hud { raw = nil, gl = nil, ctx = ctx, state = HUD_IDLE, ended = false }
+  cui.set_owner(ctx, hud)
+  gc.finalizable<|value|>(hud, finalize_hud)
+  const gl = ffi.cui_gl_create(loader)
+  if gl == nil then
+    hud.state = HUD_CLOSED
+    hud_fail("hud.create", "the current context is not OpenGL 3.3 core or OpenGL ES 3")
+  end
+  hud.gl = gl
+  local desc = foreign cui_ctx_desc.new()
+  desc.renderer = ffi.cui_gl_iface(gl)
+  if theme ~= nil then desc.theme = theme end
+  if accent ~= nil then desc.accent = accent end
+  const raw = ffi.cui_create(desc)
+  if raw == nil then
+    hud.gl = nil
+    hud.state = HUD_CLOSED
+    ffi.cui_gl_destroy(gl)
+    hud_fail("hud.create", "cui_create failed")
+  end
+  hud.raw = raw
+  cui.attach(ctx, raw)
+  return hud
+end
+
+--- The Hud's UI context (widgets between `begin_frame` and `end_frame`; input between frames).
+-- It is also the owner of the host's context for other renderers (`Context:gl_acquire`).
+function Hud:ui(): cui.Context
+  self:live("Hud:ui")
+  return self.ctx
+end
+
+--- Begin a frame of `width` x `height` points at `scale` pixels per point.
+-- @param width Width in points; with `scale`, 1..16384 pixels.
+-- @param height Height in points; with `scale`, 1..16384 pixels.
+-- @param scale Pixels per point, finite in (0, 16].
+-- @param dt Seconds since the previous frame.
+function Hud:begin_frame(width: float, height: float, scale: float, dt: float)
+  const raw = self:live("Hud:begin_frame")
+  cui.check_host(self.ctx, "Hud:begin_frame")
+  if self.state == HUD_OPEN then hud_fail("frame.open", "Hud:begin_frame while a frame is open") end
+  if cui.physical_px(width, scale) == 0 or cui.physical_px(height, scale) == 0 then
+    hud_fail("hud.begin_frame", "size " .. width .. "x" .. height .. " at " .. scale
+      .. " pixels per point is outside 1..16384 pixels per side")
+  end
+  local step = dt
+  if not (step > 0.0 and step < 3600.0) then step = 1.0 / 60.0 end
+  cui.host_begin(self.ctx)
+  ffi.cui_set_viewport(raw, width, height, scale)
+  cui.begin_frame_published(self.ctx, step)
+  if self.state == HUD_IDLE then
+    self.state = HUD_OPEN
+    self.ended = false
+  end
+  settle(self)
+  cui.rethrow(self.ctx)
+end
+
+--- End the frame: layout, paint callbacks and texture uploads run here.
+function Hud:end_frame()
+  self:live("Hud:end_frame")
+  cui.check_host(self.ctx, "Hud:end_frame")
+  cui.check_no_scope(self.ctx, "Hud:end_frame")
+  if self.state ~= HUD_OPEN then hud_fail("frame.closed", "Hud:end_frame without an open frame") end
+  cui.host_begin(self.ctx)
+  cui.end_frame_published(self.ctx)
+  if self.state == HUD_OPEN then
+    self.state = HUD_IDLE
+    self.ended = true
+  end
+  settle(self)
+  cui.rethrow(self.ctx)
+end
+
+--- Pixel size of the last ended frame: the viewport `render` sets (0, 0 before the first).
+function Hud:render_size(): (integer, integer)
+  const raw = self:live("Hud:render_size")
+  if not self.ended then return 0, 0 end
+  const dd = ffi.cui_get_draw_data(raw)
+  const w: integer = dd.width_px
+  const h: integer = dd.height_px
+  return w, h
+end
+
+--- Draw the last ended frame into the whole framebuffer bound for drawing (origin at its
+-- bottom-left corner). One pass, no clear; repeatable after every host redraw until the next
+-- `begin_frame`.
+function Hud:render()
+  const raw = self:live("Hud:render")
+  cui.check_host(self.ctx, "Hud:render")
+  if self.state ~= HUD_IDLE or not self.ended then
+    hud_fail("frame.none", "Hud:render needs an ended frame (call it after end_frame)")
+  end
+  ffi.cui_gl_render(self.gl, ffi.cui_get_draw_data(raw), false)
+end
+
+--- Close the Hud (idempotent) with the host's context current: deletes the OpenGL objects it
+-- created, never the host's. After `abandon` it does nothing more.
+function Hud:close()
+  if self.state == HUD_CLOSED then return end
+  if self.state == HUD_ABANDONED then
+    settle(self)
+    return
+  end
+  cui.check_host(self.ctx, "Hud:close")
+  cui.check_no_scope(self.ctx, "Hud:close")
+  retire_hud(self)
+end
+
+--- Close the Hud (idempotent) when its context is gone or will never be current again: makes
+-- no OpenGL call (the context's objects went, or go, with the context) and frees all of its
+-- memory. Legal in any state. Called while something is under way on the Hud's context (a
+-- CUI callback, a scope, another renderer holding the context) it stops every OpenGL call at
+-- once and frees the memory when that ends.
+function Hud:abandon()
+  abandon_hud(self)
+end
+
+--- Whether `close` or `abandon` ran.
+function Hud:is_closed(): boolean
+  return self.state == HUD_CLOSED or self.state == HUD_ABANDONED
+end

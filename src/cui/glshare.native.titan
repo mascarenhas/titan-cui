@@ -1,0 +1,12 @@
+-- Contributor of `cui` (native): the epoch of the OpenGL context a Context shares with another
+-- renderer (`Context:gl_acquire`, `gl_release` and `gl_owns_errors` are in context.titan).
+
+--- The generation of the GPU context's objects; 0 when there is none to share now.
+function Context:gl_epoch(): integer
+  const raw = self.raw
+  if raw == nil or ffi.cui_gl_of(raw) == nil then return 0 end
+  -- A native context never loses its objects while it lives: the Context's own serial, which
+  -- no other Context, presenter generation or ticket ever had, names the one generation.
+  const serial: integer = self.dispatch.serial
+  return serial
+end

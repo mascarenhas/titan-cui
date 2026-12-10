@@ -1,0 +1,44 @@
+-- Contributor of `cui.draw` (browser): images another renderer draws into, and the WebGL2
+-- context a Context shares with it. The handles are typed `value` (`browser.BrowserHandle`
+-- values: cast them with `as`) so that cui.draw does not carry the browser module's interface.
+
+--- An RGBA8 Image without pixels for a renderer sharing the GPU context to draw into (pixels
+-- zero until drawn; show it with `v0 = 1, v1 = 0`). Raises `gl.unavailable`, `gl.busy`.
+-- @param width Width in pixels, 1..16384.
+-- @param height Height in pixels, 1..16384.
+function create_target(ui: cui.Context, width: integer, height: integer): Image
+  cui.check_host(ui, "draw.create_target")
+  const raw = cui.raw_live(ui)
+  if ui:gl_epoch() == 0 then
+    cui.fail("gl.unavailable", "draw.create_target: this Context has no GPU context to share")
+  end
+  cui.check_side("draw.create_target", "width", width, 1)
+  cui.check_side("draw.create_target", "height", height, 1)
+  local tex = 0
+  cui.host_begin(ui)
+  cui.publish(ui, function() tex = ffi.cui_image_create(raw, width, height, nil) end)
+  cui.rethrow(ui)
+  if tex == 0 then cui.fail("image.create", "draw.create_target: the texture could not be created") end
+  return wrap_image(ui, tex, width, height)
+end
+
+--- The WebGLTexture of `image` (a borrowed `browser.BrowserHandle`; never delete or close it).
+-- Raises `image.closed`, `image.lost`, `gl.unavailable`.
+function gl_texture(image: Image): value
+  if image:is_closed() then cui.fail("image.closed", "draw.gl_texture: Image used after close") end
+  cui.raw_live(image.ui)
+  const p? = cui.gl_presenter_of(image.ui)
+  if p == nil then cui.fail("gl.unavailable", "draw.gl_texture: this Context has no WebGL2 context to share") end
+  const h? = p:texture_handle(image.tex)
+  if h == nil then cui.fail("image.lost", "draw.gl_texture: the Image was lost with the WebGL2 context") end
+  return h
+end
+
+--- The WebGL2RenderingContext `ui` draws with (a borrowed `browser.BrowserHandle`; never close
+-- it). Raises `gl.unavailable`.
+function gl_context(ui: cui.Context): value
+  cui.raw_live(ui)
+  const p? = cui.gl_presenter_of(ui)
+  if p == nil then cui.fail("gl.unavailable", "draw.gl_context: this Context has no WebGL2 context to share") end
+  return p:context()
+end

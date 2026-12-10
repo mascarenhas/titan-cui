@@ -23,6 +23,7 @@
 //
 // The host side is instrumented by tests/browser/gl_host.mjs (page preload).
 
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -218,5 +219,77 @@ export async function glCases({ run, image, mod, shots, sleep, assert, out, rect
     assert(await page.eval("window.__hudgl.isTexture(window.__hostTexture)"), "host texture deleted by the Hud");
     return `host sampler + zero coverage (${host.samples} samples): text ${label} px, exit state no sampler/coverage off; `
       + `host error kept; failed update leaves texture unbound, row length 0; close leaves only the host texture`;
+  });
+
+  // Wait for `re` in the app's output, moving the mouse meanwhile (a still App frames only on
+  // input); returns the last match.
+  const settle = async (page, re, what) => {
+    const all = new RegExp(re.source, "g");
+    for (let i = 0; i < 60; i++) {
+      const found = [...(await out(page)).matchAll(all)];
+      if (found.length) return found[found.length - 1];
+      await page.mouse("mouseMoved", 400 + (i % 2) * 10, 320, "none", 0, 0);
+      await sleep(150);
+    }
+    throw new Error(`no ${what} in the output: ${await out(page)}`);
+  };
+  // The canvas shows the target flipped at (10,10) and as stored at (110,10), 64 x 64 each:
+  // shown the right way up it is red on top and blue below.
+  const halves = async (page, view, file) => {
+    const img = await page.screenshot(join(shots, file));
+    const at = (x, y) => pixel(img, view.x + x, view.y + y);
+    const checks = [[42, 20, isRed, "flipped top red"], [42, 64, isBlue, "flipped bottom blue"],
+                    [142, 20, isBlue, "stored top blue"], [142, 64, isRed, "stored bottom red"]];
+    for (const [x, y, test, what] of checks) {
+      const [r, g, b] = at(x, y);
+      assert(test(r, g, b), `${what}: ${r},${g},${b} at (${view.x + x},${view.y + y})`);
+    }
+  };
+  const RENDERER = image("bw-gl-share-renderer.bindings");
+
+  await run("GL-8:share", async open => {
+    const page = await open({ image: image("bw-gl_share"), modules: [BASE, WEBGL, PAGE, RENDERER], mount: "page",
+                              container: "viewport" }, { width: 480, height: 360 });
+    const first = await page.waitOutput(/backend=(\w+) epoch=(\d+) owns=(\w+)/);
+    assert(first[1] === "webgl2" && Number(first[2]) > 0 && first[3] === "true", `sharing: ${first[0]}`);
+    const tickets = (await page.waitOutput(/tickets=([\w-]+)/))[1];
+    assert(tickets === "ok", `ticket rules failed at ${tickets}`);
+    const painted = await settle(page, /painted=(\d+) previous=(\d+)/, "first paint");
+    const e1 = Number(painted[1]);
+    assert(e1 === Number(first[2]) && painted[2] === "0", `first target: ${painted[0]}`);
+    const view = rectOf(await settle(page, /view=([\d,]+)/, "view"));
+    await sleep(300);
+    await halves(page, view, "gl-share-first.png");
+    await page.eval("window.__lose = document.querySelector('#container canvas').getContext('webgl2').getExtension('WEBGL_lose_context'); window.__lose.loseContext(); true");
+    const lost = await settle(page, /lost epoch=0 target=(\w+) texture=([\w.]+) create=([\w.]+) acquire=([\w.]+)/, "loss report");
+    assert(lost[1] === "true" && lost[2] === "image.lost" && lost[3] === "gl.unavailable" && lost[4] === "gl.unavailable",
+           `while lost: ${lost[0]}`);
+    await page.eval("window.__lose.restoreContext(); true");
+    const again = await settle(page, new RegExp(`painted=(\\d+) previous=${e1}\\b`), "paint after the restore");
+    const e2 = Number(again[1]);
+    assert(e2 > 0 && e2 !== e1, `after the restore: ${again[0]} (first epoch ${e1})`);
+    assert(/stale texture=image\.lost/.test(await out(page)), "the old target's texture was not reported lost");
+    await sleep(300);
+    await halves(page, view, "gl-share-restored.png");
+    assert(!/callback\.refused|uncaught/.test(await err(page)), `errors: ${await err(page)}`);
+    return `epoch ${e1}: tickets ok, lent target drawn by the page's renderer, shown flipped; lost: image.lost, `
+      + `gl.unavailable; restored: new epoch ${e2}, new target drawn`;
+  });
+
+  await run("GL-8:no-renderer-grant", async open => {
+    // CUI's own grants hold none of a renderer's framebuffer calls (zero new WebGL grants).
+    const grants = readFileSync(join(HERE, "../../gen/browser/cui-webgl.bindings.mjs"), "utf8");
+    for (const call of ["createFramebuffer", "framebufferTexture2D", "deleteFramebuffer"]) {
+      assert(!grants.includes(`"${call}"`), `cui-webgl.bindings.mjs grants ${call}`);
+    }
+    const page = await open({ image: image("bw-gl_share"), modules: [BASE, WEBGL, PAGE], mount: "page",
+                              container: "viewport", args: ["nogrant"] }, { width: 480, height: 360 });
+    const tickets = (await page.waitOutput(/tickets=([\w-]+)/))[1];
+    assert(tickets === "ok", `ticket rules failed at ${tickets}`);
+    const renderer = (await settle(page, /renderer=([\w.]+)/, "renderer result"))[1];
+    assert(renderer === "browser", `a renderer without its own grants: ${renderer}`);
+    await settle(page, /view=([\d,]+)/, "view");
+    assert(!/callback\.refused|uncaught/.test(await err(page)), `errors: ${await err(page)}`);
+    return "createFramebuffer denied with CUI's grants alone (none in cui-webgl.bindings.mjs); the App runs on";
   });
 }

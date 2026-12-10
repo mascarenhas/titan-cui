@@ -17,7 +17,7 @@ return {
    -- list as a string literal (rockspecs run with an empty _ENV).
    roots = {
       "cui", "cui.app", "cui.layout", "cui.theme", "cui.draw", "cui.icons",
-      "cui.controls", "cui.inputs", "cui.overlay", "cui.files",
+      "cui.controls", "cui.inputs", "cui.overlay", "cui.files", "cui.hud",
       "cui.charts", "cui.instruments", "cui.navigation", "cui.data", "cui.planning",
       "cui.devtools", "cui.ai", "cui.social",
       -- The high-level models (pure Titan over the modules above).
@@ -25,7 +25,8 @@ return {
    },
 
    -- Modules of the browser provider (titan-cui-browser): the shared ones, the
-   -- browser variant of cui.app and the browser-only cui.web; cui.files is native only.
+   -- browser variant of cui.app and the browser-only cui.web; cui.files and cui.hud are
+   -- native only.
    browser_roots = {
       "cui", "cui.app", "cui.layout", "cui.theme", "cui.draw", "cui.icons",
       "cui.controls", "cui.inputs", "cui.overlay", "cui.web",
@@ -41,7 +42,7 @@ return {
    -- (build_cui.lua browser-offscreen-test), so a new suite is covered there by default.
    native_only_tests = {
       "app_window_test", "backend_test", "contexts_threads_test", "files_test", "pixels_test",
-      "wake_test",
+      "wake_test", "gl_app_test", "hud_test",
    },
 
    -- The generated JavaScript bindings modules (tools/gen_bindings_js.lua) the
