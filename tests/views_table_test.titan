@@ -730,7 +730,7 @@ function test_a_grid_or_tree_cannot_open_inside_a_grid_on_one_context(_: test.Co
     t:grid { ui = u, id = "outer", columns = cols, height = cui.px(500.0) }
   end
   frames(ui, 2, show)
-  const wanted = { "data.data_grid", "data.tree_table", "", "" }
+  const wanted = { "data.data_grid_with", "data.tree_table", "", "" }
   for n = 1, #wanted do
     nest = n
     caught = ""
@@ -771,8 +771,43 @@ function test_a_grid_cannot_open_inside_a_tree_on_one_context(_: test.Context)
   tree:show { ui = ui, id = "tree", columns = tree_cols, height = cui.px(400.0) }
   local closed = ""
   do ui:end_frame() catch closed = message(error) end
-  test.assert(caught == "data.data_grid", "a grid inside a tree on one Context: " .. caught)
+  test.assert(caught == "data.data_grid_with", "a grid inside a tree on one Context: " .. caught)
   test.assert(closed == "" and built["d"] == true, "the tree built its later rows and the frame ended")
   t:select(t:rows()[1], true)
   test.assert(t:is_selected(t:rows()[1]) and tree:count() == 4, "both models carry on")
+end
+
+function test_initial_cursor_reveal_works_on_dual_mounts_and_after_empty_frame(_: test.Context)
+  const ui_a = context()
+  defer ui_a:close()
+  const ui_b = context()
+  defer ui_b:close()
+  const rows = services(300)
+  const target = rows[250]
+  const t = views.Table<|Svc|>()
+  -- Show empty first so CUI initializes the widget with st->cursor == -1
+  frames(ui_a, 1, function (u: cui.Context)
+    t:grid { ui = u, id = "dual", columns = { NAME }, height = cui.px(200.0), selectable = true }
+  end)
+  t:set_rows(rows)
+  t:set_cursor(target)
+  local saw_a, saw_b = false, false
+  const col_a: {views.Column<|Svc|>} = { views.Column<|Svc|> { title = "Name", cell = function (u: cui.Context, s: Svc)
+    if s == target then saw_a = true end
+    controls.text(u, s.name)
+  end } }
+  const col_b: {views.Column<|Svc|>} = { views.Column<|Svc|> { title = "Name", cell = function (u: cui.Context, s: Svc)
+    if s == target then saw_b = true end
+    controls.text(u, s.name)
+  end } }
+  for _ = 1, 5 do
+    ui_a:frame(function (u: cui.Context)
+      t:grid { ui = u, id = "dual", columns = col_a, height = cui.px(200.0), selectable = true }
+    end)
+    ui_b:frame(function (u: cui.Context)
+      t:grid { ui = u, id = "dual", columns = col_b, height = cui.px(200.0), selectable = true }
+    end)
+  end
+  test.assert(saw_a and saw_b, "both mounts scroll row 250 into view (no dual-mount priming loop)")
+  test.assert(t:cursor() == target, "cursor stays on row 250")
 end

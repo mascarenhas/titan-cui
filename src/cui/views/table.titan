@@ -25,8 +25,7 @@ record Table<|T|>
   local at_index: integer                -- its position (or the position it had, when it left)
   local pivot: T?                        -- the Shift anchor's row; nil: the cursor's row
   local reveal: boolean                  -- code moved the cursor: the next grid scrolls it into view
-  local grid_ui: cui.Context?            -- where the last grid was shown, to tell a new mount
-  local grid_id: string?
+  local const mounts: {value: value}     -- ephemeron (Context -> {id: true}) of non-empty grid mounts
   local busy: integer
 end
 
@@ -35,8 +34,8 @@ end
 function Table.new(): Table<|T|>
   return { given = {}, order = {}, index = {}, marks = {}, frozen = nil,
            header = data.TableSort { column = 0, descending = false }, gcols = {}, tcols = {},
-           by = nil, descending = false, at = nil, at_index = 1, pivot = nil, reveal = false, grid_ui = nil,
-           grid_id = nil, busy = IDLE }
+           by = nil, descending = false, at = nil, at_index = 1, pivot = nil, reveal = false,
+           mounts = views_mounts(), busy = IDLE }
 end
 
 local function Table:idle(operation: string)
@@ -394,13 +393,12 @@ function Table:grid(ui: cui.Context, id: string, columns: const? {Column<|T|>}, 
   -- given for real (and scrolled to) on the next.
   local priming = false
   if self.reveal then
-    if cursor_in > 1 and (self.grid_ui ~= ui or self.grid_id ~= id) then
+    if cursor_in > 1 and not views_is_mounted(self.mounts, ui, id) then
       priming, cursor_in = true, 1
     else
       self.reveal = false
     end
   end
-  self.grid_ui, self.grid_id = ui, id
   local hit = 0
   self.busy = SHOWING
   defer self.busy = IDLE
@@ -413,10 +411,11 @@ function Table:grid(ui: cui.Context, id: string, columns: const? {Column<|T|>}, 
         table_cells(ui, cols, order[r], true)
       end
     end }
-  if priming and cursor == 1 then
+  if n > 0 then views_mark_mounted(self.mounts, ui, id) end
+  if priming and cursor == 1 and hit == 0 then
     ui:request_redraw()   -- nothing moved the primed cursor: the next frame gives the real one
   else
-    if priming then self.reveal = false end   -- the user moved it on the priming frame
+    if priming then self.reveal = false end   -- the user interacted on the priming frame
     if cursor >= 1 and cursor <= n then self.at, self.at_index = order[cursor], cursor end
   end
   if anchor >= 1 and anchor <= n then self.pivot = order[anchor] end

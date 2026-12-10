@@ -1581,3 +1581,36 @@ function test_a_second_tree_cannot_nest_inside_a_tree_on_the_same_context(_: tes
   test.assert(caught == "" and seen == "a;b;" and inner_rows == "inner;more;",
               "on a second Context: " .. caught .. " " .. seen .. " " .. inner_rows)
 end
+
+function test_reveal_scrolls_after_empty_first_frame_and_on_dual_mounts(_: test.Context)
+  const ui_a = offscreen()
+  defer ui_a:close()
+  const ui_b = offscreen()
+  defer ui_b:close()
+  const tree = views.Tree<|string|>()
+  -- Empty first frame leaves CUI's grid cursor uninitialized (-1)
+  ui_a:frame(function (u: cui.Context)
+    tree:show { ui = u, id = "empty-then-reveal", columns = STRINGS, height = cui.px(160.0) }
+  end)
+  for i = 1, 80 do tree:add("row-" .. i) end
+  tree:reveal("row-65")
+  local saw_a, saw_b = false, false
+  const col_a: {views.Column<|string|>} = { views.Column<|string|> { title = "Name", text = function (s: string): string
+    if s == "row-65" then saw_a = true end
+    return s
+  end } }
+  const col_b: {views.Column<|string|>} = { views.Column<|string|> { title = "Name", text = function (s: string): string
+    if s == "row-65" then saw_b = true end
+    return s
+  end } }
+  for _ = 1, 5 do
+    ui_a:frame(function (u: cui.Context)
+      tree:show { ui = u, id = "empty-then-reveal", columns = col_a, height = cui.px(160.0) }
+    end)
+    ui_b:frame(function (u: cui.Context)
+      tree:show { ui = u, id = "empty-then-reveal", columns = col_b, height = cui.px(160.0) }
+    end)
+  end
+  test.assert(saw_a and saw_b, "both mounts scroll row-65 into view after empty frame")
+  test.assert(tree:cursor() == "row-65", "cursor stays on row-65")
+end

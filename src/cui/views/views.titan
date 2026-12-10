@@ -4,6 +4,7 @@
 
 local cui = import "cui"
 local data = import "cui.data"
+local gc = import "gc"
 
 --- A column of a `Table`, a grid or a `Tree`.
 record Column<|T|>
@@ -122,4 +123,37 @@ local function column_index<|T|>(columns: const? {Column<|T|>}, column: Column<|
     if columns[c] == column then return c end
   end
   return 0
+end
+
+-- Ephemeron-keyed per-(Context, widget key) mount tracker: remembers which presentations CUI has
+-- already built with a non-empty cursor without retaining closed Contexts.
+local function views_mounts(): {value: value}
+  const m: {value: value} = {}
+  gc.ephemeron(m)
+  return m
+end
+
+local function views_is_mounted(mounts: {value: value}, ui: cui.Context, key: string): boolean
+  const raw? = mounts[ui]
+  if raw == nil then return false end
+  const ids = raw as {string: boolean}
+  return ids[key] == true
+end
+
+local function views_mark_mounted(mounts: {value: value}, ui: cui.Context, key: string)
+  const raw? = mounts[ui]
+  if raw ~= nil then
+    const ids = raw as {string: boolean}
+    ids[key] = true
+  else
+    const ids: {string: boolean} = { [key] = true }
+    mounts[ui] = ids
+  end
+end
+
+-- One-slot weak value holder so models never retain a Context strongly.
+local function views_weak_slot(): {value: value}
+  const box: {value: value} = {}
+  gc.weak(box)
+  return box
 end
