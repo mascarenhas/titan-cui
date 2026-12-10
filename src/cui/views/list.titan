@@ -1,0 +1,259 @@
+-- Lists: a contributor of `cui.views` (see views.titan for the shared helpers).
+
+local layout = import "cui.layout"
+
+local const LIST_REORDER_MAX: integer = 256       -- CUI's reorderable list drags at most this many rows
+local const LIST_ID_MAX: integer = 2147483647     -- the largest C `int`: item ids never go past it
+
+--- An ordered list of items whose rows keep their widget state by item.
+--
+-- Items are your own values, compared with `==`; an item is in a list once. Each item gets a private
+-- id when it is added, and its row is built in an id scope derived from that id under the list's own
+-- widget id, so a row keeps its focus, text cursor and animations when other rows are added, removed or
+-- moved, and two lists with different ids never share row ids, whatever they hold.
+--
+-- While a `show` is running, `add`, `remove`, `move` and `clear` raise `cui.Error` (a row's builder
+-- notes what to do in a local, applied after `show` returns); `select` works.
+record List<|T|>
+  local order: {T}
+  local ids: {T: integer}            -- each item's id, 1 to LIST_ID_MAX, never reused by this list
+  local by_id: {integer: T}
+  local frozen: (const {T})?         -- the snapshot `items` returns until the next change
+  local next_id: integer
+  local chosen: T?
+  local busy: integer
+  local generation: integer          -- bumped by every change of the order made from code
+  local key: string                  -- the reorderable list's container id ...
+  local keyed: integer               -- ... made for this generation
+  local const ranks: {integer}       -- the order handed to CUI's reorderable list, reused
+end
+
+-- Every change of the order made from code (not a drop) starts a new generation: the reorderable list's
+-- container id changes with it, so a press or drag CUI started on the old positions is dropped instead
+-- of being applied to whatever item now sits at the position it remembers. Rows keep their ids.
+local function List:reordered()
+  self.generation, self.frozen = self.generation + 1, nil
+end
+
+-- Every check comes before the first change: a refused item leaves order, ids and generation alone.
+local function List:insert(item: T, at: integer?, operation: string)
+  if (item as value) == nil then fail(operation, "nil cannot be an item") end
+  if item ~= item then fail(operation, "NaN is not equal to itself and cannot be an item") end
+  if self.ids[item] ~= nil then fail(operation, "the item is already in this list") end
+  const id = self.next_id
+  if id > LIST_ID_MAX then
+    fail(operation, "this list has given out all " .. LIST_ID_MAX .. " item ids; make a new List")
+  end
+  const order = self.order
+  const n = #order
+  local pos = at or (n + 1)
+  if pos < 1 then pos = 1 elseif pos > n + 1 then pos = n + 1 end
+  for k = n, pos, -1 do order[k + 1] = order[k] end
+  order[pos] = item
+  self.next_id = id + 1
+  self.ids[item] = id
+  self.by_id[id] = item
+  self:reordered()
+end
+
+--- A list holding a copy of `items`, in that order.
+-- @param items The items: distinct values, no hole, no NaN. Later changes to this Array do not reach the list.
+-- @return the list
+-- @raise cui.Error for a hole, NaN or an item given twice
+function List.new(items: (const? {T})?): List<|T|>
+  const l: List<|T|> = { order = {}, ids = {}, by_id = {}, frozen = nil, next_id = 1, chosen = nil, busy = IDLE,
+                         generation = 0, key = "reorder:0", keyed = 0, ranks = {} }
+  if items ~= nil then
+    const given = copy_of(items, "views.List.new")
+    for i = 1, #given do l:insert(given[i], nil, "views.List.new") end
+  end
+  return l
+end
+
+local function List:idle(operation: string)
+  if self.busy ~= IDLE then fail(operation, "the list cannot change while it is being shown") end
+end
+
+--- The items in order, as a read-only snapshot.
+--
+-- The same Array is returned until the list changes, so calling it every frame allocates nothing; it
+-- cannot be cast back to a mutable Array.
+-- @return the items
+function List:items(): const {T}
+  const have? = self.frozen
+  if have ~= nil then return have end
+  const snapshot = self.order as const {T}
+  self.frozen = snapshot
+  return snapshot
+end
+
+--- The number of items.
+-- @return the count
+function List:count(): integer
+  return #self.order
+end
+
+--- Whether `item` is in the list.
+-- @param item Any value of the item type.
+-- @return true when it is
+function List:contains(item: T): boolean
+  return self.ids[item] ~= nil
+end
+
+--- Insert `item` before position `at`.
+--
+-- Each added item takes a new id; a list gives out at most 2147483647 ids in its life (ids are never
+-- reused, so no row can take over another's widget state), after which `add` raises. Cost: O(n).
+-- @param item A value that is not in the list; not nil (in a `List<|value|>`) and not NaN, while `false`
+--   and `0` are items like any other.
+-- @param at 1-based position; default, and at most, after the last item; below 1 is 1.
+-- @raise cui.Error for nil, NaN, an item already in the list, after the last id, and while the list is
+--   shown; the list is unchanged
+function List:add(item: T, at: integer?)
+  const op = "views.List:add"
+  self:idle(op)
+  self:insert(item, at, op)
+end
+
+local function List:position(item: T): integer
+  const order = self.order
+  for i = 1, #order do
+    if order[i] == item then return i end
+  end
+  return 0
+end
+
+--- Remove `item`. A chosen item stops being chosen. Cost: O(n).
+-- @param item Any value of the item type.
+-- @return false when it was not in the list
+-- @raise cui.Error while the list is shown
+function List:remove(item: T): boolean
+  self:idle("views.List:remove")
+  const id? = self.ids[item]
+  if id == nil then return false end
+  const order = self.order
+  const n = #order
+  for k = self:position(item), n - 1 do order[k] = order[k + 1] end
+  order[n] = nil
+  self.ids[item] = nil
+  self.by_id[id] = nil
+  if self.chosen == item then self.chosen = nil end
+  self:reordered()
+  return true
+end
+
+--- Put `item` at position `to`, the other items keeping their order. Cost: O(n).
+-- @param item An item of the list.
+-- @param to 1-based position, clamped to the list.
+-- @raise cui.Error for an item that is not in the list, and while the list is shown
+function List:move(item: T, to: integer)
+  const op = "views.List:move"
+  self:idle(op)
+  if self.ids[item] == nil then fail(op, "the item is not in this list") end
+  const order = self.order
+  const from = self:position(item)
+  local pos = to
+  if pos < 1 then pos = 1 elseif pos > #order then pos = #order end
+  if pos == from then return end
+  if pos > from then
+    for k = from, pos - 1 do order[k] = order[k + 1] end
+  else
+    for k = from, pos + 1, -1 do order[k] = order[k - 1] end
+  end
+  order[pos] = item
+  self:reordered()
+end
+
+--- Remove every item.
+-- @raise cui.Error while the list is shown
+function List:clear()
+  self:idle("views.List:clear")
+  if #self.order == 0 then return end
+  self.order, self.ids, self.by_id, self.chosen = {}, {}, {}, nil
+  self:reordered()
+end
+
+--- The chosen item: one item rows may single out (the open one, the current one).
+-- @return the item, or nil
+function List:selected(): T?
+  return self.chosen
+end
+
+--- Choose `item`, or nothing. Allowed while the list is shown, so a row may choose its own item.
+-- @param item An item of the list, or nil.
+-- @raise cui.Error for an item that is not in the list
+function List:select(item: T?)
+  if item ~= nil and self.ids[item] == nil then fail("views.List:select", "the item is not in this list") end
+  self.chosen = item
+end
+
+--- Build `row(ui, item)` for every item, in order, in a column; true on the frame a drop reordered it.
+--
+-- Each row is built in an id scope derived from its item's id under `id`, so a row keeps its widget
+-- state when other rows are added, removed or moved, in both modes. Rows are built inside a managed
+-- scope with the list locked; an error a row raises leaves the call unchanged, with every scope it left
+-- open ended.
+--
+-- With `reorderable`, the list is CUI's reorderable list: rows get a grip and drag to a new place
+-- (CUI's own spacing applies, not `gap`), and `show` applies the new order before it returns true and
+-- asks for another frame. CUI drags at most 256 rows: in a longer list the first 256 rows are
+-- reorderable and the rest are plain rows. On the frame of a drop CUI has already moved the row when
+-- the rows are built, so for that one frame the rows between the old and the new place are built in the
+-- old order; the next frame is right. A change of the order from code (`add`, `remove`, `move`, `clear`)
+-- between frames cancels a press or drag in progress: nothing is dropped, and the user drags again.
+-- Cost: one closure per row; with `reorderable`, CUI's copy of the order.
+-- @param ui The frame's context.
+-- @param id The list's widget id; the rows' ids derive from it.
+-- @param row Builds one item's row.
+-- @param gap Points between rows of a plain list; default 6.
+-- @param reorderable Rows drag to reorder.
+-- @return true on the frame a drop changed the order
+-- @raise cui.Error while the list is already being shown
+function List:show(ui: cui.Context, id: string, row: function (cui.Context, T), gap: float?,
+                   reorderable: boolean): boolean
+  if self.busy ~= IDLE then fail("views.List:show", "the list is already being shown") end
+  const order, ids = self.order, self.ids
+  const n = #order
+  local changed = false
+  self.busy = SHOWING
+  defer self.busy = IDLE
+  if reorderable then
+    -- CUI tells rows apart by the numbers in the order it is given: the items' own ids. It scopes a
+    -- row's content by the id less one (its 0-based form), as plain rows do below.
+    if self.keyed ~= self.generation then
+      self.key, self.keyed = "reorder:" .. self.generation, self.generation
+    end
+    const ranks = self.ranks
+    for i = #ranks, n + 1, -1 do ranks[i] = nil end
+    for i = 1, n do ranks[i] = ids[order[i]] or 0 end
+    ui:id_scope(id, function ()
+      changed = data.reorder(ui, self.key, ranks, function ()
+        for pos = 1, n do
+          const item = order[pos]
+          if pos <= LIST_REORDER_MAX then
+            data.reorder_item(ui, pos, function () row(ui, item) end)
+          else
+            ui:id_scope_int(ranks[pos] - 1, function () row(ui, item) end)
+          end
+        end
+      end)
+    end)
+    if changed then
+      const by_id = self.by_id
+      const moved: {T} = {}
+      for i = 1, n do moved[i] = by_id[ranks[i]] end
+      self.order, self.frozen = moved, nil
+      ui:request_redraw()
+    end
+  else
+    ui:id_scope(id, function ()
+      layout.column { ui = ui, gap = gap or 6.0, width = cui.FILL, body = function ()
+        for i = 1, n do
+          const item = order[i]
+          ui:id_scope_int((ids[item] or 0) - 1, function () row(ui, item) end)
+        end
+      end }
+    end)
+  end
+  return changed
+end

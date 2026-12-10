@@ -900,6 +900,15 @@ return {
     ["cui_data_grid_row.row"] = { family = "data_grid", bound = "row_count",
       cite = "cui_grid.c:304-335 (b->o.selected[row] and the cursor written for the row)" },
   },
+  -- 0.2.0, additive: families with a second closure form, `<name>_with`, whose body receives the
+  -- begin's results (everything `begin_<name>` returns after its admission). `summary` replaces
+  -- the begin's summary in that form: the managed form never asks the caller to end its scope.
+  closure_results = {
+    data_grid = { cite = "include/cui/cui.h:1549-1551 (begin returns the visible range the body must build)",
+      summary = "A virtualized data grid as a managed scope: `body` builds the rows in view, from `first` to `last` (inclusive), with data.data_grid_row and the cell calls." },
+    tree_table_menu = { cite = "src/cui_treetable.c:836 (*node = st->menu_node in begin)",
+      summary = "The context menu of table `id` (after data.end_tree_table) as a managed scope: `body` runs while the menu is open and receives the node it was opened for; fill it with overlay.menu_item and friends." },
+  },
   nullable = {
     ["cui_code_editor_find.query"] = true,   -- cui.h:1945 NULL closes the find bar
   },

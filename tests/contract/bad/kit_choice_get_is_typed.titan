@@ -1,0 +1,17 @@
+-- expect: types in declaration of local variable n do not match, expected integer but found string
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- A string choice read as a number.
+function f(c: forms.Choice<|string|>): integer
+  const n: integer = c:get()
+  return n
+end

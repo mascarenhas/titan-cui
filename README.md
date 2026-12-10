@@ -30,14 +30,16 @@ end
 - **Header-free:** applications import `cui.*` modules and never write
   `foreign import`; the provider embeds CUI, so there is nothing else to link
   for dynamic builds.
-- **One provider, many modules:** `cui` (types, `Context`, colors, sizes,
-  enums), `cui.app` (windows), `cui.layout`, `cui.theme`, `cui.draw` (custom
-  paint), `cui.icons` (Lucide), the native-only `cui.files`, the browser-only
-  `cui.web`, and eleven component modules generated from CUI's own catalog
-  (`cui.controls`, `cui.inputs`, `cui.navigation`, `cui.overlay`, `cui.data`,
-  `cui.charts`, `cui.planning`, `cui.devtools`, `cui.ai`, `cui.instruments`,
-  `cui.social`), with a reference page per module; the few parts of CUI's API
-  left out (and why) are listed in `gen/coverage.json`.
+- **One provider, many modules:** four pure-Titan high-level model modules
+  (`cui.views` for managed trees, tables/grids and lists, `cui.kanban`,
+  `cui.forms`, `cui.commands`) layered over eight core modules (`cui`,
+  `cui.app`, `cui.layout`, `cui.theme`, `cui.draw`, `cui.icons`, the
+  native-only `cui.files`, the browser-only `cui.web`) and eleven component
+  modules generated from CUI's own catalog (`cui.controls`, `cui.inputs`,
+  `cui.navigation`, `cui.overlay`, `cui.data`, `cui.charts`, `cui.planning`,
+  `cui.devtools`, `cui.ai`, `cui.instruments`, `cui.social`), with a
+  reference page per module; the few parts of CUI's API left out (and why)
+  are listed in `gen/coverage.json`.
 - **Native windows:** on Linux and the BSDs the default provider holds a
   headless backend (no display) plus Wayland and X11 when their development
   headers were found at build time, and each program picks one when it opens
@@ -57,7 +59,7 @@ The manual is in [`doc/`](doc/index.md).
 titan-cui needs Titan 0.6.5 or newer (below 0.7) and LuaRocks for Lua 5.5:
 
 ```sh
-luarocks install titan-cui        # or, from a checkout: luarocks make titan-cui-0.1.0-1.rockspec
+luarocks install titan-cui        # or, from a checkout: luarocks make titan-cui-0.2.0-1.rockspec
 titan-uninstall titan-cui         # removes the rock and the published provider
 ```
 
@@ -153,6 +155,7 @@ make audit-linux     # no window-system library is linked (provider, hello-cui d
 make check-sources   # scripts/cui_sources.lua against vendor/cui/CMakeLists.txt
 make gen-check       # generated files, the C declaration model, the pinned Phase 2 API and the
                      #   reference headings up to date
+make api-contract    # purity and outside-consumer type/qualifier checks on native and browser providers
 make doc-check       # the titan code blocks of README, doc/ and the skill (all but explicit nocheck):
                      #   signatures against the API, modules and fragments linted for their targets
 make self-test       # build script, package-smoke preflight, bindings and component generator checks
@@ -201,6 +204,9 @@ records the details. The patches are written for upstream submission:
 - `0007-contexts-share-no-scratch.patch`: contexts on different threads share
   no scratch state (the file browser's sort, the signature pad's stroke ends,
   a month calendar's own month, the glyph and shadow tables).
+- `0008-tree-table-row-clicked.patch`: `cui_tree_table_row_clicked`,
+  reporting clicks on any tree table row (including the row that already has
+  the cursor).
 
 Maintainers re-vendor with `make vendor` (or check with `make vendor-verify`),
 which needs git and Python 3; users never do.

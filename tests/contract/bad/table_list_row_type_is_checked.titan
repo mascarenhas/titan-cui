@@ -1,0 +1,14 @@
+-- expect: types in array initializer do not match, expected table_list_row_type_is_checked.Row but found string
+local views = import "cui.views"
+
+--- A row.
+record Row
+  --- Its name.
+  const name: string
+end
+
+--- Rows of another type.
+-- @param t A table of rows.
+function f(t: views.Table<|Row|>)
+  t:set_rows({ "a", "b" })
+end

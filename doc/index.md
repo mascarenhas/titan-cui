@@ -1,6 +1,6 @@
 # titan-cui
 
-`titan-cui` binds [CUI](https://github.com/yappologistic/CUI), an immediate-mode GUI library written in C99, to Titan across 19 header-free `cui.*` modules across targets (18 native, 18 browser; `cui.files` is native-only and `cui.web` is browser-only). Applications never write `foreign import`, never pass `-I`, and use only Titan types. Use the shared APIs to compile the same application for native windows (Wayland, X11, macOS, or Windows) and the browser.
+`titan-cui` binds [CUI](https://github.com/yappologistic/CUI), an immediate-mode GUI library written in C99, to Titan across 23 header-free `cui.*` modules across targets (22 native, 22 browser): 19 low-level binding modules (`cui.files` is native-only and `cui.web` is browser-only) plus 4 pure-Titan high-level model modules (`cui.views`, `cui.kanban`, `cui.forms`, `cui.commands`) shared on both targets. Applications never write `foreign import`, never pass `-I`, and use only Titan types. Use the shared APIs to compile the same application for native windows (Wayland, X11, macOS, or Windows) and the browser.
 
 ```titan module
 local cui = import "cui"
@@ -35,6 +35,10 @@ Follow **Part I** to build working applications step by step, consult **Part II*
 | --- | --- |
 | [Install and build](how-to/install-and-build.md) | Install the rock, the Linux build headers, linking, and building from a checkout. |
 | [Use the generated components](how-to/use-generated-components.md) | Call the generated modules: options, records, results, in/out arrays, state types, and indexes. |
+| [Build a managed tree](how-to/managed-tree.md) | Drive `views.Tree` over your own values with drag-and-drop, context menus, and lazy loading. |
+| [Build a sortable table, data grid, and list](how-to/tables-and-grids.md) | Use `views.Table`, virtualized `Table:grid`, and stable-identity or reorderable `views.List`. |
+| [Build a kanban board](how-to/kanban-board.md) | Own lanes and draggable cards with `kanban.Board` and `kanban.Lane`. |
+| [Build validated forms, typed choices, and command palettes](how-to/forms-and-palettes.md) | Bind options with `forms.Choice`, validate fields with `forms.Form`, and run closures from `commands.Palette`. |
 | [Build and host a browser app](how-to/browser.md) | Build the same program for a web page with `titan-cui-browser`, compose the bindings, and serve it. |
 | [Embed a HUD in a web page](how-to/embed-a-hud.md) | Draw a CUI overlay into a host page's own WebGL2 context with `cui.web`. |
 | [Ship a static binary](how-to/ship-a-static-binary.md) | Link one Unix `--static` executable that opens on each compiled Linux/BSD backend without linking window-system libraries. |
@@ -42,6 +46,19 @@ Follow **Part I** to build working applications step by step, consult **Part II*
 | [Test offscreen](how-to/test-offscreen.md) | Test interfaces without a window: offscreen contexts, simulated input, and pixel checks. |
 
 ## Part III — Reference
+
+### High-level models
+
+Pure-Titan modules over the bindings, shared on both native and browser targets, with no cross-imports between them.
+
+| Module | Contents |
+| --- | --- |
+| [`cui.views`](reference/cui-views.md) | Typed `Column`, managed `Tree` (drag-and-drop, sorting, lazy `Load`), `Table` (plain and virtualized `grid`), and stable-identity / reorderable `List` |
+| [`cui.kanban`](reference/cui-kanban.md) | Single-owner `Board`, `Lane`, `Move`, and `BoardEvents` over your own card values |
+| [`cui.forms`](reference/cui-forms.md) | `submitted`/`changed` predicates, typed `Choice` controls, and validated `Form` over live `cui` cells and buffers |
+| [`cui.commands`](reference/cui-commands.md) | Searchable `Palette` whose commands carry Titan action closures directly |
+
+### Bindings
 
 | Module | Contents |
 | --- | --- |
@@ -70,6 +87,7 @@ Follow **Part I** to build working applications step by step, consult **Part II*
 | Topic | Summary |
 | --- | --- |
 | [Binding conventions](explanation/binding-conventions.md) | How a CUI C call maps to Titan: names, options, values and cells, scopes, errors. |
+| [Model views](explanation/model-views.md) | How the high-level model layer works: return events, locks and note-then-apply, callbacks, identity, snapshots, and lazy loading. |
 | [How the catalog is generated](explanation/how-the-catalog-is-generated.md) | From CUI's API catalog and C declarations to classified, generated Titan modules. |
 | [Frame loop and async](explanation/frame-loop-and-async.md) | How a window waits inside the async scheduler so Tasks, timers and I/O run beside it. |
 | [Callbacks](explanation/callbacks.md) | How CUI calls back into Titan closures while a C function runs. |

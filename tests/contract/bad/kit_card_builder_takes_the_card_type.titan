@@ -1,0 +1,16 @@
+-- expect: types in argument 3 of call to method 'cui.kanban.Board:show' do not match, expected function (cui.Context, kit_card_builder_takes_the_card_type.Card): () but found function (cui.Context, string)
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- A builder of strings.
+function f(ui: cui.Context, b: kanban.Board<|Card|>)
+  b:show(ui, "b", function (_: cui.Context, _s: string) end)
+end

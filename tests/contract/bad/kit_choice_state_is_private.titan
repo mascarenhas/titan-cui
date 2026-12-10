@@ -1,0 +1,16 @@
+-- expect: field 'options' not found in record 'cui.forms.Choice'
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- Private options.
+function f(c: forms.Choice<|string|>): integer
+  return #c.options
+end

@@ -1,0 +1,477 @@
+--- Tests of `cui.views` lists (`views.List`) against the real widgets, offscreen: plain and reorderable rows,
+-- row identity, real drags, and changes from code during a press or a drag.
+local cui = import "cui"
+local layout = import "cui.layout"
+local controls = import "cui.controls"
+local inputs = import "cui.inputs"
+local theme = import "cui.theme"
+local os = import "os"
+local test = import "test"
+local views = import "cui.views"
+
+local const DT: float = 1.0 / 60.0
+
+local function context(): cui.Context
+  const ui = cui.Context.offscreen(800, 600, 1.0, cui.THEME_DARK, cui.ACCENT_GREEN)
+  theme.set_reduced_motion(ui, true)
+  return ui
+end
+
+local function message(err: value): string
+  if err is cui.Error then return (err as cui.Error).operation end
+  return err as string
+end
+
+local function joined(items: const? {string}): string
+  local out = ""
+  for i = 1, #items do out = out .. items[i] end
+  return out
+end
+
+-- A list of strings shown in a 300-point column; each row is a button labelled with its item, whose
+-- rectangle and id scope (`make_id("probe")`) are recorded by item.
+local record Screen
+  const list: views.List<|string|>
+  const id: string
+  const rects: {string: cui.Rect}
+  const ids: {string: integer}
+  const clicks: {string}
+  reorderable: boolean
+  drops: integer
+  built: integer
+end
+
+local function screen(items: {string}, id: string, reorderable: boolean): Screen
+  return Screen { list = views.List<|string|>(items), id = id, rects = {}, ids = {}, clicks = {},
+                  reorderable = reorderable, drops = 0, built = 0 }
+end
+
+local function Screen:show(u: cui.Context)
+  self.built = 0
+  if self.list:show(u, self.id, function (v: cui.Context, s: string)
+    self.built = self.built + 1
+    self.ids[s] = v:make_id("probe")
+    if controls.button { ui = v, label = s, size = cui.SIZE_SM } then self.clicks[#self.clicks + 1] = s end
+    self.rects[s] = v:last_rect()
+  end, nil, self.reorderable) then
+    self.drops = self.drops + 1
+  end
+end
+
+local function Screen:frame(): function (cui.Context)
+  return function (u: cui.Context)
+    layout.column { ui = u, width = cui.px(300.0), pad = 12.0, body = function () self:show(u) end }
+  end
+end
+
+local function frames(ui: cui.Context, n: integer, body: function (cui.Context))
+  for _ = 1, n do ui:frame(body, DT) end
+end
+
+local function click_rect(ui: cui.Context, r: cui.Rect, body: function (cui.Context))
+  ui:input_mouse_move(r.x + r.w / 2.0, r.y + r.h / 2.0)
+  ui:frame(body, DT)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  ui:frame(body, DT)
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  ui:frame(body, DT)
+  ui:frame(body, DT)
+end
+
+-- Press on the grip of `from`'s row (left of its button).
+local function press(ui: cui.Context, s: Screen, from: string, body: function (cui.Context)): (float, float)
+  const r = s.rects[from]
+  const x, y = r.x - 20.0, r.y + r.h / 2.0
+  ui:input_mouse_move(x, y)
+  ui:frame(body, DT)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  ui:frame(body, DT)
+  return x, y
+end
+
+-- Move the held pointer from (x, y0) to (x, y1) in `steps` frames.
+local function glide(ui: cui.Context, x: float, y0: float, y1: float, steps: integer, body: function (cui.Context))
+  for k = 1, steps do
+    ui:input_mouse_move(x, y0 + (y1 - y0) * k / steps)
+    ui:frame(body, DT)
+  end
+end
+
+local function release(ui: cui.Context, body: function (cui.Context))
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  frames(ui, 3, body)
+end
+
+-- Drag `from` by its grip to just past the middle of `to`'s row (below it when moving down).
+local function drag(ui: cui.Context, s: Screen, from: string, to: string, body: function (cui.Context))
+  const x, y = press(ui, s, from, body)
+  const t = s.rects[to]
+  local target = t.y + t.h + 4.0
+  if t.y < s.rects[from].y then target = t.y - 4.0 end
+  glide(ui, x, y, target, 10, body)
+  release(ui, body)
+end
+
+function test_items_are_copied_in_and_snapshotted_out(_: test.Context)
+  const mine = { "a", "b", "c" }
+  const l = views.List<|string|>(mine)
+  mine[2] = "x"
+  const snap = l:items()
+  test.assert(joined(snap) == "abc" and l:items() == snap and l:count() == 3, "copied in; one snapshot until a change")
+  test.assert(views.List<|string|>():count() == 0 and views.List<|string|>({}):count() == 0, "empty lists")
+  l:add("d")
+  l:add("z", 1)
+  l:add("m", 3)
+  l:add("y", 99)
+  l:add("w", -5)
+  test.assert(joined(l:items()) == "wzambcdy" and joined(snap) == "abc", "add inserts before `at`, clamped: "
+              .. joined(l:items()))
+  l:move("w", 4)
+  test.assert(joined(l:items()) == "zamwbcdy", "move: " .. joined(l:items()))
+  l:move("w", 100)
+  l:move("d", 0)
+  test.assert(joined(l:items()) == "dzambcyw", "move clamps: " .. joined(l:items()))
+  test.assert(l:remove("m") and not l:remove("m") and not l:contains("m") and l:contains("a"), "remove")
+  local caught = ""
+  do l:add("a") catch caught = message(error) end
+  test.assert(caught == "views.List:add" and l:count() == 7, "an item is in a list once: " .. caught)
+  caught = ""
+  do l:move("m", 1) catch caught = message(error) end
+  test.assert(caught == "views.List:move", "move needs an item of the list: " .. caught)
+  caught = ""
+  do l:select("m") catch caught = message(error) end
+  test.assert(caught == "views.List:select", "select too: " .. caught)
+  caught = ""
+  do views.List<|string|>({ "a", "b", "a" }) catch caught = message(error) end
+  test.assert(caught == "views.List.new", "new refuses duplicates: " .. caught)
+  caught = ""
+  const numbers = views.List<|float|>()
+  const nan = 0.0 / 0.0
+  do numbers:add(nan) catch caught = message(error) end
+  test.assert(caught == "views.List:add" and numbers:count() == 0, "NaN cannot be an item: " .. caught)
+  l:select("b")
+  test.assert(l:selected() == "b", "select")
+  l:remove("b")
+  test.assert(l:selected() == nil, "removing the chosen item clears the choice")
+  l:select("a")
+  l:clear()
+  test.assert(l:count() == 0 and #l:items() == 0 and l:selected() == nil and not l:contains("a"), "clear")
+end
+
+function test_a_row_cannot_change_the_list_but_can_choose_its_item(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const l = views.List<|string|>({ "a", "b", "c" })
+  local attempt = 0
+  const refused = { "views.List:add", "views.List:remove", "views.List:move", "views.List:clear", "views.List:show" }
+  for mode = 0, 1 do
+    for i = 1, #refused do
+      attempt = i
+      local caught = ""
+      ui:frame(function (u: cui.Context)
+        l:show(u, "items", function (v: cui.Context, s: string)
+          controls.text(v, s)
+          if s ~= "b" then return end
+          l:select("b")
+          if attempt == 1 then l:add("d") end
+          if attempt == 2 then l:remove("a") end
+          if attempt == 3 then l:move("c", 1) end
+          if attempt == 4 then l:clear() end
+          if attempt == 5 then l:show(v, "nested", function (_: cui.Context, _item: string) end) end
+        end, nil, mode == 1)
+      catch
+        caught = message(error)
+      end, DT)
+      test.assert(caught == refused[i] and joined(l:items()) == "abc", "refused inside a row: " .. caught)
+    end
+    test.assert(l:selected() == "b", "but a row may choose its item")
+    l:select(nil)
+  end
+  attempt = 0
+  l:remove("a")
+  test.assert(joined(l:items()) == "bc", "the list is not left locked")
+end
+
+function test_a_row_error_leaves_no_scope_open(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const l = views.List<|string|>({ "a", "b", "c" })
+  local boom = false
+  for mode = 0, 1 do
+    const show = function (u: cui.Context)
+      l:show(u, "items", function (v: cui.Context, s: string)
+        layout.begin_row { ui = v }
+        if boom and s == "b" then raise "row failed" end
+        controls.text(v, s)
+        layout.end_row(v)
+      end, nil, mode == 1)
+    end
+    frames(ui, 2, show)
+    -- a hand-written frame catching the row's error: the pair scope it left open was ended
+    boom = true
+    local caught = ""
+    ui:begin_frame(DT)
+    do show(ui) catch caught = message(error) end
+    local closed = ""
+    do ui:end_frame() catch closed = message(error) end
+    test.assert(caught == "row failed" and closed == "", "the row's error, then a clean end_frame (mode " .. mode
+                .. "): " .. caught .. " / " .. closed)
+    boom = false
+    frames(ui, 2, show)
+    l:move("c", 1)
+    test.assert(not ui:is_closed() and joined(l:items()) == "cab", "the context frames and the list is not locked")
+    l:move("c", 3)
+  end
+end
+
+function test_rows_keep_their_ids_in_both_modes(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const s = screen({ "a", "b", "c", "d" }, "items", false)
+  const frame = s:frame()
+  -- the pattern for a row's Delete button: note it in the row, apply it after the show
+  frames(ui, 2, frame)
+  const plain_c = s.ids["c"]
+  s.reorderable = true
+  frames(ui, 2, frame)
+  test.assert(s.ids["c"] == plain_c, "a row has the same id plain and reorderable")
+  for mode = 0, 1 do
+    s.reorderable = mode == 1
+    frames(ui, 2, frame)
+    const id_c, id_d = s.ids["c"], s.ids["d"]
+    const first = s.list:items()[1]
+    click_rect(ui, s.rects[first], frame)
+    test.assert(#s.clicks == 1 and s.clicks[1] == first, "the first row's button was clicked (mode " .. mode .. ")")
+    s.list:remove(s.clicks[1])
+    s.clicks[1] = nil
+    frames(ui, 2, frame)
+    test.assert(not s.list:contains(first), "deleted after the show")
+    test.assert(s.ids["c"] == id_c and s.ids["d"] == id_d, "the rows after it keep their ids (mode " .. mode .. ")")
+  end
+end
+
+function test_a_focused_input_keeps_focus_when_an_earlier_row_leaves(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  for mode = 0, 1 do
+    const l = views.List<|string|>({ "a", "b", "c", "d" })
+    const buffers: {string: cui.TextBuffer} = {}
+    const fields: {string: integer} = {}
+    const rects: {string: cui.Rect} = {}
+    const frame = function (u: cui.Context)
+      layout.column { ui = u, width = cui.px(360.0), pad = 12.0, body = function ()
+        l:show(u, "fields", function (v: cui.Context, s: string)
+          if buffers[s] == nil then buffers[s] = cui.TextBuffer("", 64) end
+          inputs.input { ui = v, id = "field", buffer = buffers[s], width = cui.px(200.0) }
+          fields[s] = v:last_id()
+          rects[s] = v:last_rect()
+        end, nil, mode == 1)
+      end }
+    end
+    frames(ui, 2, frame)
+    click_rect(ui, rects["c"], frame)
+    const id_c = fields["c"]
+    test.assert(ui:focused_id() == id_c, "c's input has the focus (mode " .. mode .. ")")
+    l:remove("a")
+    frames(ui, 2, frame)
+    test.assert(fields["c"] == id_c and ui:focused_id() == id_c, "it keeps it after an earlier row left (mode " .. mode .. ")")
+    ui:input_text("x")
+    frames(ui, 2, frame)
+    test.assert(buffers["c"]:text() == "x" and buffers["b"]:text() == "", "typing reaches c (mode " .. mode .. ")")
+    l:add("e", 1)
+    frames(ui, 2, frame)
+    test.assert(ui:focused_id() == id_c, "and after a row arrived above it (mode " .. mode .. ")")
+  end
+end
+
+function test_a_drag_reorders_and_items_keep_their_ids(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const s = screen({ "a", "b", "c", "d" }, "items", true)
+  const frame = s:frame()
+  frames(ui, 3, frame)
+  const id_d = s.ids["d"]
+  drag(ui, s, "d", "a", frame)
+  test.assert(s.drops == 1 and joined(s.list:items()) == "dabc", "dragged d above a: " .. s.drops .. " "
+              .. joined(s.list:items()))
+  test.assert(s.ids["d"] == id_d, "an item keeps its id when it is dragged")
+  -- the widget's own drop does not cancel what comes next: drag again at once
+  drag(ui, s, "a", "c", frame)
+  test.assert(s.drops == 2 and joined(s.list:items()) == "dbca", "a second drag: " .. joined(s.list:items()))
+  -- an unrelated removal from code, then a drag
+  s.list:remove("b")
+  frames(ui, 3, frame)
+  drag(ui, s, "a", "d", frame)
+  test.assert(s.drops == 3 and joined(s.list:items()) == "adc", "a drag after a removal: " .. joined(s.list:items()))
+  -- a move from code, then a drag
+  s.list:move("c", 1)
+  frames(ui, 3, frame)
+  drag(ui, s, "c", "d", frame)
+  test.assert(s.drops == 4 and joined(s.list:items()) == "adc", "a drag after a move: " .. joined(s.list:items()))
+end
+
+function test_a_change_from_code_cancels_a_drag_in_progress(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  -- the control: drag b down past c, nothing else happens
+  const control = screen({ "a", "b", "c", "d" }, "items", true)
+  local frame = control:frame()
+  frames(ui, 3, frame)
+  local x, y = press(ui, control, "b", frame)
+  local c = control.rects["c"]
+  glide(ui, x, y, c.y + c.h + 4.0, 10, frame)
+  release(ui, frame)
+  test.assert(control.drops == 1 and joined(control.list:items()) == "acbd", "the control drag moved b below c: "
+              .. joined(control.list:items()))
+  -- the same drag, but `a` is removed from code while the pointer is held
+  const s = screen({ "a", "b", "c", "d" }, "other", true)
+  frame = s:frame()
+  frames(ui, 3, frame)
+  x, y = press(ui, s, "b", frame)
+  c = s.rects["c"]
+  glide(ui, x, y, c.y + c.h / 2.0, 6, frame)
+  s.list:remove("a")
+  glide(ui, x, c.y + c.h / 2.0, c.y + c.h + 4.0, 4, frame)
+  release(ui, frame)
+  test.assert(s.drops == 0 and joined(s.list:items()) == "bcd", "nothing dropped; no other item moved: " .. s.drops
+              .. " " .. joined(s.list:items()))
+  -- the list takes a new drag
+  drag(ui, s, "b", "c", frame)
+  test.assert(s.drops == 1 and joined(s.list:items()) == "cbd", "a new drag works: " .. joined(s.list:items()))
+end
+
+function test_a_change_from_code_cancels_a_press(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  for removed = 0, 1 do
+    const s = screen({ "a", "b", "c", "d" }, "items" .. removed, true)
+    const frame = s:frame()
+    frames(ui, 3, frame)
+    const x, y = press(ui, s, "b", frame)
+    const c = s.rects["c"]
+    -- before the pointer moves far enough to start a drag
+    if removed == 1 then s.list:remove("a") end
+    ui:frame(frame, DT)
+    glide(ui, x, y, c.y + c.h + 4.0, 10, frame)
+    release(ui, frame)
+    if removed == 1 then
+      test.assert(s.drops == 0 and joined(s.list:items()) == "bcd", "a removal during the press: nothing dropped: "
+                  .. joined(s.list:items()))
+    else
+      test.assert(s.drops == 1 and joined(s.list:items()) == "acbd", "without it, the press drags b below c: "
+                  .. joined(s.list:items()))
+    end
+  end
+end
+
+function test_two_lists_with_the_same_items_share_no_ids(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const left = screen({ "a", "b", "c" }, "left", true)
+  const right = screen({ "a", "b", "c" }, "right", false)
+  const frame = function (u: cui.Context)
+    layout.row { ui = u, gap = 40.0, body = function ()
+      layout.column { ui = u, width = cui.px(300.0), pad = 12.0, body = function () left:show(u) end }
+      layout.column { ui = u, width = cui.px(300.0), pad = 12.0, body = function () right:show(u) end }
+    end }
+  end
+  for mode = 0, 1 do
+    right.reorderable = mode == 1
+    frames(ui, 3, frame)
+    const same = { "a", "b", "c" }
+    for i = 1, #same do
+      test.assert(left.ids[same[i]] ~= right.ids[same[i]], "row ids differ between the lists: " .. same[i])
+    end
+    click_rect(ui, left.rects["b"], frame)
+    test.assert(#left.clicks == 1 and left.clicks[1] == "b" and #right.clicks == 0, "a click reaches one list only")
+    left.clicks[1] = nil
+    click_rect(ui, right.rects["c"], frame)
+    test.assert(#right.clicks == 1 and right.clicks[1] == "c" and #left.clicks == 0, "and the other")
+    right.clicks[1] = nil
+  end
+  drag(ui, left, "c", "a", frame)
+  test.assert(joined(left.list:items()) == "cab" and joined(right.list:items()) == "abc" and right.drops == 0,
+              "a drag reorders its own list only: " .. joined(left.list:items()) .. " " .. joined(right.list:items()))
+end
+
+function test_a_list_longer_than_cui_can_drag(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const items: {string} = {}
+  for i = 1, 300 do items[i] = "item-" .. i end
+  const s = screen(items, "long", true)
+  const frame = s:frame()
+  frames(ui, 2, frame)
+  test.assert(s.built == 300, "every row is built: " .. s.built)
+  const late, edge = s.ids["item-300"], s.ids["item-256"]
+  s.reorderable = false
+  frames(ui, 2, frame)
+  test.assert(s.ids["item-300"] == late and s.ids["item-256"] == edge, "rows past 256 have the same ids plain and reorderable")
+  s.reorderable = true
+  -- a new first row pushes item-256 past what CUI drags: its row keeps its id
+  s.list:add("first", 1)
+  frames(ui, 2, frame)
+  test.assert(s.ids["item-256"] == edge and s.ids["item-300"] == late, "a row crossing the 256th place keeps its id")
+  -- the first rows still drag
+  drag(ui, s, "first", "item-1", frame)
+  const now = s.list:items()
+  test.assert(s.drops == 1 and now[1] == "item-1" and now[2] == "first" and #now == 301,
+              "the first 256 rows drag: " .. now[1] .. " " .. now[2])
+  test.assert(now[257] == "item-256" and now[301] == "item-300", "the rest keep their order")
+end
+
+function test_item_ids_run_out_with_an_error_not_a_wrap(_: test.Context)
+  if os.getenv("CUI_SLOW_TESTS") ~= "1" then
+    test.skip("gives out all 2147483647 item ids (about four minutes natively); set CUI_SLOW_TESTS=1 to run it")
+  end
+  const l = views.List<|integer|>({ -1 })
+  for i = 2, 2147483647 do
+    l:add(i)
+    l:remove(i)
+  end
+  local caught = ""
+  do l:add(0) catch caught = message(error) end
+  test.assert(caught == "views.List:add" and l:count() == 1, "the next add raises: " .. caught)
+  test.assert(l:remove(-1) and l:count() == 0, "and the list still works")
+  caught = ""
+  do l:add(0) catch caught = message(error) end
+  test.assert(caught == "views.List:add", "ids are never given out again: " .. caught)
+end
+
+function test_nil_and_nan_are_refused_before_anything_changes(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const l = views.List<|value|>({ "a", "b" })
+  local caught = ""
+  do l:add(nil, 1) catch caught = message(error) end
+  test.assert(caught == "views.List:add", "nil is refused: " .. caught)
+  const items = l:items()
+  test.assert(l:count() == 2 and #items == 2 and items[1] == "a" and items[2] == "b", "and the list is unchanged")
+  caught = ""
+  do l:add(0.0 / 0.0, 2) catch caught = message(error) end
+  test.assert(caught == "views.List:add" and l:count() == 2, "NaN too: " .. caught)
+  caught = ""
+  do views.List<|value|>({ "a", 0.0 / 0.0 }) catch caught = message(error) end
+  test.assert(caught == "views.List.new", "and in new: " .. caught)
+  l:add(false)
+  l:add(0)
+  test.assert(l:count() == 4 and l:contains(false) and l:contains(0), "false and 0 are items like any other")
+  -- no id was used up by the refused items: a new item takes the id it takes in a list that never saw them
+  const control = views.List<|value|>({ "a", "b" })
+  control:add(false)
+  control:add(0)
+  l:add("c")
+  control:add("c")
+  local id_l, id_control = 0, 0
+  for pass = 1, 2 do
+    const shown = pass == 1 and l or control
+    ui:frame(function (u: cui.Context)
+      shown:show(u, "same", function (v: cui.Context, s: value)
+        if s == "c" then
+          if pass == 1 then id_l = v:make_id("probe") else id_control = v:make_id("probe") end
+        end
+      end)
+    end, DT)
+  end
+  test.assert(id_l ~= 0 and id_l == id_control, "the refused items took no id")
+end

@@ -11661,6 +11661,17 @@
       ],
       "variadic": false
     },
+    "cui_tree_table_row_clicked": {
+      "header": "cui.h",
+      "returns": "bool",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "variadic": false
+    },
     "cui_treemap_ex": {
       "header": "cui.h",
       "returns": "int",

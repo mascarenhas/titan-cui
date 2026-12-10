@@ -55,16 +55,24 @@ function test_header_click_sorts_and_flips(_: test.Context)
   m.section = model.SECTION_SERVICES
   const s = view.Screen(m, nil)
   frames(ui, s, 2)
+  const col0?, desc0 = s.rows:sorted_by()
+  test.assert(col0 == view.RPS and desc0, "busiest first by default")
+  const initial = s.rows:rows()
+  for i = 2, #initial do test.assert(initial[i - 1].rps >= initial[i].rps, "descending requests per second") end
   const t = s.table
   test.assert(t.w > 400.0 and t.h > 100.0, "the table has a size: " .. t.w .. "x" .. t.h)
   -- The p95 header: the third of four equal columns, in the header row at the top.
   const x, y = t.x + t.w * 2.5 / 4.0, t.y + 20.0
   click(ui, s, x, y)
-  test.assert(m.sort_column == model.COLUMN_P95 and m.sort_desc, "slowest first after a click")
-  const rows = m:rows()
+  const col1?, desc1 = s.rows:sorted_by()
+  test.assert(col1 == view.P95 and desc1, "slowest first after a click")
+  const rows = s.rows:rows()
   for i = 2, #rows do test.assert(rows[i - 1].p95_ms >= rows[i].p95_ms, "rows follow the sort") end
   click(ui, s, x, y)
-  test.assert(m.sort_column == model.COLUMN_P95 and not m.sort_desc, "a second click flips it")
+  const col2?, desc2 = s.rows:sorted_by()
+  test.assert(col2 == view.P95 and not desc2, "a second click flips it")
+  const asc = s.rows:rows()
+  for i = 2, #asc do test.assert(asc[i - 1].p95_ms <= asc[i].p95_ms, "ascending p95 after flip") end
 end
 
 function test_palette_on_primary_k_runs_a_command(_: test.Context)
@@ -72,7 +80,7 @@ function test_palette_on_primary_k_runs_a_command(_: test.Context)
   defer ui:close()
   const s = view.Screen(main.snapshot_model(), nil)
   frames(ui, s, 2)
-  test.assert(not s.palette_open, "closed at first")
+  test.assert(not s.palette:is_open(), "closed at first")
   ui:input_key(cui.KEY_K, true, cui.MOD_PRIMARY)
   frames(ui, s, 1)
   -- K comes up, then the modifier (CUI takes modifier changes from CUI_KEY_NONE events),
@@ -80,14 +88,17 @@ function test_palette_on_primary_k_runs_a_command(_: test.Context)
   ui:input_key(cui.KEY_K, false, cui.MOD_PRIMARY)
   ui:input_key(cui.KEY_NONE, false, 0)
   frames(ui, s, 3)
-  test.assert(s.palette_open, "Ctrl+K opened the palette")
+  test.assert(s.palette:is_open(), "Ctrl+K opened the palette")
   ui:input_text("latency")
   frames(ui, s, 2)
   ui:input_key(cui.KEY_ENTER, true)
   frames(ui, s, 1)
   ui:input_key(cui.KEY_ENTER, false)
   frames(ui, s, 3)
-  test.assert(not s.palette_open, "running a command closes the palette")
-  test.assert(s.m.section == model.SECTION_SERVICES and s.m.sort_column == model.COLUMN_P95 and s.m.sort_desc,
+  test.assert(not s.palette:is_open(), "running a command closes the palette")
+  const col?, desc = s.rows:sorted_by()
+  test.assert(s.m.section == model.SECTION_SERVICES and col == view.P95 and desc,
     "the typed command ran: services sorted by latency")
+  const rows = s.rows:rows()
+  for i = 2, #rows do test.assert(rows[i - 1].p95_ms >= rows[i].p95_ms, "palette sort ordered services") end
 end

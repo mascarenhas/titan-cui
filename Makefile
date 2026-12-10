@@ -28,6 +28,10 @@
 #                                compatibility, reference coverage) up to date, and the doc-check
 #                                self-test (with the TITANC SDK)
 #   make doc-coverage            every hand-written public declaration has its doc/reference heading
+#   make api-contract            the high-level modules as outside consumers see them: plain Titan
+#                                (no foreign code, ffi or source imports, by the SDK's parser), and
+#                                tests/contract fixtures linted against the native and browser
+#                                providers (after build, browser); first the tool's own self-test
 #   make doc-check               every titan code block in the docs and the skill type-checks
 #   make size-report [RECORD=1]  provider and example sizes against tools/size_budget.lua (after
 #                                build and examples; missing baselines fail, RECORD=1 writes them);
@@ -67,7 +71,7 @@ BROWSER_CUI = $(BUILD_CUI) --target browser
 
 .PHONY: all build libcui lint lint-browser tests test examples screenshot site-shots check-sources \
 	c-test vendor-test audit-linux browser browser-examples browser-offscreen-test browser-test stage-browser \
-	print-out self-test gen gen-check doc-coverage doc-check size-report size-report-browser vendor vendor-verify \
+	print-out self-test gen gen-check doc-coverage api-contract doc-check size-report size-report-browser vendor vendor-verify \
 	package-smoke clean clean-browser
 
 all: build
@@ -127,6 +131,11 @@ gen-check: doc-coverage
 
 doc-coverage:
 	$(LUA) tools/api_surface.lua --titanc "$(TITANC)" doc-coverage
+
+api-contract: build browser
+	$(LUA) tools/api_contract_selftest.lua --titanc "$(TITANC)"
+	$(LUA) tools/api_contract.lua --titanc "$(TITANC)" --native "$$($(NATIVE_CUI) print-out)" \
+		--browser "$$($(BROWSER_CUI) print-out)/provider"
 
 # Native blocks against the native provider, browser blocks against the browser one.
 doc-check: build browser

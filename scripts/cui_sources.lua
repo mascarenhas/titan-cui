@@ -20,6 +20,8 @@ return {
       "cui.controls", "cui.inputs", "cui.overlay", "cui.files",
       "cui.charts", "cui.instruments", "cui.navigation", "cui.data", "cui.planning",
       "cui.devtools", "cui.ai", "cui.social",
+      -- The high-level models (pure Titan over the modules above).
+      "cui.views", "cui.kanban", "cui.forms", "cui.commands",
    },
 
    -- Modules of the browser provider (titan-cui-browser): the shared ones, the
@@ -29,6 +31,8 @@ return {
       "cui.controls", "cui.inputs", "cui.overlay", "cui.web",
       "cui.charts", "cui.instruments", "cui.navigation", "cui.data", "cui.planning",
       "cui.devtools", "cui.ai", "cui.social",
+      -- The high-level models (pure Titan over the modules above).
+      "cui.views", "cui.kanban", "cui.forms", "cui.commands",
    },
 
    -- Provider test suites (tests/*_test.titan) that need the native target: windows,

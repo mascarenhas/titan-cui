@@ -1,0 +1,15 @@
+-- expect: field 'order' not found in record 'cui.views.Table'
+local views = import "cui.views"
+
+--- A row.
+record Row
+  --- Its name.
+  const name: string
+end
+
+--- The table's private order.
+-- @param t A table.
+-- @return Its first row.
+function f(t: views.Table<|Row|>): Row
+  return t.order[1]
+end

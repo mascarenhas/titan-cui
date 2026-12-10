@@ -290,7 +290,7 @@ jobs:
         run: |
           make browser stage-browser
           make lint-browser
-
+          make api-contract
       # BN-1: every provider suite that is not native-only, on the browser target in Node.
       # BW, GL and the example pages: the examples (deployed by make browser-examples) and
       # the test apps on the browser provider in headless Chromium; BW-2 compares the

@@ -1,0 +1,11 @@
+-- expect: trying to access invalid record function 'new'
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(item: Item): views.Load<|Item|>
+  return views.Load<|Item|> { parent = item }
+end

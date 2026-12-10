@@ -2032,6 +2032,116 @@ function data_grid(ui: cui.Context, id: string, columns: {GridColumn}, row_count
   return r, first_r, last_r, cursor_r, anchor_r
 end
 
+--- A virtualized data grid as a managed scope: `body` builds the rows in view, from `first` to `last`
+-- (inclusive), with data.data_grid_row and the cell calls. The closure form of
+-- `begin_data_grid`/`end_data_grid`: `body` runs only when the scope opens. `body` receives what
+-- `begin_data_grid` returns after its admission, so a body can use them inside the managed scope.
+-- @param body builds the scope's content; it receives `first` (1-based, `0` for none), then `last`
+-- @param width default fill
+-- @param height default fill
+-- @param row_height default 40
+-- @param selected one bool per row; adds a checkbox column; edited in place
+-- @param sort optional; a click on a sortable header updates it and the header shows its arrow. Sort the rows
+--   yourself; updated in place
+-- @param striped Shades every other row.
+-- @param cursor the keyboard row, optional; setting it scrolls that row into view; 1-based, `0` for none
+-- @param hide_checkboxes with selected: rows still select (click, Shift, Ctrl) but no checkbox column
+-- @param anchor the row Shift ranges start from, optional (in and out like cursor); 1-based, `0` for none
+-- @return `first` (1-based, `0` for none)
+-- @return `last`
+-- @return `cursor` after the scope's end (1-based, `0` for none); `0` when `cursor` is omitted
+-- @return `anchor` after the scope's end (1-based, `0` for none); `0` when `anchor` is omitted
+function data_grid_with(ui: cui.Context, id: string, columns: {GridColumn}, row_count: integer,
+                        body: function(integer, integer), width: cui.Size?, height: cui.Size?, row_height: float?,
+                        selected: {boolean}?, sort: TableSort?, striped: boolean, cursor: integer?,
+                        hide_checkboxes: boolean, anchor: integer?): (boolean, integer, integer, integer, integer)
+  const op = "data.data_grid_with"
+  const e = cui.scope_reserve(ui, "data_grid", op, unwind_data_grid_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
+  const raw = cui.raw_of(ui)
+  if selected ~= nil and #selected ~= row_count then cui.fail(op, "selected must have `row_count` entries (got " .. #selected .. ")") end
+  local first_p: foreign *int = nil
+  do
+    first_p = cui.arena_alloc(raw, foreign int.sizeof) as foreign *int
+    first_p[0] = 0
+  end
+  local last_p: foreign *int = nil
+  do
+    last_p = cui.arena_alloc(raw, foreign int.sizeof) as foreign *int
+    last_p[0] = 0
+  end
+  local o = foreign cui_grid_opts.new()
+  if width ~= nil then o.width = cui.c_size(width) end
+  if height ~= nil then o.height = cui.c_size(height) end
+  if row_height ~= nil then o.row_height = row_height end
+  local selected_c: foreign *bool = nil
+  if selected ~= nil then
+    selected_c = cui.bool_array(raw, op, "selected", selected)
+    o.selected = selected_c
+  end
+  local sort_p: foreign *cui_table_sort = nil
+  if sort ~= nil then
+    sort_p = cui.arena_alloc(raw, foreign cui_table_sort.sizeof) as foreign *cui_table_sort
+    sort_p[0] = c_table_sort(raw, op, sort)
+    o.sort = sort_p
+  end
+  o.striped = striped
+  local cursor_p: foreign *int = nil
+  if cursor ~= nil then
+    cursor_p = cui.arena_alloc(raw, foreign int.sizeof) as foreign *int
+    cursor_p[0] = ((cursor or 0)) - 1
+  end
+  o.cursor = cursor_p
+  o.hide_checkboxes = hide_checkboxes
+  local anchor_p: foreign *int = nil
+  if anchor ~= nil then
+    anchor_p = cui.arena_alloc(raw, foreign int.sizeof) as foreign *int
+    anchor_p[0] = ((anchor or 0)) - 1
+  end
+  o.anchor = anchor_p
+  local borrowed = 0
+  local selected_k = 0
+  do
+    const items? = selected
+    if items ~= nil then
+      const arr: {boolean} = items
+      cui.scope_borrow(ui, e, op, "selected", arr)
+      borrowed = borrowed + 1
+      selected_k = borrowed
+    end
+  end
+  e.targets[1] = DataGridKeep { selected = selected, selected_c = selected_c, cursor_p = cursor_p, anchor_p = anchor_p, selected_k = selected_k, row_count = row_count }
+  const r = ffi.cui_data_grid_begin_ex(raw, cui.cstr(raw, op, id), c_grid_column_array(raw, op, "columns", columns), #columns, row_count, first_p, last_p, o)
+  cui.scope_begun(ui, e, r, true)
+  const first_r: integer = first_p[0] + 1
+  const last_r: integer = last_p[0]
+  if sort ~= nil and sort_p ~= nil then fill_table_sort(sort, sort_p[0]) end
+  local cursor_r: integer = 0
+  local anchor_r: integer = 0
+  if r then
+    local ok = false
+    do
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
+      body(first_r, last_r)
+      ok = true
+    end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_data_grid_end(raw)
+    cui.scope_ended(ui, ended)
+    const keep = ended.targets[1] as DataGridKeep
+    const selected_k? = keep.selected
+    if selected_k ~= nil and cui.scope_borrowed(ended, keep.selected_k) ~= nil then
+      for k = 1, #selected_k do selected_k[k] = keep.selected_c[k - 1] end
+    end
+    if keep.cursor_p ~= nil then cursor_r = keep.cursor_p[0] + 1 end
+    if keep.anchor_p ~= nil then anchor_r = keep.anchor_p[0] + 1 end
+    cui.scope_finish(ui, ended, op)
+  end
+  return r, first_r, last_r, cursor_r, anchor_r
+end
+
 --- next cell; put components inside
 -- @cui_origin include/cui/cui.h::cui_data_grid_cell
 function data_grid_cell(ui: cui.Context)
@@ -3987,6 +4097,45 @@ function tree_table_menu(ui: cui.Context, id: string, body: function(), node: in
   return r, node_r
 end
 
+--- The context menu of table `id` (after data.end_tree_table) as a managed scope: `body` runs while the menu
+-- is open and receives the node it was opened for; fill it with overlay.menu_item and friends. The closure
+-- form of `begin_tree_table_menu`/`end_tree_table_menu`: `body` runs only when the scope opens. `body`
+-- receives what `begin_tree_table_menu` returns after its admission, so a body can use them inside the
+-- managed scope.
+-- @param body builds the scope's content; it receives the updated `node` (1-based, `0` for none)
+-- @param node 1-based, `0` for none
+-- @return the updated `node` (1-based, `0` for none)
+function tree_table_menu_with(ui: cui.Context, id: string, body: function(integer),
+                              node: integer?): (boolean, integer)
+  const op = "data.tree_table_menu_with"
+  const e = cui.scope_reserve(ui, "tree_table_menu", op, unwind_tree_table_menu_end)
+  const serial = cui.scope_serial(e)
+  defer cui.scope_settle(e, serial)
+  const raw = cui.raw_of(ui)
+  local node_p: foreign *int = nil
+  do
+    node_p = cui.arena_alloc(raw, foreign int.sizeof) as foreign *int
+    node_p[0] = ((node or 0)) - 1
+  end
+  const r = ffi.cui_tree_table_menu_begin(raw, cui.cstr(raw, op, id), node_p)
+  cui.scope_begun(ui, e, r, true)
+  const node_r: integer = node_p[0] + 1
+  if r then
+    local ok = false
+    do
+      cui.scope_body_enter(ui)
+      defer cui.scope_body_exit(ui, serial, ok)
+      body(node_r)
+      ok = true
+    end
+    const ended = cui.scope_end_managed(ui, serial, op)
+    ffi.cui_tree_table_menu_end(raw)
+    cui.scope_ended(ui, ended)
+    cui.scope_finish(ui, ended, op)
+  end
+  return r, node_r
+end
+
 --- The first cell: indentation, guides, the chevron, an icon and the name (cut short with a tooltip of the
 -- whole name when it does not fit).
 -- @cui_origin include/cui/cui.h::cui_tree_table_name
@@ -4003,4 +4152,12 @@ function tree_table_row(ui: cui.Context): integer
   const raw = cui.raw_of(ui)
   const r = ffi.cui_tree_table_row(raw)
   return r + 1
+end
+
+--- the current row was clicked this frame, with or without modifier keys
+-- @cui_origin include/cui/cui.h::cui_tree_table_row_clicked
+function tree_table_row_clicked(ui: cui.Context): boolean
+  const raw = cui.raw_of(ui)
+  const r = ffi.cui_tree_table_row_clicked(raw)
+  return r
 end

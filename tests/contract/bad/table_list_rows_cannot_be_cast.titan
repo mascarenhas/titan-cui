@@ -1,0 +1,15 @@
+-- expect: cannot cast 'const { table_list_rows_cannot_be_cast.Row }' to '{ table_list_rows_cannot_be_cast.Row }'
+local views = import "cui.views"
+
+--- A row.
+record Row
+  --- Its name.
+  const name: string
+end
+
+--- A snapshot cast to a mutable Array.
+-- @param t A table.
+-- @return Its rows.
+function f(t: views.Table<|Row|>): {Row}
+  return t:rows() as {Row}
+end

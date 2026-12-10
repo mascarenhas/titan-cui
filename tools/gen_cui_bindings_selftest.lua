@@ -275,6 +275,21 @@ local CASES = {
   { "catalog/ABI mismatch (F16 `unsigned flags`)",
     "cui_diff_compute parameter 5: catalog name s, C name flags",
     function(api) api.functions.cui_diff_compute.params[5] = { name = "s", type = "unsigned flag" } end },
+  { "misspelled closure-results family", "overrides.closure_results[kanban_crad] changes nothing",
+    function(_, _, ov)
+      ov.closure_results = ov.closure_results or {}
+      ov.closure_results.kanban_crad = { cite = "a typo", summary = "Nothing." }
+    end },
+  { "closure-results form without a cite", "overrides.closure_results[kanban_card]: needs a cite",
+    function(_, _, ov)
+      ov.closure_results = ov.closure_results or {}
+      ov.closure_results.kanban_card = { summary = "A card as a managed scope." }
+    end },
+  { "closure-results form without a summary", "overrides.closure_results[kanban_card]: needs a summary",
+    function(_, _, ov)
+      ov.closure_results = ov.closure_results or {}
+      ov.closure_results.kanban_card = { cite = "cui.h" }
+    end },
 }
 
 -- §4 classes the golden must exercise, by a marker of their emitted shape.

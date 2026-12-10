@@ -19799,6 +19799,30 @@
       ],
       "variadic": false
     },
+    "cui_tree_table_row_clicked": {
+      "block": false,
+      "category": "data",
+      "deprecated": false,
+      "doc": "the current row was clicked this frame, with or without modifier keys",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": "tree-table-and-path-bar",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "bool",
+      "section": "Tree table and path bar",
+      "summary": "the current row was clicked this frame, with or without modifier keys",
+      "symbols": [
+        "cui_tree_table_row_clicked"
+      ],
+      "variadic": false
+    },
     "cui_treemap": {
       "block": false,
       "category": "charts",
@@ -42506,6 +42530,21 @@
       "returns": "int",
       "section": "Tree table and path bar",
       "summary": "The next row in view: returns its node, or -1 when done.",
+      "variadic": false
+    },
+    "cui_tree_table_row_clicked": {
+      "deprecated": false,
+      "doc": "the current row was clicked this frame, with or without modifier keys",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "bool",
+      "section": "Tree table and path bar",
+      "summary": "the current row was clicked this frame, with or without modifier keys",
       "variadic": false
     },
     "cui_treemap_ex": {

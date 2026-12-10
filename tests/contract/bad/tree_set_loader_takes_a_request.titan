@@ -1,0 +1,11 @@
+-- expect: expected function (cui.views.Load<|
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(t: views.Tree<|Item|>)
+  t:set_loader(function (i: Item): {Item}? return { i } end)
+end

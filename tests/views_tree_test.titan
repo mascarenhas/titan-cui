@@ -1,0 +1,1704 @@
+--- `views.Tree`: the managed tree against the real tree table, offscreen, with real input.
+local async = import "async"
+local cui = import "cui"
+local controls = import "cui.controls"
+local layout = import "cui.layout"
+local overlay = import "cui.overlay"
+local theme = import "cui.theme"
+local test = import "test"
+local views = import "cui.views"
+
+union Node
+  file(name: string)
+  folder(name: string, children: {Node})
+end
+
+function Node:name(): string
+  case self
+  when file(name) then return name
+  when folder(name) then return name
+  end
+end
+
+local function children_of(n: Node): {Node}?
+  case n
+  when folder(_, children) then return children
+  when file() then return nil
+  end
+end
+
+local function is_folder(n: Node): boolean
+  case n
+  when folder() then return true
+  when file() then return false
+  end
+end
+
+local record Screen
+  const tree: views.Tree<|Node|>
+  columns: {views.Column<|Node|>}
+  const log: {string}
+  box: cui.Rect
+  checks: integer
+  menus: integer
+  menu_for: string
+  refuse: string
+  calls: integer
+  boom: boolean
+  last_click: string
+end
+
+local function names(t: views.Tree<|Node|>, parent: Node?): string
+  local out = ""
+  const kids = t:children(parent)
+  for i = 1, #kids do out = out .. kids[i]:name() .. ";" end
+  return out
+end
+
+local function Screen:build(ui: cui.Context)
+  self.calls = 0
+  layout.column { ui = ui, id = "box", width = cui.px(260.0), height = cui.FILL, body = function ()
+    const ev = self.tree:show { ui = ui, id = "files", columns = self.columns, height = cui.FILL, draggable = true,
+      can_drop = function (d: views.Drop<|Node|>): boolean
+        self.checks = self.checks + 1
+        case d
+        when inside(parent) then return parent:name() ~= self.refuse
+        else return true
+        end
+      end,
+      menu = function (u: cui.Context, n: Node)
+        self.menus = self.menus + 1
+        self.menu_for = n:name()
+        overlay.menu_item { ui = u, label = "Rename " .. n:name() }
+      end }
+    const hit? = ev.clicked
+    if hit ~= nil then
+      self.log[#self.log + 1] = "clicked " .. hit:name()
+      self.last_click = hit:name()
+    end
+    const act? = ev.activated
+    if act ~= nil then self.log[#self.log + 1] = "activated " .. act:name() end
+    const cur? = ev.cursor_moved
+    if cur ~= nil then self.log[#self.log + 1] = "cursor " .. cur:name() end
+    const mv? = ev.moved
+    if mv ~= nil then
+      case mv.to
+      when inside(parent) then self.log[#self.log + 1] = "moved " .. #mv.items .. " inside " .. parent:name()
+      when before(sibling) then self.log[#self.log + 1] = "moved " .. #mv.items .. " before " .. sibling:name()
+      when after(sibling) then self.log[#self.log + 1] = "moved " .. #mv.items .. " after " .. sibling:name()
+      end
+    end
+  end }
+  self.box = ui:rect_of(ui:make_id("box"))
+end
+
+local const NAME: views.Column<|Node|> = views.Column<|Node|> { title = "Name", width = 196.0,
+  text = function (n: Node): string return n:name() end,
+  less = function (a: Node, b: Node): boolean return a:name() < b:name() end }
+
+local function screen_of(tree: views.Tree<|Node|>): Screen
+  return { tree = tree, columns = { NAME }, log = {}, box = cui.Rect(0.0, 0.0, 0.0, 0.0), checks = 0,
+           menus = 0, menu_for = "", refuse = "", calls = 0, boom = false, last_click = "" }
+end
+
+-- README.md, src { main.titan, plugin.lua, view.titan }, tests { view_test.titan }; both folders open.
+local function fixture(): (Screen, {string: Node})
+  const by: {string: Node} = {}
+  const mk = function (name: string): Node
+    const n = Node.file(name)
+    by[name] = n
+    return n
+  end
+  const src = Node.folder { name = "src", children = { mk("main.titan"), mk("plugin.lua"), mk("view.titan") } }
+  const tests = Node.folder { name = "tests", children = { mk("view_test.titan") } }
+  by["src"] = src
+  by["tests"] = tests
+  const tree = views.tree_of({ mk("README.md"), src, tests }, children_of)
+  tree:set_open(src, true)
+  tree:set_open(tests, true)
+  return screen_of(tree), by
+end
+
+local function frames(ui: cui.Context, s: Screen, n: integer)
+  for _ = 1, n do ui:frame(function (u: cui.Context) s:build(u) end, 1.0 / 60.0) end
+end
+
+local function press(ui: cui.Context, s: Screen, down: boolean)
+  ui:input_mouse_button(cui.MOUSE_LEFT, down)
+  frames(ui, s, 1)
+end
+
+local function move(ui: cui.Context, s: Screen, x: float, y: float)
+  ui:input_mouse_move(x, y)
+  frames(ui, s, 1)
+end
+
+local function click(ui: cui.Context, s: Screen, x: float, y: float)
+  move(ui, s, x, y)
+  press(ui, s, true)
+  press(ui, s, false)
+  frames(ui, s, 1)
+end
+
+local function right_click(ui: cui.Context, s: Screen, x: float, y: float)
+  move(ui, s, x, y)
+  ui:input_mouse_button(cui.MOUSE_RIGHT, true)
+  frames(ui, s, 1)
+  ui:input_mouse_button(cui.MOUSE_RIGHT, false)
+  frames(ui, s, 3)
+end
+
+-- The item whose row is row `k` now: a slow click there, and the click it reports ("" for none,
+-- such as a loading row).
+local function item_at(ui: cui.Context, s: Screen, k: integer): string
+  for _ = 1, 3 do ui:frame(function (u: cui.Context) s:build(u) end, 1.0) end
+  s.last_click = ""
+  click(ui, s, s.box.x + 110.0, s.box.y + 40.0 + 16.0 + 32.0 * (k - 1))
+  return s.last_click
+end
+
+-- Press at (x0, y0), move to (x1, y1) in steps, rest there for `hold` frames, release.
+local function drag_hold(ui: cui.Context, s: Screen, x0: float, y0: float, x1: float, y1: float, hold: integer)
+  move(ui, s, x0, y0)
+  press(ui, s, true)
+  for k = 1, 12 do move(ui, s, x0 + (x1 - x0) * k / 12.0, y0 + (y1 - y0) * k / 12.0) end
+  frames(ui, s, hold)
+  press(ui, s, false)
+  frames(ui, s, 2)
+end
+
+local function drag(ui: cui.Context, s: Screen, x0: float, y0: float, x1: float, y1: float)
+  drag_hold(ui, s, x0, y0, x1, y1, 2)
+end
+
+local function key(ui: cui.Context, s: Screen, k: cui.Key)
+  ui:input_key(k, true)
+  frames(ui, s, 1)
+  ui:input_key(k, false)
+  frames(ui, s, 1)
+end
+
+local function offscreen(): cui.Context
+  const ui = cui.Context.offscreen(640, 480, 1.0, cui.THEME_DARK, cui.ACCENT_ORANGE)
+  theme.set_reduced_motion(ui, true)
+  return ui
+end
+
+-- The middle of row k of the table (1-based, under the 40-point header); rows are 32 points.
+local function row_y(s: Screen, k: integer): float
+  return s.box.y + 40.0 + 16.0 + 32.0 * (k - 1)
+end
+
+local function name_x(s: Screen): float
+  return s.box.x + 110.0
+end
+
+local function chevron_x(s: Screen): float
+  return s.box.x + 30.0
+end
+
+local function message(err: value): string
+  if err is cui.Error then return (err as cui.Error).operation end
+  return err as string
+end
+
+local function order(t: views.Tree<|Node|>): string
+  local out = ""
+  t:walk(function (n: Node, depth: integer) out = out .. depth .. n:name() .. ";" end)
+  return out
+end
+
+function test_tree_of_reads_order_and_kinds(_: test.Context)
+  const s, by = fixture()
+  const t = s.tree
+  test.assert(order(t) == "0README.md;0src;1main.titan;1plugin.lua;1view.titan;0tests;1view_test.titan;",
+              "tree order: " .. order(t))
+  test.assert(t:count() == 7, "count: " .. t:count())
+  test.assert(t:is_branch(by["src"]) and not t:is_branch(by["README.md"]), "kinds")
+  test.assert(t:is_open(by["src"]) and not t:is_selected(by["src"]), "state")
+  const empty = Node.folder { name = "empty", children = {} }
+  const e = views.tree_of({ empty }, children_of)
+  test.assert(e:is_branch(empty) and #e:children(empty) == 0, "an empty Array is a branch")
+  const dup = Node.file("dup")
+  local caught = ""
+  do
+    views.tree_of({ dup, Node.folder { name = "d", children = { dup } } }, children_of)
+  catch
+    caught = message(error)
+  end
+  test.assert(caught == "views.tree_of", "an item twice is refused: " .. caught)
+end
+
+function test_add_add_branch_remove_and_clear(_: test.Context)
+  const t = views.Tree<|Node|>()
+  const a, b, c, dir = Node.file("a"), Node.file("b"), Node.file("c"), Node.folder { name = "dir", children = {} }
+  t:add(a)
+  t:add_branch(dir)
+  t:add(b, dir)
+  test.assert(not t:is_branch(a), "a leaf")
+  t:add(c, a)
+  test.assert(t:is_branch(a) and names(t, a) == "c;", "a leaf that receives a child becomes a branch")
+  test.assert(t:parent(c) == a and t:parent(a) == nil, "parents")
+  test.assert(names(t, nil) == "a;dir;" and names(t, dir) == "b;", "children")
+  local caught = ""
+  do t:add(b) catch caught = message(error) end
+  test.assert(caught == "views.Tree:add", "an item twice: " .. caught)
+  caught = ""
+  do t:add(Node.file("x"), Node.file("nowhere")) catch caught = message(error) end
+  test.assert(caught == "views.Tree:add" and t:count() == 4, "an unknown parent: " .. caught)
+  caught = ""
+  do t:parent(Node.file("ghost")) catch caught = message(error) end
+  test.assert(caught == "views.Tree:parent", "queries refuse unknown items: " .. caught)
+  test.assert(not t:remove(Node.file("ghost")), "removing an unknown item is false")
+  test.assert(t:remove(dir) and t:count() == 2 and not t:contains(b), "a branch leaves with what is under it")
+  t:clear()
+  test.assert(t:count() == 0 and t:cursor() == nil and names(t, nil) == "", "cleared")
+  t:add(b)
+  test.assert(t:count() == 1 and names(t, nil) == "b;", "usable after clear")
+end
+
+function test_drops_are_applied_and_root_is_tracked(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  frames(ui, s, 3)
+  const t = s.tree
+  drag(ui, s, name_x(s), row_y(s, 3), s.box.x + 90.0, row_y(s, 6))
+  test.assert(names(t, by["tests"]) == "view_test.titan;main.titan;", "tests: " .. names(t, by["tests"]))
+  test.assert(t:parent(by["main.titan"]) == by["tests"], "the tree knows the new parent")
+  test.assert(s.checks > 0, "can_drop ran")
+  test.assert(s.log[#s.log] == "moved 1 inside tests", "event: " .. (s.log[#s.log] or "none"))
+  drag(ui, s, name_x(s), row_y(s, 1), s.box.x + 90.0, row_y(s, 7) + 24.0)
+  test.assert(names(t, nil) == "src;tests;README.md;", "first: " .. names(t, nil))
+  drag(ui, s, name_x(s), row_y(s, 1), s.box.x + 90.0, row_y(s, 7) + 24.0)
+  test.assert(names(t, nil) == "tests;README.md;src;", "second: " .. names(t, nil))
+  test.assert(names(t, by["src"]) == "plugin.lua;view.titan;", "src kept its children: " .. names(t, by["src"]))
+  -- appends after the drops land at the real tails
+  t:add(Node.file("z.txt"))
+  t:add(Node.file("y.txt"), by["tests"])
+  test.assert(names(t, nil) == "tests;README.md;src;z.txt;", "append at the top: " .. names(t, nil))
+  test.assert(names(t, by["tests"]) == "view_test.titan;main.titan;y.txt;", "append in tests: " .. names(t, by["tests"]))
+end
+
+function test_emptied_folder_reopens_without_loading_row_and_takes_a_drop(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  const t = s.tree
+  t:add(Node.file("zz"))
+  frames(ui, s, 3)
+  drag(ui, s, name_x(s), row_y(s, 7), s.box.x + 90.0, row_y(s, 2))
+  test.assert(names(t, by["tests"]) == "", "tests emptied: " .. names(t, by["tests"]))
+  move(ui, s, chevron_x(s), row_y(s, 7))
+  press(ui, s, true); press(ui, s, false); frames(ui, s, 2)
+  test.assert(not t:is_open(by["tests"]), "collapsed")
+  press(ui, s, true); press(ui, s, false); frames(ui, s, 3)
+  test.assert(t:is_open(by["tests"]) and not t:is_loading(by["tests"]), "reopened")
+  const below = item_at(ui, s, 8)
+  test.assert(below == "zz", "no loading row under the empty folder: row 8 is " .. below)
+  drag(ui, s, name_x(s), row_y(s, 1), s.box.x + 90.0, row_y(s, 7))
+  test.assert(names(t, by["tests"]) == "README.md;", "dropped into the empty folder: " .. names(t, by["tests"]))
+end
+
+function test_holding_a_drag_over_a_closed_folder_opens_it(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  const t = s.tree
+  t:set_open(by["tests"], false)
+  frames(ui, s, 3)
+  drag_hold(ui, s, name_x(s), row_y(s, 1), s.box.x + 90.0, row_y(s, 6), 50)
+  test.assert(t:is_open(by["tests"]), "the folder opened under the drag")
+  test.assert(names(t, by["tests"]) == "view_test.titan;README.md;", "and took the drop: " .. names(t, by["tests"]))
+end
+
+function test_can_drop_refuses_a_place(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  const t = s.tree
+  s.refuse = "tests"
+  frames(ui, s, 3)
+  drag(ui, s, name_x(s), row_y(s, 1), s.box.x + 90.0, row_y(s, 6))
+  test.assert(s.checks > 0, "asked")
+  test.assert(names(t, by["tests"]) == "view_test.titan;" and names(t, nil) == "README.md;src;tests;",
+              "nothing moved: " .. names(t, nil))
+  s.refuse = ""
+  drag(ui, s, name_x(s), row_y(s, 1), s.box.x + 90.0, row_y(s, 6))
+  test.assert(names(t, by["tests"]) == "view_test.titan;README.md;", "accepted: " .. names(t, by["tests"]))
+end
+
+function test_click_cursor_and_activation_are_distinct(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  frames(ui, s, 3)
+  const t = s.tree
+  const first? = t:cursor()
+  test.assert(first ~= nil and first == by["README.md"], "a tree with items has a cursor: its first item")
+  -- a click on the row that already has the cursor is still a click
+  click(ui, s, name_x(s), row_y(s, 1))
+  test.assert(#s.log == 1 and s.log[1] == "clicked README.md", "same-item click: " .. #s.log .. " " .. (s.log[1] or ""))
+  click(ui, s, name_x(s), row_y(s, 3))
+  test.assert(#s.log == 3 and s.log[2] == "clicked main.titan" and s.log[3] == "cursor main.titan",
+              "a click moves the cursor: " .. (s.log[2] or "") .. "/" .. (s.log[3] or ""))
+  -- a second click right away is a double click: a click and an activation, no cursor event
+  click(ui, s, name_x(s), row_y(s, 3))
+  test.assert(#s.log == 5 and s.log[4] == "clicked main.titan" and s.log[5] == "activated main.titan",
+              "double click: " .. #s.log .. " " .. (s.log[4] or "") .. "/" .. (s.log[5] or ""))
+  -- much later, a click on the same row is a click and nothing else
+  for _ = 1, 3 do ui:frame(function (u: cui.Context) s:build(u) end, 1.0) end
+  click(ui, s, name_x(s), row_y(s, 3))
+  test.assert(#s.log == 6 and s.log[6] == "clicked main.titan", "a slow click: " .. #s.log)
+  -- the keyboard moves the cursor without a click
+  key(ui, s, cui.KEY_DOWN)
+  test.assert(#s.log == 7 and s.log[7] == "cursor plugin.lua", "keyboard: " .. #s.log .. " " .. (s.log[7] or ""))
+  key(ui, s, cui.KEY_ENTER)
+  test.assert(#s.log == 8 and s.log[8] == "activated plugin.lua", "Enter activates: " .. (s.log[#s.log] or ""))
+  -- a Shift click selects a range; it is not reported as a click
+  const before = #s.log
+  ui:input_key(cui.KEY_F9, true, cui.MOD_SHIFT)
+  click(ui, s, name_x(s), row_y(s, 5))
+  ui:input_key(cui.KEY_F9, false, 0)
+  frames(ui, s, 1)
+  for i = before + 1, #s.log do
+    test.assert(s.log[i] ~= "clicked view.titan", "a Shift click is a selection gesture")
+  end
+  const sel = t:selection()
+  test.assert(#sel == 2 and sel[1] == by["plugin.lua"] and sel[2] == by["view.titan"], "the range is selected: " .. #sel)
+end
+
+function test_selection_is_in_tree_order(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  const t = s.tree
+  t:select(by["view_test.titan"], true)
+  t:select(by["README.md"], true)
+  t:select(by["plugin.lua"], true)
+  local sel = t:selection()
+  test.assert(#sel == 3 and sel[1] == by["README.md"] and sel[2] == by["plugin.lua"] and sel[3] == by["view_test.titan"],
+              "tree order, not selection order")
+  t:select(by["plugin.lua"], false)
+  test.assert(not t:is_selected(by["plugin.lua"]) and #t:selection() == 2, "deselected")
+  t:clear_selection()
+  test.assert(#t:selection() == 0, "cleared")
+  -- the primary modifier adds rows to the selection
+  frames(ui, s, 3)
+  click(ui, s, name_x(s), row_y(s, 4))
+  ui:input_key(cui.KEY_F9, true, cui.MOD_PRIMARY)
+  for _ = 1, 3 do ui:frame(function (u: cui.Context) s:build(u) end, 1.0) end
+  click(ui, s, name_x(s), row_y(s, 1))
+  ui:input_key(cui.KEY_F9, false, 0)
+  frames(ui, s, 1)
+  sel = t:selection()
+  test.assert(#sel == 2 and sel[1] == by["README.md"] and sel[2] == by["plugin.lua"], "multi-selection: " .. #sel)
+end
+
+function test_cursor_follows_the_rules_and_never_attaches_to_another_item(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const a, b, c = Node.file("a"), Node.file("b"), Node.file("c")
+  const t = views.Tree<|Node|>()
+  t:add(a); t:add(b); t:add(c)
+  const s = screen_of(t)
+  t:set_cursor(b)
+  frames(ui, s, 2)
+  -- the cursor's item leaves: the next sibling takes it, and a new item does not
+  test.assert(t:remove(b), "removed")
+  const d = Node.file("d")
+  t:add(d)
+  frames(ui, s, 2)
+  const cur? = t:cursor()
+  test.assert(cur ~= nil and cur == c, "the next sibling: " .. (cur ~= nil and cur:name() or "nil"))
+  -- the last of its level: the previous sibling
+  t:set_cursor(d); frames(ui, s, 1)
+  t:remove(d); frames(ui, s, 1)
+  const prev? = t:cursor()
+  test.assert(prev ~= nil and prev == c, "the previous sibling")
+  -- an only child: the parent
+  const dir, kid = Node.folder { name = "dir", children = {} }, Node.file("kid")
+  t:add_branch(dir)
+  t:add(kid, dir)
+  t:set_open(dir, true)
+  t:set_cursor(kid); frames(ui, s, 1)
+  t:remove(kid); frames(ui, s, 1)
+  const up? = t:cursor()
+  test.assert(up ~= nil and up == dir, "the parent")
+  -- emptied: no cursor; refilled: the first item, whatever CUI remembered
+  t:clear()
+  test.assert(t:cursor() == nil and t:count() == 0, "empty")
+  const e, f = Node.file("e"), Node.file("f")
+  t:add(e); t:add(f)
+  frames(ui, s, 2)
+  const again? = t:cursor()
+  test.assert(again ~= nil and again == e, "after a refill the cursor is the first item")
+  test.assert(#s.log == 0, "a cursor the tree moved is not a user event: " .. (s.log[1] or ""))
+end
+
+function test_reveal_set_open_and_set_cursor(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  const t = s.tree
+  t:set_open(by["src"], false)
+  frames(ui, s, 2)
+  test.assert(not t:is_open(by["src"]), "closed")
+  t:reveal(by["plugin.lua"])
+  test.assert(t:is_open(by["src"]), "reveal opens the ancestors")
+  const cur? = t:cursor()
+  test.assert(cur ~= nil and cur == by["plugin.lua"], "and puts the cursor on the item")
+  t:set_open(by["README.md"], true)
+  test.assert(not t:is_open(by["README.md"]), "a leaf does not open")
+  frames(ui, s, 2)
+  t:set_cursor(by["tests"])
+  frames(ui, s, 2)
+  const now? = t:cursor()
+  test.assert(now ~= nil and now == by["tests"], "set_cursor")
+  test.assert(#s.log == 0, "code moving the cursor is not a user event: " .. (s.log[1] or ""))
+end
+
+function test_context_menu_gets_its_item_and_stops_when_it_leaves(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  const t = s.tree
+  frames(ui, s, 3)
+  right_click(ui, s, name_x(s), row_y(s, 4))
+  test.assert(s.menus > 0 and s.menu_for == "plugin.lua", "the menu builder got its item: " .. s.menu_for)
+  const cur? = t:cursor()
+  test.assert(cur ~= nil and cur == by["plugin.lua"], "and the cursor is on it")
+  frames(ui, s, 2)
+  const open = s.menus
+  test.assert(open > 3, "the menu stays open: " .. open)
+  t:remove(by["plugin.lua"])
+  frames(ui, s, 4)
+  test.assert(s.menus == open, "no menu for anything else once its item left: " .. s.menus .. " " .. s.menu_for)
+end
+
+function test_header_sort_and_tree_sort_are_all_or_nothing(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  const t = s.tree
+  local boom = false
+  const by_name = views.Column<|Node|> { title = "Name", width = 196.0,
+    text = function (n: Node): string return n:name() end,
+    less = function (a: Node, b: Node): boolean
+      if boom then raise "comparator failed" end
+      return a:name() < b:name()
+    end }
+  s.columns = { by_name }
+  frames(ui, s, 3)
+  click(ui, s, s.box.x + 60.0, s.box.y + 20.0)
+  local col: views.Column<|Node|>?, desc: boolean = t:sorted_by()
+  test.assert(col == by_name and not desc and names(t, nil) == "README.md;src;tests;", "sorted low to high")
+  for _ = 1, 3 do ui:frame(function (u: cui.Context) s:build(u) end, 1.0) end
+  click(ui, s, s.box.x + 60.0, s.box.y + 20.0)
+  col, desc = t:sorted_by()
+  test.assert(col == by_name and desc and names(t, nil) == "tests;src;README.md;", "reversed: " .. names(t, nil))
+  test.assert(names(t, by["src"]) == "view.titan;plugin.lua;main.titan;", "every level: " .. names(t, by["src"]))
+  -- a header click whose comparator raises: order and indicator stay
+  for _ = 1, 3 do ui:frame(function (u: cui.Context) s:build(u) end, 1.0) end
+  boom = true
+  local caught = ""
+  do click(ui, s, s.box.x + 60.0, s.box.y + 20.0) catch caught = message(error) end
+  boom = false
+  frames(ui, s, 2)
+  col, desc = t:sorted_by()
+  test.assert(caught == "comparator failed", "the comparator's error: " .. caught)
+  test.assert(col == by_name and desc and names(t, nil) == "tests;src;README.md;", "unchanged: " .. names(t, nil))
+  test.assert(names(t, by["src"]) == "view.titan;plugin.lua;main.titan;", "unchanged below")
+  -- Tree:sort: a comparator that raises after some comparisons changes nothing
+  local calls = 0
+  caught = ""
+  do
+    t:sort(function (x: Node, y: Node): boolean
+      calls = calls + 1
+      if calls == 3 then raise "comparator failed" end
+      return x:name() < y:name()
+    end, false)
+  catch
+    caught = message(error)
+  end
+  test.assert(caught == "comparator failed" and names(t, nil) == "tests;src;README.md;", "order kept")
+  local reachable = 0
+  t:walk(function (_: Node, _depth: integer) reachable = reachable + 1 end)
+  test.assert(reachable == t:count(), "every item is reachable: " .. reachable .. " of " .. t:count())
+  -- a comparator cannot change the tree at all
+  caught = ""
+  do
+    t:sort(function (x: Node, y: Node): boolean
+      t:clear()
+      return x:name() < y:name()
+    end, false)
+  catch
+    caught = message(error)
+  end
+  test.assert(caught == "views.Tree:clear" and t:count() == reachable, "a comparator cannot reshape: " .. caught)
+  caught = ""
+  do
+    t:sort(function (x: Node, y: Node): boolean
+      t:select(x, true)
+      return x:name() < y:name()
+    end, false)
+  catch
+    caught = message(error)
+  end
+  test.assert(caught == "views.Tree:select" and #t:selection() == 0, "nor select: " .. caught)
+  t:sort(function (x: Node, y: Node): boolean return x:name() < y:name() end, false)
+  test.assert(names(t, nil) == "README.md;src;tests;" and names(t, by["src"]) == "main.titan;plugin.lua;view.titan;",
+              "sorted: " .. names(t, nil))
+  col, desc = t:sorted_by()
+  test.assert(col == nil, "Tree:sort clears the header's indicator")
+  -- a visitor may select, but not reshape
+  caught = ""
+  local visited = 0
+  do
+    t:walk(function (n: Node, _: integer)
+      visited = visited + 1
+      t:select(n, true)
+      if n == by["view.titan"] then t:remove(n) end
+    end)
+  catch
+    caught = message(error)
+  end
+  test.assert(caught == "views.Tree:remove" and t:contains(by["view.titan"]), "walk: " .. caught)
+  test.assert(#t:selection() == visited, "selecting from a visitor is fine")
+  t:add(Node.file("after.txt"))
+  test.assert(t:count() == 8, "and the tree is not left locked")
+end
+
+function test_builders_and_readers_cannot_change_the_tree(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  const t = s.tree
+  const late = Node.file("late.txt")
+  local attempt = ""
+  s.columns = {
+    views.Column<|Node|> { title = "Name", text = function (n: Node): string
+      if attempt == "text" and n == by["plugin.lua"] then t:add(late, by["src"]) end
+      return n:name()
+    end },
+    views.Column<|Node|> { title = "Kind", cell = function (u: cui.Context, n: Node)
+      controls.text { ui = u, text = "." }
+      if attempt == "cell" and n == by["main.titan"] then t:remove(n) end
+    end } }
+  frames(ui, s, 2)
+  attempt = "text"
+  local caught = ""
+  do frames(ui, s, 1) catch caught = message(error) end
+  test.assert(caught == "views.Tree:add", "a reader cannot change the tree: " .. caught)
+  test.assert(not t:contains(late) and names(t, by["src"]) == "main.titan;plugin.lua;view.titan;", "unchanged")
+  attempt = "cell"
+  caught = ""
+  do frames(ui, s, 1) catch caught = message(error) end
+  test.assert(caught == "views.Tree:remove" and t:contains(by["main.titan"]), "nor a builder: " .. caught)
+  attempt = ""
+  frames(ui, s, 2)
+  test.assert(not ui:is_closed(), "the next frame works")
+  -- a menu builder cannot change view state either
+  right_click(ui, s, name_x(s), row_y(s, 4))
+  test.assert(s.menu_for == "plugin.lua", "menu open")
+  s.columns = { NAME }
+  local refused = ""
+  const opened = s.menus
+  ui:frame(function (u: cui.Context)
+    layout.column { ui = u, id = "box", width = cui.px(260.0), height = cui.FILL, body = function ()
+      t:show { ui = u, id = "files", columns = s.columns, height = cui.FILL,
+        menu = function (_: cui.Context, n: Node) t:set_open(n, true) end }
+    catch
+      refused = message(error)
+    end }
+  end)
+  test.assert(refused == "views.Tree:set_open", "a menu builder: " .. refused .. " " .. opened)
+  t:add(late, by["src"])
+  test.assert(t:contains(late), "and the tree is not left locked")
+end
+
+function test_a_tree_cannot_be_shown_inside_its_own_show(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, _ = fixture()
+  const t = s.tree
+  local nested = false
+  s.columns = { NAME, views.Column<|Node|> { title = "Kind", cell = function (u: cui.Context, _: Node)
+    if nested then t:show(u, "inner", { NAME }) end
+  end } }
+  frames(ui, s, 2)
+  nested = true
+  local caught = ""
+  do frames(ui, s, 1) catch caught = message(error) end
+  test.assert(caught == "views.Tree:show", "nested show: " .. caught)
+  nested = false
+  caught = ""
+  do
+    t:walk(function (_: Node, _depth: integer) t:show(ui, "inner", { NAME }) end)
+  catch
+    caught = message(error)
+  end
+  test.assert(caught == "views.Tree:show", "show from a visitor: " .. caught)
+  frames(ui, s, 2)
+  test.assert(not ui:is_closed(), "the context is fine")
+end
+
+function test_lazy_requests(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const a = Node.folder { name = "a", children = {} }
+  const b = Node.folder { name = "b", children = {} }
+  const c = Node.folder { name = "c", children = {} }
+  const d = Node.folder { name = "d", children = {} }
+  const kid = Node.file("kid.txt")
+  local loads = 0
+  const requests: {views.Load<|Node|>} = {}
+  const lazy = views.lazy_tree<|Node|>({ a, b, c, d }, is_folder)
+  const s = screen_of(lazy)
+  frames(ui, s, 2)
+  -- opened from code and by a click before any loader exists: the loading rows wait for one
+  lazy:set_open(a, true)
+  frames(ui, s, 2)
+  move(ui, s, chevron_x(s), row_y(s, 5))
+  press(ui, s, true); press(ui, s, false); frames(ui, s, 2)
+  test.assert(lazy:is_open(a) and lazy:is_open(d) and not lazy:is_loading(a), "open, nobody asked yet")
+  lazy:set_loader(function (request: views.Load<|Node|>): {Node}?
+    loads = loads + 1
+    requests[#requests + 1] = request
+    if request.parent == a then return { kid } end
+    if request.parent == d then return {} end
+    if request.parent == c then raise "disk on fire" end
+    return nil
+  end)
+  frames(ui, s, 2)
+  test.assert(loads == 2 and names(lazy, a) == "kid.txt;" and not lazy:is_loading(a), "a loaded: " .. loads)
+  test.assert(names(lazy, d) == "" and not lazy:is_loading(d) and lazy:is_open(d), "d loaded, empty")
+  frames(ui, s, 3)
+  test.assert(loads == 2, "and never again")
+  -- b (row 3, under a and kid.txt): opened by a click on its chevron, pending until its request finishes
+  move(ui, s, chevron_x(s), row_y(s, 3))
+  press(ui, s, true); press(ui, s, false); frames(ui, s, 2)
+  test.assert(loads == 3 and lazy:is_loading(b), "b pending: " .. loads)
+  local refused = ""
+  do lazy:add(Node.file("early.txt"), b) catch refused = message(error) end
+  test.assert(refused == "views.Tree:add", "nothing is added under a branch that is not loaded: " .. refused)
+  refused = ""
+  do lazy:move({ kid }, views.Drop<|Node|>.inside(b)) catch refused = message(error) end
+  test.assert(refused == "views.Tree:move" and names(lazy, a) == "kid.txt;", "nor moved into it: " .. refused)
+  const first = requests[3]
+  -- a refresh makes the first request stale: its late result changes nothing
+  lazy:unload(b)
+  lazy:set_open(b, true)
+  frames(ui, s, 2)
+  test.assert(loads == 4 and lazy:is_loading(b), "asked again")
+  test.assert(not first:is_current() and not first:finish({ Node.file("stale.txt") }), "the stale result is refused")
+  test.assert(names(lazy, b) == "" and lazy:is_loading(b), "b still waits for the second request")
+  test.assert(requests[4]:is_current() and requests[4]:finish({ Node.file("late.txt") }), "the current request finishes")
+  frames(ui, s, 1)
+  test.assert(not lazy:is_loading(b) and names(lazy, b) == "late.txt;", "b completed: " .. names(lazy, b))
+  test.assert(not requests[4]:finish({}), "a request finishes once")
+  -- c: the loader raises; the branch closes and can be asked again
+  lazy:set_open(c, true)
+  local caught = ""
+  do frames(ui, s, 1) catch caught = message(error) end
+  test.assert(caught == "disk on fire", "loader error: " .. caught)
+  test.assert(not lazy:is_open(c) and not lazy:is_loading(c), "c closed, no loading row")
+  frames(ui, s, 2)
+  test.assert(loads == 5, "not asked again until it is opened: " .. loads)
+  -- a drop inside a branch that is not loaded is refused (c is row 5: a, kid.txt, b, late.txt, c)
+  drag(ui, s, name_x(s), row_y(s, 2), s.box.x + 90.0, row_y(s, 5))
+  test.assert(names(lazy, a) == "kid.txt;" and lazy:parent(kid) == a and loads == 5, "no drop into c")
+  -- an aborted request asks the question again
+  lazy:unload(b)
+  lazy:set_open(b, true)
+  frames(ui, s, 1)
+  test.assert(loads == 6 and requests[6]:abort() and not lazy:is_open(b) and not lazy:is_loading(b), "aborted")
+  test.assert(not requests[6]:abort(), "once")
+  -- a removed branch: its request is stale, also when the item comes back
+  lazy:set_open(b, true)
+  frames(ui, s, 1)
+  const gone = requests[#requests]
+  test.assert(gone:is_current(), "pending")
+  lazy:remove(b)
+  lazy:add(b)
+  test.assert(not gone:is_current() and not gone:finish({ kid }), "a request does not survive its branch leaving")
+end
+
+function test_a_loader_error_closes_every_branch_asked_with_it(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const x = Node.folder { name = "x", children = {} }
+  const y = Node.folder { name = "y", children = {} }
+  local loads = 0
+  local fail_x = true
+  const lazy = views.lazy_tree<|Node|>({ x, y }, is_folder, function (request: views.Load<|Node|>): {Node}?
+    loads = loads + 1
+    if request.parent == x and fail_x then raise "x failed" end
+    return { Node.file(request.parent:name() .. ".txt") }
+  end)
+  const s = screen_of(lazy)
+  frames(ui, s, 2)
+  lazy:set_open(x, true)
+  lazy:set_open(y, true)
+  local caught = ""
+  do frames(ui, s, 1) catch caught = message(error) end
+  test.assert(caught == "x failed" and loads == 1, "the first error, and no later loader ran: " .. loads)
+  test.assert(not lazy:is_open(x) and not lazy:is_open(y) and not lazy:is_loading(y), "both closed")
+  frames(ui, s, 2)
+  test.assert(loads == 1, "nothing asked while closed")
+  fail_x = false
+  lazy:set_open(y, true)
+  lazy:set_open(x, true)
+  frames(ui, s, 2)
+  test.assert(loads == 3 and names(lazy, x) == "x.txt;" and names(lazy, y) == "y.txt;", "retried: " .. loads)
+end
+
+function test_set_children_and_move_are_checked_first(_: test.Context)
+  const lib = Node.folder { name = "lib", children = { Node.file("deep.titan") } }
+  const main = Node.file("main.titan")
+  const src = Node.folder { name = "src", children = { lib, main } }
+  const readme = Node.file("README.md")
+  const tests = Node.folder { name = "tests", children = {} }
+  const t = views.tree_of({ readme, src, tests }, children_of)
+  const fresh = Node.file("fresh.txt")
+  local caught = ""
+  do t:set_children(src, { main, fresh, readme }) catch caught = message(error) end
+  test.assert(caught == "views.Tree:set_children", "an item from elsewhere is refused: " .. caught)
+  test.assert(names(t, src) == "lib;main.titan;" and not t:contains(fresh), "and nothing changed")
+  caught = ""
+  do t:set_children(src, { fresh, fresh }) catch caught = message(error) end
+  test.assert(caught == "views.Tree:set_children" and not t:contains(fresh), "a duplicate is refused: " .. caught)
+  t:set_children(src, { fresh, lib })
+  test.assert(names(t, src) == "fresh.txt;lib;" and not t:contains(main), "replaced: " .. names(t, src))
+  test.assert(names(t, lib) == "deep.titan;", "a kept child keeps what is under it")
+  test.assert(not t:move({ src }, views.Drop<|Node|>.inside(src)), "nothing moves into itself")
+  test.assert(not t:move({ src }, views.Drop<|Node|>.after(fresh)), "or under itself")
+  test.assert(not t:move({}, views.Drop<|Node|>.after(fresh)), "an empty move is false")
+  caught = ""
+  do t:move({ Node.file("ghost") }, views.Drop<|Node|>.after(fresh)) catch caught = message(error) end
+  test.assert(caught == "views.Tree:move", "an unknown item raises: " .. caught)
+  test.assert(t:move({ lib, readme, fresh }, views.Drop<|Node|>.inside(tests)), "moved")
+  test.assert(names(t, tests) == "README.md;fresh.txt;lib;", "in tree order: " .. names(t, tests))
+  test.assert(names(t, nil) == "src;tests;" and names(t, src) == "", "top: " .. names(t, nil))
+  test.assert(t:is_open(tests), "the destination opens")
+  test.assert(t:move({ lib }, views.Drop<|Node|>.before(readme)), "before")
+  test.assert(t:move({ src }, views.Drop<|Node|>.after(lib)), "after")
+  test.assert(names(t, tests) == "lib;src;README.md;fresh.txt;" and names(t, nil) == "tests;", "relinked: " .. names(t, tests))
+  t:add(Node.file("last"), tests)
+  test.assert(names(t, tests) == "lib;src;README.md;fresh.txt;last;", "the tail followed: " .. names(t, tests))
+end
+
+function test_wide_deep_and_churning_trees(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  -- wide: appends do not scan the siblings
+  const t = views.Tree<|Node|>()
+  const root = Node.file("root")
+  t:add_branch(root)
+  for i = 1, 20000 do t:add(Node.file("k" .. i), root) end
+  test.assert(t:count() == 20001, "wide")
+  -- deep: built and removed without recursion
+  local parent = root
+  for i = 1, 20000 do
+    const n = Node.file("d" .. i)
+    t:add(n, parent)
+    parent = n
+  end
+  test.assert(t:count() == 40001, "deep")
+  local depth = 0
+  t:walk(function (_: Node, level: integer) if level > depth then depth = level end end)
+  test.assert(depth == 20000, "walked without recursion: " .. depth)
+  test.assert(t:remove(root) and t:count() == 0, "removed in one go")
+  -- churn: retired slots are reclaimed, and the tree stays itself
+  const u = views.Tree<|Node|>()
+  const s = screen_of(u)
+  const keep: {Node} = {}
+  for i = 1, 300 do
+    const n = Node.file("n" .. i)
+    u:add(n)
+    if i % 4 == 0 then keep[#keep + 1] = n end
+  end
+  u:set_cursor(keep[5])
+  u:select(keep[7], true)
+  frames(ui, s, 2)
+  const all = u:children(nil)
+  for i = 1, #all do
+    if i % 4 ~= 0 then u:remove(all[i]) end
+  end
+  frames(ui, s, 3)
+  test.assert(u:count() == 75, "count: " .. u:count())
+  const cur? = u:cursor()
+  test.assert(cur ~= nil and cur == keep[5], "the cursor stayed with its item through the repack")
+  const sel = u:selection()
+  test.assert(#sel == 1 and sel[1] == keep[7], "and the selection")
+  const after = u:children(nil)
+  for i = 1, #after do test.assert(after[i] == keep[i], "order kept at " .. i) end
+  u:add(Node.file("tail"))
+  frames(ui, s, 2)
+  test.assert(u:count() == 76 and #s.log == 0, "still usable, no stray event: " .. (s.log[1] or ""))
+end
+
+function test_caught_errors_leave_no_scope_open(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  frames(ui, s, 2)
+  local boom = true
+  const cols: {views.Column<|Node|>} = { NAME, views.Column<|Node|> { title = "Kind", cell = function (u: cui.Context, n: Node)
+    -- leaves a pair scope open, then raises
+    layout.begin_row { ui = u }
+    if boom and n == by["plugin.lua"] then raise "cell failed" end
+    layout.end_row(u)
+  end } }
+  -- a hand-written frame that catches the error and goes on
+  local caught = ""
+  ui:begin_frame(1.0 / 60.0)
+  do
+    s.tree:show { ui = ui, id = "files", columns = cols, height = cui.px(300.0) }
+  catch
+    caught = message(error)
+  end
+  ui:end_frame()
+  test.assert(caught == "cell failed", "the cell's error: " .. caught)
+  boom = false
+  ui:begin_frame(1.0 / 60.0)
+  s.tree:show { ui = ui, id = "files", columns = cols, height = cui.px(300.0) }
+  ui:end_frame()
+  test.assert(not ui:is_closed(), "the context is not broken")
+  s.tree:add(Node.file("later"))
+  test.assert(s.tree:count() == 8, "and the tree is not locked")
+end
+
+local const STRINGS: {views.Column<|string|>} = {
+  views.Column<|string|> { title = "Name", text = function (x: string): string return x end } }
+
+-- Shows a tree of strings in a box; the menu builder writes its item to `which[1]`.
+local function strings_view(t: views.Tree<|string|>, which: {string}, box: {cui.Rect}): function (cui.Context)
+  return function (u: cui.Context)
+    layout.column { ui = u, id = "box", width = cui.px(260.0), height = cui.FILL, body = function ()
+      t:show { ui = u, id = "files", columns = STRINGS, height = cui.FILL, menu = function (v: cui.Context, n: string)
+        which[1] = n
+        overlay.menu_item { ui = v, label = "Rename " .. n }
+      end }
+    end }
+    box[1] = u:rect_of(u:make_id("box"))
+  end
+end
+
+local function open_menu(ui: cui.Context, draw: function (cui.Context), box: {cui.Rect}, row: integer)
+  ui:input_mouse_move(box[1].x + 110.0, box[1].y + 40.0 + 16.0 + 32.0 * (row - 1))
+  ui:frame(draw)
+  ui:input_mouse_button(cui.MOUSE_RIGHT, true)
+  ui:frame(draw)
+  ui:input_mouse_button(cui.MOUSE_RIGHT, false)
+  ui:frame(draw)
+end
+
+function test_clearing_a_tree_resets_every_presentation(_: test.Context)
+  const one = offscreen()
+  defer one:close()
+  const two = offscreen()
+  defer two:close()
+  const t = views.Tree<|string|>()
+  t:add("parent")
+  t:add("old")
+  const which: {string} = { "none" }
+  const box: {cui.Rect} = { cui.Rect(0.0, 0.0, 0.0, 0.0) }
+  const draw = strings_view(t, which, box)
+  for _ = 1, 3 do one:frame(draw) end
+  open_menu(one, draw, box, 2)
+  test.assert(which[1] == "old", "the menu opened for old: " .. which[1])
+  t:clear()
+  t:add("new parent")
+  t:add("unrelated")
+  -- the other presentation is drawn first, then the one whose menu was open
+  two:frame(draw)
+  which[1] = "none"
+  one:frame(draw)
+  one:frame(draw)
+  test.assert(which[1] == "none", "the open menu does not move to another item: " .. which[1])
+  open_menu(one, draw, box, 2)
+  test.assert(which[1] == "unrelated", "a new right click opens one for the item under it: " .. which[1])
+end
+
+-- 200 items; right click i5 (row 5); remove 129 others so that a repack renumbers the slots.
+local function churned_menu(contexts: integer): string
+  const one = offscreen()
+  defer one:close()
+  const two = offscreen()
+  defer two:close()
+  const t = views.Tree<|string|>()
+  for i = 1, 200 do t:add("i" .. i) end
+  const which: {string} = { "none" }
+  const box: {cui.Rect} = { cui.Rect(0.0, 0.0, 0.0, 0.0) }
+  const draw = strings_view(t, which, box)
+  for _ = 1, 3 do one:frame(draw) end
+  open_menu(one, draw, box, 5)
+  test.assert(which[1] == "i5", "the menu opened for i5: " .. which[1])
+  one:frame(draw)
+  for i = 1, 130 do
+    if i ~= 5 then t:remove("i" .. i) end
+  end
+  if contexts == 2 then two:frame(draw) end
+  which[1] = "none"
+  one:frame(draw)
+  one:frame(draw)
+  return which[1]
+end
+
+function test_repacking_a_tree_resets_every_presentation(_: test.Context)
+  const alone = churned_menu(1)
+  test.assert(alone == "none", "one context: no menu crosses the repack: " .. alone)
+  const shared = churned_menu(2)
+  test.assert(shared == "none", "two contexts, the other drawn first: " .. shared)
+end
+
+-- 200 items; drag i5 (row 5) a little down; while the button is held remove 129 others, then
+-- release. Before the release another context (button up) shows the tree `others` times.
+-- Returns the items the drop moved, joined.
+local function churned_drag(others: integer): string
+  const one = offscreen()
+  defer one:close()
+  const two = offscreen()
+  defer two:close()
+  const t = views.Tree<|string|>()
+  for i = 1, 200 do t:add("i" .. i) end
+  local moved = ""
+  const box: {cui.Rect} = { cui.Rect(0.0, 0.0, 0.0, 0.0) }
+  const draw = function (u: cui.Context)
+    layout.column { ui = u, id = "box", width = cui.px(260.0), height = cui.FILL, body = function ()
+      const ev = t:show { ui = u, id = "files", columns = STRINGS, height = cui.FILL, draggable = true }
+      const mv? = ev.moved
+      if mv ~= nil then
+        for i = 1, #mv.items do moved = moved .. mv.items[i] .. ";" end
+      end
+    end }
+    box[1] = u:rect_of(u:make_id("box"))
+  end
+  for _ = 1, 3 do one:frame(draw) end
+  const x, y = box[1].x + 110.0, box[1].y + 40.0 + 16.0 + 32.0 * 4.0
+  one:input_mouse_move(x, y)
+  one:frame(draw)
+  one:input_mouse_button(cui.MOUSE_LEFT, true)
+  one:frame(draw)
+  for k = 1, 6 do
+    one:input_mouse_move(x, y + 8.0 * k)
+    one:frame(draw)
+  end
+  for i = 1, 130 do
+    if i ~= 5 then t:remove("i" .. i) end
+  end
+  one:frame(draw)
+  for _ = 1, others do two:frame(draw) end
+  one:input_mouse_button(cui.MOUSE_LEFT, false)
+  one:frame(draw)
+  one:frame(draw)
+  test.assert(t:count() == 71, "count: " .. t:count())
+  return moved
+end
+
+function test_a_drag_never_crosses_a_repack(_: test.Context)
+  const alone = churned_drag(0)
+  test.assert(alone == "i5;", "the repack waits for the release and the drag lands its item: " .. alone)
+  const shared = churned_drag(1)
+  test.assert(shared == "", "a repack while another context shows the tree ends the drag; nothing else moves: " .. shared)
+end
+
+function test_classifiers_cannot_change_the_tree(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  local held: views.Tree<|Node|>? = nil
+  local mode = ""
+  const other = Node.folder { name = "other", children = {} }
+  const root = Node.folder { name = "root", children = {} }
+  const t = views.lazy_tree<|Node|>({ root, other }, function (n: Node): boolean
+    const h? = held
+    if h ~= nil then
+      if mode == "clear" then h:clear()
+      elseif mode == "select" then h:select(root, true)
+      elseif mode == "set_loader" then h:set_loader(function (_: views.Load<|Node|>): {Node}? return nil end)
+      end
+    end
+    return is_folder(n)
+  end)
+  held = t
+  -- set_children
+  mode = "clear"
+  local caught = ""
+  do t:set_children(root, { Node.file("a") }) catch caught = message(error) end
+  test.assert(caught == "views.Tree:clear", "set_children: " .. caught)
+  test.assert(t:count() == 2 and names(t, root) == "" and t:contains(root), "nothing changed")
+  mode = ""
+  t:set_children(root, { Node.file("a") })
+  test.assert(names(t, root) == "a;", "and it can be retried")
+  -- add
+  const modes: {string} = { "clear", "select", "set_loader" }
+  for i = 1, #modes do
+    const m = modes[i]
+    mode = m
+    caught = ""
+    do t:add(Node.file("b"), root) catch caught = message(error) end
+    const want = m == "clear" and "views.Tree:clear" or m == "select" and "views.Tree:select" or "views.Tree:set_loader"
+    test.assert(caught == want, "add, " .. m .. ": " .. caught)
+    test.assert(t:count() == 3 and names(t, root) == "a;" and not t:is_selected(root), "nothing changed")
+  end
+  mode = ""
+  t:add(Node.file("b"), root)
+  test.assert(names(t, root) == "a;b;", "retried")
+  -- an asynchronous finish
+  const requests: {views.Load<|Node|>} = {}
+  t:set_loader(function (request: views.Load<|Node|>): {Node}?
+    requests[#requests + 1] = request
+    return nil
+  end)
+  const s = screen_of(t)
+  t:set_open(other, true)
+  frames(ui, s, 2)
+  test.assert(#requests == 1 and t:is_loading(other), "pending")
+  mode = "clear"
+  caught = ""
+  do requests[1]:finish({ Node.file("k") }) catch caught = message(error) end
+  test.assert(caught == "views.Tree:clear", "finish: " .. caught)
+  test.assert(requests[1]:is_current() and t:is_loading(other) and names(t, other) == "" and t:count() == 4,
+              "the request is intact")
+  mode = ""
+  test.assert(requests[1]:finish({ Node.file("k") }) and names(t, other) == "k;" and not t:is_loading(other), "retried")
+end
+
+function test_set_loader_is_refused_while_the_tree_is_busy(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, _ = fixture()
+  const t = s.tree
+  const loader = function (_: views.Load<|Node|>): {Node}? return nil end
+  local inside = false
+  s.columns = { NAME, views.Column<|Node|> { title = "Kind", cell = function (_ui: cui.Context, _n: Node)
+    if inside then t:set_loader(loader) end
+  end } }
+  frames(ui, s, 2)
+  inside = true
+  local caught = ""
+  do frames(ui, s, 1) catch caught = message(error) end
+  test.assert(caught == "views.Tree:set_loader", "inside show: " .. caught)
+  inside = false
+  caught = ""
+  do
+    t:sort(function (x: Node, y: Node): boolean
+      t:set_loader(loader)
+      return x:name() < y:name()
+    end, false)
+  catch
+    caught = message(error)
+  end
+  test.assert(caught == "views.Tree:set_loader", "inside a comparator: " .. caught)
+  caught = ""
+  do t:walk(function (_: Node, _depth: integer) t:set_loader(loader) end) catch caught = message(error) end
+  test.assert(caught == "views.Tree:set_loader", "inside a visitor: " .. caught)
+  t:set_loader(loader)
+  frames(ui, s, 1)
+  test.assert(not ui:is_closed(), "allowed when idle")
+end
+
+-- While a.txt is dragged, typing `*` opens every top-level branch; the ghost's label (the second
+-- time a.txt is named in the frame, after its row) raises in the table's end, after CUI wrote the
+-- loading flags back and before the requests reach the tree.
+local function fail_in_the_table_end(ui: cui.Context, s: Screen, a: Node): string
+  s.columns = {
+    views.Column<|Node|> { title = "Name", width = 160.0, text = function (n: Node): string
+      if n == a then
+        s.calls = s.calls + 1
+        if s.boom and s.calls == 2 then raise "label failed" end
+      end
+      return n:name()
+    end } }
+  frames(ui, s, 3)
+  move(ui, s, name_x(s), row_y(s, 1))
+  press(ui, s, true)
+  for k = 1, 8 do move(ui, s, name_x(s), row_y(s, 1) + 6.0 * k) end
+  s.boom = true
+  ui:input_text("*")
+  local caught = ""
+  do frames(ui, s, 1) catch caught = message(error) end
+  s.boom = false
+  key(ui, s, cui.KEY_ESCAPE)
+  press(ui, s, false)
+  frames(ui, s, 3)
+  return caught
+end
+
+function test_a_failed_show_leaves_no_branch_loading(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  -- an empty folder whose children are known
+  const a, box, zz = Node.file("a.txt"), Node.folder { name = "box", children = {} }, Node.file("zz")
+  const t = views.Tree<|Node|>()
+  t:add(a)
+  t:add_branch(box)
+  t:add(zz)
+  const s = screen_of(t)
+  const caught = fail_in_the_table_end(ui, s, a)
+  test.assert(caught == "label failed", "the label's error: " .. caught)
+  test.assert(t:is_open(box), "`*` opened the folder")
+  const below = item_at(ui, s, 3)
+  test.assert(below == "zz", "no loading row stays under it: row 3 is " .. below)
+  -- a lazy branch nobody asked for yet: asked once at the next show
+  const a2, dir, zz2 = Node.file("a.txt"), Node.folder { name = "dir", children = {} }, Node.file("zz")
+  local loads = 0
+  const lazy = views.lazy_tree<|Node|>({ a2, dir, zz2 }, is_folder, function (_: views.Load<|Node|>): {Node}?
+    loads = loads + 1
+    return { Node.file("kid") }
+  end)
+  const s2 = screen_of(lazy)
+  const caught2 = fail_in_the_table_end(ui, s2, a2)
+  test.assert(caught2 == "label failed", "the label's error again: " .. caught2)
+  test.assert(loads == 1 and names(lazy, dir) == "kid;" and not lazy:is_loading(dir), "loaded once: " .. loads)
+  frames(ui, s2, 3)
+  test.assert(loads == 1, "and never again: " .. loads)
+end
+
+local const FLOATS: {views.Column<|float|>} = {
+  views.Column<|float|> { title = "N", text = function (x: float): string return "" .. x end } }
+
+local function show_floats(ui: cui.Context, t: views.Tree<|float|>)
+  ui:frame(function (u: cui.Context)
+    layout.column { ui = u, id = "box", width = cui.px(260.0), height = cui.FILL, body = function ()
+      t:show { ui = u, id = "floats", columns = FLOATS, height = cui.FILL }
+    end }
+  end)
+end
+
+function test_nil_and_nan_are_refused_before_anything_changes(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const nan = 0.0 / 0.0
+  const t = views.Tree<|float|>()
+  t:add(1.0)
+  local caught = ""
+  do t:add(nan, 1.0) catch caught = message(error) end
+  test.assert(caught == "views.Tree:add", "NaN under a leaf: " .. caught)
+  test.assert(not t:is_branch(1.0) and t:count() == 1, "the parent stays a leaf")
+  caught = ""
+  do t:add(nan) catch caught = message(error) end
+  test.assert(caught == "views.Tree:add" and t:count() == 1, "NaN at the top: " .. caught)
+  caught = ""
+  do t:set_children(1.0, { 2.0, nan }) catch caught = message(error) end
+  test.assert(caught == "views.Tree:set_children" and not t:contains(2.0) and not t:is_branch(1.0),
+              "set_children with NaN: " .. caught)
+  caught = ""
+  do views.tree_of<|float|>({ 1.0, nan }, function (_: float): {float}? return nil end) catch caught = message(error) end
+  test.assert(caught == "views.tree_of", "tree_of with NaN: " .. caught)
+  caught = ""
+  do views.lazy_tree<|float|>({ 3.0, nan }, function (_: float): boolean return false end) catch caught = message(error) end
+  test.assert(caught == "views.lazy_tree", "lazy_tree with NaN: " .. caught)
+  -- the tree works on, through enough churn to repack it: no slot was left behind
+  t:add(2.0, 1.0)
+  for i = 1, 100 do
+    t:add(100.0 + i)
+    t:remove(100.0 + i)
+  end
+  for _ = 1, 3 do show_floats(ui, t) end
+  local seen = ""
+  t:walk(function (x: float, depth: integer) seen = seen .. depth .. ":" .. x .. ";" end)
+  test.assert(seen == "0:1.0;1:2.0;" and t:count() == 2 and t:parent(2.0) == 1.0, "after the repack: " .. seen)
+  -- a request answered with NaN stays current
+  const requests: {views.Load<|float|>} = {}
+  const lazy = views.lazy_tree<|float|>({ 10.0 }, function (x: float): boolean return x >= 10.0 end,
+    function (r: views.Load<|float|>): {float}?
+      requests[#requests + 1] = r
+      return nil
+    end)
+  lazy:set_open(10.0, true)
+  for _ = 1, 2 do show_floats(ui, lazy) end
+  test.assert(#requests == 1 and lazy:is_loading(10.0), "pending")
+  caught = ""
+  do requests[1]:finish({ 1.0, nan }) catch caught = message(error) end
+  test.assert(caught == "views.Load:finish" and requests[1]:is_current() and lazy:is_loading(10.0)
+              and not lazy:contains(1.0), "finish with NaN: " .. caught)
+  test.assert(requests[1]:finish({ 1.0 }) and lazy:parent(1.0) == 10.0, "then finished")
+  -- nil is a value of `Tree<|value|>`, never an item
+  const v = views.Tree<|value|>()
+  v:add("a")
+  caught = ""
+  do v:add(nil, "a") catch caught = message(error) end
+  test.assert(caught == "views.Tree:add" and not v:is_branch("a") and v:count() == 1, "nil under a leaf: " .. caught)
+  caught = ""
+  do v:add_branch(nil) catch caught = message(error) end
+  test.assert(caught == "views.Tree:add_branch" and v:count() == 1, "nil at the top: " .. caught)
+  const holed: {value} = { "b" }
+  holed[3] = "c"
+  caught = ""
+  do v:set_children("a", holed) catch caught = message(error) end
+  test.assert(caught == "views.Tree:set_children" and not v:is_branch("a"), "a nil child: " .. caught)
+  v:set_children("a", { false, 0 })
+  local kids = ""
+  v:walk(function (x: value, depth: integer)
+    if depth > 0 then kids = kids .. (x == false and "false" or x == 0 and "0" or "?") .. ";" end
+  end)
+  test.assert(kids == "false;0;", "false and 0 are items: " .. kids)
+end
+
+function test_overlapping_walks_hold_the_shape_until_the_last_one_ends(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const t = views.Tree<|string|>()
+  t:add("only")
+  const ready_a, wait_a, close_ready_a = async.channel<|integer|>(1)
+  defer close_ready_a()
+  const go_a, gate_a, close_go_a = async.channel<|integer|>(1)
+  defer close_go_a()
+  const ready_b, wait_b, close_ready_b = async.channel<|integer|>(1)
+  defer close_ready_b()
+  const go_b, gate_b, close_go_b = async.channel<|integer|>(1)
+  defer close_go_b()
+  const a = async.run(function (): integer
+    t:walk(function (_: string, _depth: integer)
+      ready_a(1)
+      gate_a()
+    end)
+    return 1
+  end)
+  wait_a()
+  const b = async.run(function (): integer
+    t:walk(function (_: string, _depth: integer)
+      ready_b(1)
+      gate_b()
+    end)
+    return 2
+  end)
+  wait_b()
+  -- the first walk ends while the second one waits in its visitor
+  go_a(1)
+  const done_a, result_a? = async.join(a):has_succeeded()
+  test.assert(done_a and result_a == 1, "walk A ended")
+  local caught = ""
+  do t:remove("only") catch caught = message(error) end
+  test.assert(caught == "views.Tree:remove" and t:contains("only"), "remove while B walks: " .. caught)
+  caught = ""
+  do t:add("x") catch caught = message(error) end
+  test.assert(caught == "views.Tree:add" and t:count() == 1, "add while B walks: " .. caught)
+  caught = ""
+  do t:sort(function (x: string, y: string): boolean return x < y end, false) catch caught = message(error) end
+  test.assert(caught == "views.Tree:sort", "sort while B walks: " .. caught)
+  caught = ""
+  do t:set_loader(function (_: views.Load<|string|>): {string}? return nil end) catch caught = message(error) end
+  test.assert(caught == "views.Tree:set_loader", "set_loader while B walks: " .. caught)
+  caught = ""
+  do ui:frame(function (u: cui.Context) t:show(u, "t", STRINGS) end) catch caught = message(error) end
+  test.assert(caught == "views.Tree:show", "show while B walks: " .. caught)
+  t:select("only", true)
+  test.assert(t:is_selected("only"), "view state may change during a walk")
+  go_b(1)
+  const done_b, result_b? = async.join(b):has_succeeded()
+  test.assert(done_b and result_b == 2, "walk B ended")
+  test.assert(t:remove("only") and t:count() == 0, "the last walk ended: the tree changes again")
+  t:add("new")
+  test.assert(t:count() == 1, "and stays usable")
+end
+
+-- A tree of strings in a box: its events go to `log`, every item built goes to `built`, and
+-- `first` is the first row built in the last frame.
+local record Strings
+  const tree: views.Tree<|string|>
+  columns: {views.Column<|string|>}
+  const log: {string}
+  const built: {string: boolean}
+  box: cui.Rect
+  first: string
+  rows: integer
+end
+
+local function strings_of(t: views.Tree<|string|>): Strings
+  const s: Strings = { tree = t, columns = {}, log = {}, built = {}, box = cui.Rect(0.0, 0.0, 0.0, 0.0),
+                       first = "", rows = 0 }
+  s.columns = { views.Column<|string|> { title = "Name", width = 196.0, text = function (x: string): string
+    if s.rows == 0 then s.first = x end
+    s.rows = s.rows + 1
+    s.built[x] = true
+    return x
+  end } }
+  return s
+end
+
+local function Strings:frame(ui: cui.Context, dt: float)
+  self.rows = 0
+  ui:frame(function (u: cui.Context)
+    layout.column { ui = u, id = "box", width = cui.px(260.0), height = cui.FILL, body = function ()
+      const ev = self.tree:show { ui = u, id = "files", columns = self.columns, height = cui.FILL }
+      const hit? = ev.clicked
+      if hit ~= nil then self.log[#self.log + 1] = "clicked " .. hit end
+      const cur? = ev.cursor_moved
+      if cur ~= nil then self.log[#self.log + 1] = "cursor " .. cur end
+    end }
+    self.box = u:rect_of(u:make_id("box"))
+  end, dt)
+end
+
+local function Strings:click(ui: cui.Context, row: integer)
+  ui:input_mouse_move(self.box.x + 110.0, self.box.y + 40.0 + 16.0 + 32.0 * (row - 1))
+  self:frame(ui, 1.0)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  self:frame(ui, 1.0 / 60.0)
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  self:frame(ui, 1.0 / 60.0)
+end
+
+-- 30 items, f1 to f30, in a window of about seven rows.
+local function churning(): (views.Tree<|string|>, Strings, cui.Context)
+  const t = views.Tree<|string|>()
+  for i = 1, 30 do t:add("f" .. i) end
+  const ui = cui.Context.offscreen(640, 300, 1.0, cui.THEME_DARK, cui.ACCENT_ORANGE)
+  theme.set_reduced_motion(ui, true)
+  return t, strings_of(t), ui
+end
+
+-- The last item is replaced 70 times, five per frame: the retired slots come to outnumber the
+-- items and a repack renumbers them.
+local function churn(ui: cui.Context, s: Strings)
+  local last = "f30"
+  for k = 1, 70 do
+    s.tree:remove(last)
+    last = "g" .. k
+    s.tree:add(last)
+    if k % 5 == 0 then s:frame(ui, 1.0 / 60.0) end
+  end
+  test.assert(s.tree:count() == 30, "count: " .. s.tree:count())
+end
+
+function test_a_repack_keeps_the_scrolling_of_the_only_presentation(_: test.Context)
+  const _, s, ui = churning()
+  defer ui:close()
+  for _ = 1, 3 do s:frame(ui, 1.0 / 60.0) end
+  ui:input_mouse_move(100.0, 150.0)
+  s:frame(ui, 1.0 / 60.0)
+  for _ = 1, 6 do
+    ui:input_scroll(0.0, -120.0)
+    s:frame(ui, 1.0 / 60.0)
+  end
+  for _ = 1, 30 do s:frame(ui, 1.0 / 60.0) end
+  const top = s.first
+  test.assert(top ~= "f1" and top ~= "", "the user scrolled: " .. top)
+  churn(ui, s)
+  for _ = 1, 5 do s:frame(ui, 1.0 / 60.0) end
+  test.assert(s.first == top, "the view stays where the user left it: " .. s.first .. ", was " .. top)
+end
+
+function test_keys_and_clicks_reach_the_right_items_after_a_repack(_: test.Context)
+  const _, s, ui = churning()
+  defer ui:close()
+  for _ = 1, 3 do s:frame(ui, 1.0 / 60.0) end
+  s:click(ui, 3)
+  test.assert(s.log[#s.log] == "cursor f3", "clicked row 3: " .. (s.log[#s.log] or "none"))
+  churn(ui, s)
+  for _ = 1, 3 do s:frame(ui, 1.0) end
+  const n = #s.log
+  ui:input_key(cui.KEY_DOWN, true)
+  s:frame(ui, 1.0 / 60.0)
+  ui:input_key(cui.KEY_DOWN, false)
+  s:frame(ui, 1.0 / 60.0)
+  test.assert(#s.log == n + 1 and s.log[#s.log] == "cursor f4", "the keyboard still works: " .. (s.log[#s.log] or "none"))
+  s:click(ui, 5)
+  test.assert(s.log[#s.log - 1] == "clicked f5", "a click hits the item under it: " .. (s.log[#s.log - 1] or "none"))
+end
+
+function test_keyboard_focus_stays_with_the_tree_across_clear(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  frames(ui, s, 2)
+  click(ui, s, name_x(s), row_y(s, 1))
+  for _ = 1, 3 do ui:frame(function (u: cui.Context) s:build(u) end, 1.0) end
+  local n = #s.log
+  key(ui, s, cui.KEY_DOWN)
+  test.assert(#s.log == n + 1 and s.log[#s.log] == "cursor src", "before: " .. (s.log[#s.log] or "none"))
+  s.tree:clear()
+  s.tree:add(by["README.md"])
+  s.tree:add(by["main.titan"])
+  s.tree:add(by["plugin.lua"])
+  frames(ui, s, 3)
+  n = #s.log
+  key(ui, s, cui.KEY_DOWN)
+  test.assert(#s.log == n + 1 and s.log[#s.log] == "cursor main.titan", "after clear and refill: " .. (s.log[#s.log] or "none"))
+end
+
+function test_code_hiding_the_cursor_moves_it_without_an_event(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s, by = fixture()
+  const t = s.tree
+  t:set_cursor(by["plugin.lua"])
+  frames(ui, s, 3)
+  -- code closes the cursor's folder
+  t:set_open(by["src"], false)
+  frames(ui, s, 2)
+  local cur? = t:cursor()
+  test.assert(cur ~= nil and cur == by["src"], "up to the folder: " .. (cur ~= nil and cur:name() or "nil"))
+  test.assert(#s.log == 0, "closing from code: " .. (s.log[1] or ""))
+  -- code puts the cursor inside a closed folder
+  t:set_open(by["tests"], false)
+  frames(ui, s, 1)
+  t:set_cursor(by["view_test.titan"])
+  frames(ui, s, 2)
+  cur = t:cursor()
+  test.assert(cur ~= nil and cur == by["tests"] and #s.log == 0, "set_cursor into a closed folder: " .. (s.log[1] or ""))
+  -- a move takes the cursor's item under a closed folder (the destination itself opens)
+  const deep = Node.folder { name = "deep", children = {} }
+  t:add_branch(deep, by["tests"])
+  t:set_cursor(by["README.md"])
+  frames(ui, s, 2)
+  test.assert(t:move({ by["README.md"] }, views.Drop<|Node|>.inside(deep)), "moved")
+  frames(ui, s, 2)
+  cur = t:cursor()
+  test.assert(cur ~= nil and cur == by["tests"] and #s.log == 0, "moved under a closed folder: " .. (s.log[1] or ""))
+  -- the user closing the cursor's folder moves the cursor: that is reported, once
+  t:set_open(by["src"], true)
+  t:set_cursor(by["main.titan"])
+  frames(ui, s, 2)
+  test.assert(#s.log == 0, "still quiet")
+  move(ui, s, chevron_x(s), row_y(s, 1))
+  press(ui, s, true); press(ui, s, false); frames(ui, s, 3)
+  cur = t:cursor()
+  test.assert(not t:is_open(by["src"]) and cur ~= nil and cur == by["src"], "the user closed src")
+  test.assert(#s.log == 1 and s.log[1] == "cursor src", "reported: " .. #s.log .. " " .. (s.log[1] or ""))
+end
+
+function test_reveal_scrolls_a_presentation_shown_for_the_first_time(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const t = views.Tree<|string|>()
+  for i = 1, 100 do t:add("r" .. i) end
+  const s = strings_of(t)
+  -- before the first show
+  t:reveal("r80")
+  for _ = 1, 5 do s:frame(ui, 1.0 / 60.0) end
+  test.assert(s.built["r80"] == true, "the revealed item is built within five frames")
+  const cur? = t:cursor()
+  test.assert(cur ~= nil and cur == "r80" and #s.log == 0, "the cursor is there, unreported: " .. (s.log[1] or ""))
+  -- after a remap: clear and refill
+  t:clear()
+  for i = 1, 100 do t:add("q" .. i) end
+  t:reveal("q90")
+  for _ = 1, 5 do s:frame(ui, 1.0 / 60.0) end
+  test.assert(s.built["q90"] == true and #s.log == 0, "after clear, the revealed item is built within five frames")
+  -- set_cursor, in a second place that has not shown the tree yet
+  const two = offscreen()
+  defer two:close()
+  const s2 = strings_of(t)
+  t:set_cursor("q40")
+  for _ = 1, 5 do s2:frame(two, 1.0 / 60.0) end
+  test.assert(s2.built["q40"] == true and #s2.log == 0, "set_cursor scrolls a new place too")
+end
+
+function test_columns_are_read_once_per_show(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const t = views.Tree<|string|>()
+  t:add("a")
+  t:add("b")
+  local log = ""
+  const cols: {views.Column<|string|>} = {}
+  const replacement = views.Column<|string|> { title = "New", text = function (x: string): string
+    log = log .. "new " .. x .. ";"
+    return x
+  end }
+  cols[1] = views.Column<|string|> { title = "Name", text = function (x: string): string
+    if x == "a" then cols[2] = replacement end
+    return x
+  end }
+  cols[2] = views.Column<|string|> { title = "Old", text = function (x: string): string
+    log = log .. "old " .. x .. ";"
+    return x
+  end }
+  const draw = function (u: cui.Context)
+    layout.column { ui = u, id = "box", width = cui.px(260.0), height = cui.FILL, body = function ()
+      t:show { ui = u, id = "t", columns = cols, height = cui.FILL }
+    end }
+  end
+  ui:frame(draw)
+  test.assert(log == "old a;old b;", "one show, one set of columns: " .. log)
+  log = ""
+  ui:frame(draw)
+  test.assert(log == "new a;new b;", "the change shows at the next show: " .. log)
+  -- a hole is an error that names it
+  const holed: {views.Column<|string|>} = { replacement }
+  holed[3] = replacement
+  local caught, text = "", ""
+  ui:frame(function (u: cui.Context)
+    t:show(u, "t", holed)
+  catch
+    caught = message(error)
+    if error is cui.Error then text = (error as cui.Error).message end
+  end)
+  test.assert(caught == "views.Tree:show" and text == "the Array has a hole at position 2", "a hole: " .. caught .. " " .. text)
+  t:add("c")
+  test.assert(t:count() == 3, "and the tree is not locked")
+end
+
+function test_a_second_tree_cannot_nest_inside_a_tree_on_the_same_context(_: test.Context)
+  const one = offscreen()
+  defer one:close()
+  const two = offscreen()
+  defer two:close()
+  const outer, inner = views.Tree<|string|>(), views.Tree<|string|>()
+  outer:add("a")
+  outer:add("b")
+  inner:add("inner")
+  local seen, inner_rows, caught = "", "", ""
+  local where = one
+  const inner_cols: {views.Column<|string|>} = { views.Column<|string|> { title = "Name", text = function (x: string): string
+    inner_rows = inner_rows .. x .. ";"
+    return x
+  end } }
+  const cols: {views.Column<|string|>} = { STRINGS[1], views.Column<|string|> { title = "Detail",
+    cell = function (_: cui.Context, x: string)
+      seen = seen .. x .. ";"
+      if x == "a" then
+        inner:show { ui = where, id = "detail", columns = inner_cols, height = cui.px(120.0) }
+      end
+    catch
+      caught = message(error)
+    end } }
+  const draw = function (u: cui.Context)
+    layout.column { ui = u, id = "box", width = cui.px(400.0), height = cui.FILL, body = function ()
+      outer:show { ui = u, id = "master", columns = cols, height = cui.FILL }
+      controls.text { ui = u, text = "after" }
+    end }
+  end
+  one:begin_frame(1.0 / 60.0)
+  draw(one)
+  one:end_frame()
+  test.assert(caught == "data.tree_table", "refused on the same Context: " .. caught)
+  test.assert(seen == "a;b;" and inner_rows == "", "the outer rows after it are built: " .. seen)
+  one:frame(draw)
+  test.assert(not one:is_closed(), "the Context goes on")
+  inner:add("more")
+  test.assert(inner:count() == 2, "the inner tree is not locked")
+  -- in a cell, a tree on another Context works
+  where = two
+  seen, caught = "", ""
+  two:begin_frame(1.0 / 60.0)
+  one:frame(draw)
+  two:end_frame()
+  test.assert(caught == "" and seen == "a;b;" and inner_rows == "inner;more;",
+              "on a second Context: " .. caught .. " " .. seen .. " " .. inner_rows)
+end
+
+function test_reveal_scrolls_after_empty_first_frame_and_on_dual_mounts(_: test.Context)
+  const ui_a = offscreen()
+  defer ui_a:close()
+  const ui_b = offscreen()
+  defer ui_b:close()
+  const tree = views.Tree<|string|>()
+  -- Empty first frame leaves CUI's grid cursor uninitialized (-1)
+  ui_a:frame(function (u: cui.Context)
+    tree:show { ui = u, id = "empty-then-reveal", columns = STRINGS, height = cui.px(160.0) }
+  end)
+  for i = 1, 80 do tree:add("row-" .. i) end
+  tree:reveal("row-65")
+  local saw_a, saw_b = false, false
+  const col_a: {views.Column<|string|>} = { views.Column<|string|> { title = "Name", text = function (s: string): string
+    if s == "row-65" then saw_a = true end
+    return s
+  end } }
+  const col_b: {views.Column<|string|>} = { views.Column<|string|> { title = "Name", text = function (s: string): string
+    if s == "row-65" then saw_b = true end
+    return s
+  end } }
+  for _ = 1, 5 do
+    ui_a:frame(function (u: cui.Context)
+      tree:show { ui = u, id = "empty-then-reveal", columns = col_a, height = cui.px(160.0) }
+    end)
+    ui_b:frame(function (u: cui.Context)
+      tree:show { ui = u, id = "empty-then-reveal", columns = col_b, height = cui.px(160.0) }
+    end)
+  end
+  test.assert(saw_a and saw_b, "both mounts scroll row-65 into view after empty frame")
+  test.assert(tree:cursor() == "row-65", "cursor stays on row-65")
+end
+
+function test_repack_remaps_when_menu_builder_raises_or_two_scoped_panes_share_id(_: test.Context)
+  for mode = 1, 2 do
+    const scoped = mode == 2
+    const ui = offscreen()
+    defer ui:close()
+    const tree = views.Tree<|integer|>()
+    for i = 1, 200 do tree:add(i) end
+    const col: {views.Column<|integer|>} = {
+      views.Column<|integer|> { title = "Name", text = function (n: integer): string return "" .. n end } }
+    local saw = 0
+    local explode = not scoped
+    local box = cui.Rect(0.0, 0.0, 0.0, 0.0)
+    const draw = function (u: cui.Context)
+      layout.column { ui = u, id = "box", width = cui.px(260.0), height = cui.px(300.0), body = function ()
+        u:id_scope("A", function ()
+          tree:show { ui = u, id = "files", columns = col, height = cui.FILL, menu = function (v: cui.Context, n: integer)
+            saw = n
+            if explode then raise "menu view failed" end
+            overlay.menu_item(v, "Rename " .. n)
+          end }
+        catch
+        end)
+      end }
+      box = u:rect_of(u:make_id("box"))
+      if scoped then
+        u:id_scope("B", function ()
+          tree:show { ui = u, id = "files", columns = col, height = cui.px(100.0) }
+        end)
+      end
+    end
+    for _ = 1, 3 do ui:frame(draw) end
+    ui:input_mouse_move(box.x + 110.0, box.y + 40.0 + 16.0 + 32.0 * 4.0)
+    ui:frame(draw)
+    ui:input_mouse_button(cui.MOUSE_RIGHT, true)
+    ui:frame(draw)
+    ui:input_mouse_button(cui.MOUSE_RIGHT, false)
+    ui:frame(draw)
+    test.assert(saw == 5, "menu opened for item 5 (mode " .. mode .. "): " .. saw)
+    for i = 1, 130 do
+      if i ~= 5 then tree:remove(i) end
+    end
+    explode = false
+    saw = 0
+    ui:frame(draw)
+    test.assert(saw == 0, "compaction remapped so the menu never fires on another item (mode " .. mode .. "): " .. saw)
+  end
+end
+
+function test_reveal_scrolls_second_scoped_pane_and_returning_tree_after_retirement(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const tree = views.Tree<|string|>()
+  for i = 1, 80 do tree:add("row-" .. i) end
+  local saw_b = false
+  const col_b: {views.Column<|string|>} = { views.Column<|string|> { title = "Name", text = function (s: string): string
+    if s == "row-65" then saw_b = true end
+    return s
+  end } }
+  tree:reveal("row-65")
+  for _ = 1, 6 do
+    ui:frame(function (u: cui.Context)
+      u:id_scope("pane-a", function ()
+        tree:show { ui = u, id = "files", columns = STRINGS, height = cui.px(160.0) }
+      end)
+      u:id_scope("pane-b", function ()
+        tree:show { ui = u, id = "files", columns = col_b, height = cui.px(160.0) }
+      end)
+    end)
+  end
+  test.assert(saw_b, "second scoped pane sharing local id scrolls row-65 into view")
+  -- Omit pane-b long enough for CUI to retire its native state, then reveal a different far item
+  for _ = 1, 360 do ui:frame(function (_: cui.Context) end) end
+  local saw_ret = false
+  const col_ret: {views.Column<|string|>} = { views.Column<|string|> { title = "Name", text = function (s: string): string
+    if s == "row-70" then saw_ret = true end
+    return s
+  end } }
+  tree:reveal("row-70")
+  for _ = 1, 6 do
+    ui:frame(function (u: cui.Context)
+      u:id_scope("pane-b", function ()
+        tree:show { ui = u, id = "files", columns = col_ret, height = cui.px(160.0) }
+      end)
+    end)
+  end
+  test.assert(saw_ret and tree:cursor() == "row-70", "returning tree after CUI state retirement scrolls row-70 into view")
+end

@@ -1,0 +1,16 @@
+-- expect: expected string? but found table_list_selection_is_typed.Row?
+local views = import "cui.views"
+
+--- A row.
+record Row
+  --- Its name.
+  const name: string
+end
+
+--- The selected row taken as a string.
+-- @param t A table.
+-- @return Nothing useful.
+function f(t: views.Table<|Row|>): string?
+  const s: string? = t:selected()
+  return s
+end

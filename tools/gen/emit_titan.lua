@@ -1672,8 +1672,9 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   local be = emit.build(ctx, pe, here)
   local name = fam.name
   local bname, ename = "begin_" .. name, "end_" .. name
-  -- every form of a scope reports the family's operation (`overlay.dialog`), as Phase 1/2 did
-  local bop, eop, cop = here .. "." .. name, here .. "." .. name, here .. "." .. name
+  -- the pair and closure forms report the family's operation (`overlay.dialog`), as Phase 1/2 did;
+  -- a `<name>_with` form reports its own name
+  local bop, eop = here .. "." .. name, here .. "." .. name
   local if_true = fam.open == "if_true"
   local cb = bb.adapter or be.adapter
   local dyn_borrows = false
@@ -1835,9 +1836,14 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   out[#out + 1] = "end"
   out[#out + 1] = ""
 
-  -- 3) closure form <name>{..., body = function() ... end}
-  local cparams = emit.param_list(bb, { { name = "body", type = "function()", doc = "builds the scope's content" } },
-    "cui." .. here .. "." .. name)
+  -- 3) closure form <name>{..., body = function() ... end}; a family named in
+  -- `overrides.closure_results` gets a second one, `<name>_with`, whose body receives the begin's
+  -- results (a virtualized grid's rows in view, the node a menu is for)
+  emit.doc_entry(ctx, bname, pb, bparams, brets, bb, emit.summary(ctx, pb) and (emit.summary(ctx, pb) .. " " .. endnote) or endnote)
+  emit.doc_entry(ctx, ename, pe, eparams, erets, be, "Ends the scope opened by `" .. bname .. "`.")
+  local function closure_form(cname, body_type, body_call, body_doc, note, summary)
+  local cparams = emit.param_list(bb, { { name = "body", type = body_type, doc = body_doc } },
+    "cui." .. here .. "." .. cname)
   -- the end's own parameters follow (an end-time in/out record, `into`)
   do
     local have = {}
@@ -1845,30 +1851,29 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
     for _, prm in ipairs(eparams) do
       if not have[prm.name] then
         if prm.kind == "pos" and prm.type:sub(-1) ~= "?" then
-          ctx.errs.add("cui.%s.%s: required end parameter `%s` cannot follow the closure body", here, name, prm.name)
+          ctx.errs.add("cui.%s.%s: required end parameter `%s` cannot follow the closure body", here, cname, prm.name)
         end
         cparams[#cparams + 1] = prm
         have[prm.name] = true
       end
     end
   end
-  emit.doc_entry(ctx, bname, pb, bparams, brets, bb, emit.summary(ctx, pb) and (emit.summary(ctx, pb) .. " " .. endnote) or endnote)
-  emit.doc_entry(ctx, ename, pe, eparams, erets, be, "Ends the scope opened by `" .. bname .. "`.")
   local crets = {}
   for _, r in ipairs(brets) do crets[#crets + 1] = r end
   for _, r in ipairs(erets) do crets[#crets + 1] = r end
   local cdoc = {}
   local cnote = "The closure form of `" .. bname .. "`/`" .. ename .. "`" ..
-    (if_true and ": `body` runs only when the scope opens." or ".")
-  local cdoc_summary = (emit.summary(ctx, pb) or "") .. " " .. cnote
+    (if_true and ": `body` runs only when the scope opens." or ".") .. (note or "")
+  local cdoc_summary = (summary or emit.summary(ctx, pb) or "") .. " " .. cnote
   doc_block(cdoc, cdoc_summary, cparams, crets, nil)
   append(out, cdoc)
-  append(out, head_lines(name, cparams, crets))
-  emit.doc_entry(ctx, name, pb, cparams, crets, bb, cdoc_summary)
+  append(out, head_lines(cname, cparams, crets))
+  emit.doc_entry(ctx, cname, pb, cparams, crets, bb, cdoc_summary)
   -- the end's own values use `re` (the begin's are `r`)
   local function rename(l) return (l:gsub("%f[%w_]r%f[^%w_]", "re")) end
   local ecall = rename(be.need_r and ("const r = " .. end_call) or end_call)
-  local ebody = begin_body(cop, true)
+  -- errors name the closure form the caller called (`data.data_grid_with`, not `data.data_grid`)
+  local ebody = begin_body(here .. "." .. cname, true)
   -- the end's marshalling runs before C begin: nothing that can raise runs between the body and C end
   local pos = #ebody
   for k = #ebody, 1, -1 do
@@ -1902,7 +1907,7 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   out[#out + 1] = ind .. "do"
   out[#out + 1] = ind .. "  cui.scope_body_enter(ui)"
   out[#out + 1] = ind .. "  defer cui.scope_body_exit(ui, serial, ok)"
-  out[#out + 1] = ind .. "  body()"
+  out[#out + 1] = ind .. "  " .. body_call
   out[#out + 1] = ind .. "  ok = true"
   out[#out + 1] = ind .. "end"
   out[#out + 1] = ind .. "const ended = cui.scope_end_managed(ui, serial, op)"
@@ -1918,6 +1923,30 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   for _, r in ipairs(erets) do exprs[#exprs + 1] = rename(r.expr) end
   if #exprs > 0 then out[#out + 1] = "  return " .. table.concat(exprs, ", ") end
   out[#out + 1] = "end"
+  end
+  closure_form(name, "function()", "body()", "builds the scope's content")
+  local with = ctx.ov.closure_results and ctx.ov.closure_results[name]
+  if with then
+    if not with.cite then ctx.errs.add("overrides.closure_results[%s]: needs a cite", name) end
+    -- the begin's summary may tell the caller to end the scope; a managed form states its own
+    if not with.summary then ctx.errs.add("overrides.closure_results[%s]: needs a summary", name) end
+    local types_, exprs_, docs_ = {}, {}, {}
+    for k, r in ipairs(brets) do
+      if not (if_true and k == 1) then
+        types_[#types_ + 1] = r.type
+        exprs_[#exprs_ + 1] = r.expr
+        docs_[#docs_ + 1] = (r.doc or r.expr):gsub("%.$", "")
+      end
+    end
+    if #exprs_ == 0 then ctx.errs.add("overrides.closure_results[%s]: begin_%s returns nothing for the body", name, name) end
+    out[#out + 1] = ""
+    closure_form(name .. "_with", "function(" .. table.concat(types_, ", ") .. ")",
+      "body(" .. table.concat(exprs_, ", ") .. ")",
+      "builds the scope's content; it receives " .. table.concat(docs_, ", then "),
+      " `body` receives what `" .. bname .. "` returns after its admission, so a body can use them inside the managed scope.",
+      with.summary)
+    ctx.used.closure_results[name] = true
+  end
   -- the keep record (module-local)
   if keep then
     local rec = { "", "local record " .. keep_type }

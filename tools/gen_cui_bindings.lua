@@ -44,13 +44,13 @@ local KNOWN_OVERRIDE_KEYS = {
   -- marshalling (§4)
   helper = true, callbacks = true, callback_ops = true, extent = true, index = true, format_kind = true,
   state_types = true, nullable = true, nonnull = true, suppress_opts = true, rename = true, nil_on_false = true,
-  retention = true, names = true, docs = true, doc_names = true, scope_bounds = true,
+  retention = true, names = true, docs = true, doc_names = true, scope_bounds = true, closure_results = true,
 }
 
 -- Per-unit keys whose every entry must change something (§3.2).
 local TRACKED = { "retention", "nil_on_false", "helper", "callbacks", "callback_ops", "extent", "index", "format_kind", "state_types",
   "nullable", "nonnull", "suppress_opts", "rename", "structs", "typedefs", "names", "docs", "doc_names",
-  "scope_bounds" }
+  "scope_bounds", "closure_results" }
 
 local function parse_args(argv)
   local opts = { root = ".", check = false }

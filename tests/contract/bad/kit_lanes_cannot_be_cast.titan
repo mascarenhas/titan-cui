@@ -1,0 +1,16 @@
+-- expect: cannot cast 'const { cui.kanban.Lane<|kit_lanes_cannot_be_cast.Card|> }' to '{ cui.kanban.Lane<|kit_lanes_cannot_be_cast.Card|> }'
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- Cast lanes.
+function f(b: kanban.Board<|Card|>): {kanban.Lane<|Card|>}
+  return b:lanes() as {kanban.Lane<|Card|>}
+end

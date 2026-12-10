@@ -1,0 +1,12 @@
+-- expect: expected (function (cui.views.Load<|
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(roots: {Item}): views.Tree<|Item|>
+  return views.lazy_tree(roots, function (i: Item): boolean return i.name == "dir" end,
+    function (i: Item): {Item}? return { i } end)
+end

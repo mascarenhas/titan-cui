@@ -1,0 +1,14 @@
+-- expect: types in argument 1 of call to method 'cui.views.Table:set_cursor' do not match, expected table_list_cursor_cannot_be_cleared.Row but found nil
+local views = import "cui.views"
+
+--- A row.
+record Row
+  --- Its name.
+  const name: string
+end
+
+--- No cursor, from code.
+-- @param t A table.
+function f(t: views.Table<|Row|>)
+  t:set_cursor(nil)
+end

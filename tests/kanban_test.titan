@@ -1,0 +1,309 @@
+--- cui.kanban: a board that owns its lanes and cards, typed moves applied before `show` returns,
+-- the lock while it is shown, and card identity across unrelated changes.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local strings = import "string"
+local test = import "test"
+local kanban = import "cui.kanban"
+local off = import "support.offscreen"
+
+local record Card
+  const title: string
+end
+
+local const WIDTH: float = 160.0
+
+-- The `operation` of a cui.Error, or what else was raised.
+local function operation_of(err: value): string
+  if err is cui.Error then return (err as cui.Error).operation end
+  return "non-cui error: " .. strings.tostring(err)
+end
+
+local function titles(lane: kanban.Lane<|Card|>): string
+  local out = ""
+  const cards = lane:cards()
+  for i = 1, #cards do out = out .. cards[i].title .. ";" end
+  return out
+end
+
+-- A board on an offscreen context, with what its last frames reported.
+local record Bench
+  const ui: cui.Context
+  const board: kanban.Board<|Card|>
+  const rects: {Card: cui.Rect}
+  area: cui.Rect
+  moved: kanban.Move<|Card|>?
+  clicked: Card?
+  add: kanban.Lane<|Card|>?
+  meddle: (function (Card))?
+end
+
+local function bench(): Bench
+  return Bench { ui = off.context(800, 600), board = kanban.Board<|Card|>(), rects = {},
+                 area = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }, moved = nil, clicked = nil, add = nil,
+                 meddle = nil }
+end
+
+local function build(b: Bench, u: cui.Context)
+  const ev = b.board:show(u, "board", function (v: cui.Context, c: Card)
+    controls.text(v, c.title)
+    b.rects[c] = v:last_rect()
+    const meddle? = b.meddle
+    if meddle ~= nil then meddle(c) end
+  end, WIDTH)
+  b.area = u:last_rect()
+  const mv? = ev.moved
+  if mv ~= nil then b.moved = mv end
+  const clicked? = ev.clicked
+  if clicked ~= nil then b.clicked = clicked end
+  const add? = ev.add
+  if add ~= nil then b.add = add end
+end
+
+local function frame(b: Bench)
+  b.ui:frame(function (u: cui.Context) build(b, u) end)
+end
+
+local function frames(b: Bench, n: integer)
+  for _ = 1, n do frame(b) end
+end
+
+-- Drag `card` to the point (x, y) in twelve steps and release it there.
+local function drag(b: Bench, card: Card, x: float, y: float, between: (function ())?)
+  const from = b.rects[card]
+  const x0, y0 = from.x + 10.0, from.y + from.h / 2.0
+  b.ui:input_mouse_move(x0, y0)
+  frames(b, 1)
+  b.ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  frames(b, 1)
+  for k = 1, 12 do
+    b.ui:input_mouse_move(x0 + (x - x0) * k / 12.0, y0 + (y - y0) * k / 12.0)
+    frames(b, 1)
+    if k == 6 and between ~= nil then between() end
+  end
+  frames(b, 2)
+  b.ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  frames(b, 2)
+end
+
+function test_a_card_dragged_to_another_lane_is_moved_before_show_returns(_: test.Context)
+  const b = bench()
+  defer b.ui:close()
+  const c1, c2, c3 = Card("one"), Card("two"), Card("three")
+  const todo = b.board:add_lane("Todo")
+  const done = b.board:add_lane { title = "Done", dot = cui.COLOR_SUCCESS, limit = 3 }
+  b.board:add(c1, todo)
+  b.board:add(c2, todo)
+  b.board:add(c3, done)
+  frames(b, 3)
+  const target = b.rects[c3]
+  drag(b, c1, target.x + 20.0, target.y + target.h + 60.0)
+  test.assert(titles(done) == "three;one;" and titles(todo) == "two;", "card one is last in Done: " .. titles(done))
+  const mv? = b.moved
+  test.assert(mv ~= nil and mv.card == c1 and mv.from == todo and mv.to == done and mv.index == 2,
+    "the move is typed and names the position the card has")
+  test.assert(b.board:lane_of(c1) == done, "lane_of follows the card")
+end
+
+function test_a_card_dragged_within_its_lane_reports_its_new_position(_: test.Context)
+  const b = bench()
+  defer b.ui:close()
+  const c1, c2, c3 = Card("one"), Card("two"), Card("three")
+  const todo = b.board:add_lane("Todo")
+  b.board:add(c1, todo)
+  b.board:add(c2, todo)
+  b.board:add(c3, todo)
+  frames(b, 3)
+  const below = b.rects[c2]
+  drag(b, c1, below.x + 10.0, below.y + 2.0)   -- the lifted card left its room: two moved up
+  test.assert(titles(todo) == "two;one;three;", "card one moved below card two: " .. titles(todo))
+  const mv? = b.moved
+  test.assert(mv ~= nil and mv.card == c1 and mv.from == todo and mv.to == todo and mv.index == 2,
+    "a move within one lane: index counts the lane without the card")
+end
+
+function test_move_counts_the_lane_without_the_card(_: test.Context)
+  const board = kanban.Board<|Card|>()
+  const c1, c2, c3 = Card("one"), Card("two"), Card("three")
+  const done = board:add_lane("Done")
+  board:add(c1, done)
+  board:add(c2, done)
+  board:add(c3, done, 1)
+  test.assert(titles(done) == "three;one;two;", "add at a position")
+  test.assert(board:move(c2, done, 1) and titles(done) == "two;three;one;", "to the top")
+  test.assert(board:move(c2, done, 2) and titles(done) == "three;two;one;", "and one down, no off-by-one")
+  test.assert(board:move(c2, done) and titles(done) == "three;one;two;", "to the end by default")
+  test.assert(board:move(c2, done, 99) and titles(done) == "three;one;two;", "a position past the end is clamped")
+  test.assert(board:move(c2, done, -4) and titles(done) == "two;three;one;", "and one before the start")
+  test.assert(not board:move(Card("four"), done), "a card that is not on the board")
+  test.assert(board:remove(c3) and titles(done) == "two;one;" and board:lane_of(c3) == nil, "remove")
+  test.assert(not board:remove(c3), "a card removed twice")
+end
+
+function test_clicks_and_the_add_button(_: test.Context)
+  const b = bench()
+  defer b.ui:close()
+  const c1, c2 = Card("one"), Card("two")
+  const todo = b.board:add_lane("Todo")
+  const doing = b.board:add_lane("Doing")
+  b.board:add(c1, todo)
+  b.board:add(c2, doing)
+  frames(b, 3)
+  off.click_rect(b.ui, b.rects[c2], function (u: cui.Context) build(b, u) end)
+  test.assert(b.clicked == c2 and b.moved == nil, "a click names the card and moves nothing")
+  -- the "+" of the second lane: the right end of its 32-point header (cui_planning.c:122-162)
+  const x = b.area.x + WIDTH + 8.0 + WIDTH - 10.0 - 13.0
+  const y = b.rects[c2].y - 30.0
+  off.click(b.ui, x, y, function (u: cui.Context) build(b, u) end)
+  test.assert(b.add == doing, "the second lane's add button")
+end
+
+function test_the_board_cannot_change_while_it_is_shown(_: test.Context)
+  const b = bench()
+  defer b.ui:close()
+  const c1, c2 = Card("one"), Card("two")
+  const todo = b.board:add_lane("Todo")
+  b.board:add(c1, todo)
+  b.board:add(c2, todo)
+  frames(b, 2)
+  const attempts: {function ()} = {
+    function () b.board:remove(c1) end,
+    function () b.board:add(Card("three"), todo) end,
+    function () b.board:move(c1, todo, 2) end,
+    function () b.board:add_lane("Later") end,
+    function () b.board:show(b.ui, "again", function (_: cui.Context, _c: Card) end) end,
+  }
+  const expected = { "kanban.Board:remove", "kanban.Board:add", "kanban.Board:move", "kanban.Board:add_lane",
+                     "kanban.Board:show" }
+  for k = 1, #attempts do
+    local caught = ""
+    const attempt = attempts[k]
+    b.meddle = function (_: Card) attempt() end
+    do
+      frames(b, 1)
+    catch
+      caught = operation_of(error)
+    end
+    test.assert(caught == expected[k], "refused while shown: " .. expected[k] .. ", got " .. caught)
+  end
+  b.meddle = nil
+  test.assert(titles(todo) == "one;two;" and #b.board:lanes() == 1, "nothing changed")
+  -- note in a local, change after show
+  local doomed: Card? = nil
+  b.meddle = function (c: Card) if c == c1 then doomed = c end end
+  frames(b, 1)
+  b.meddle = nil
+  const d? = doomed
+  test.assert(d ~= nil and b.board:remove(d) and titles(todo) == "two;", "the board is usable after the errors")
+end
+
+function test_cards_keep_their_identity_across_unrelated_changes(_: test.Context)
+  const b = bench()
+  defer b.ui:close()
+  const c1, c2, c3 = Card("one"), Card("two"), Card("three")
+  const todo = b.board:add_lane("Todo")
+  const done = b.board:add_lane("Done")
+  b.board:add(c1, todo)
+  b.board:add(c2, todo)
+  b.board:add(c3, done)
+  frames(b, 3)
+  -- card two leaves and card four arrives before the drag
+  b.board:remove(c2)
+  const c4 = Card("four")
+  b.board:add(c4, todo)
+  frames(b, 2)
+  const target = b.rects[c3]
+  drag(b, c4, target.x + 20.0, target.y + target.h + 60.0)
+  test.assert(titles(done) == "three;four;" and titles(todo) == "one;", "card four moved: " .. titles(done))
+  const mv? = b.moved
+  test.assert(mv ~= nil and mv.card == c4, "the move names card four")
+end
+
+function test_a_card_removed_during_its_drag_is_not_dropped(_: test.Context)
+  const b = bench()
+  defer b.ui:close()
+  const c1, c2, c3 = Card("one"), Card("two"), Card("three")
+  const todo = b.board:add_lane("Todo")
+  const done = b.board:add_lane("Done")
+  b.board:add(c1, todo)
+  b.board:add(c2, todo)
+  b.board:add(c3, done)
+  frames(b, 3)
+  const target = b.rects[c3]
+  drag(b, c1, target.x + 20.0, target.y + target.h + 60.0, function () b.board:remove(c1) end)
+  test.assert(b.moved == nil, "no move is reported")
+  test.assert(titles(todo) == "two;" and titles(done) == "three;" and b.board:lane_of(c1) == nil,
+    "the board is as the removal left it: " .. titles(todo) .. " / " .. titles(done))
+end
+
+function test_lanes_belong_to_their_board_and_cards_are_added_once(_: test.Context)
+  const board = kanban.Board<|Card|>()
+  const other = kanban.Board<|Card|>()
+  const todo = board:add_lane("Todo")
+  const elsewhere = other:add_lane("Elsewhere")
+  const c1 = Card("one")
+  board:add(c1, todo)
+  local caught = ""
+  do board:move(c1, elsewhere) catch caught = operation_of(error) end
+  test.assert(caught == "kanban.Board:move" and board:lane_of(c1) == todo, "a lane of another board: " .. caught)
+  caught = ""
+  do board:add(Card("two"), elsewhere) catch caught = operation_of(error) end
+  test.assert(caught == "kanban.Board:add" and elsewhere:count() == 0, "adding to a lane of another board: " .. caught)
+  caught = ""
+  do board:add(c1, todo) catch caught = operation_of(error) end
+  test.assert(caught == "kanban.Board:add" and todo:count() == 1, "a card is on the board once: " .. caught)
+  -- the same card may be on two boards
+  other:add(c1, elsewhere)
+  test.assert(other:lane_of(c1) == elsewhere and board:lane_of(c1) == todo, "two boards, two homes")
+end
+
+function test_snapshots_are_reused_until_a_change(_: test.Context)
+  const board = kanban.Board<|Card|>()
+  const todo = board:add_lane("Todo", nil, 2)
+  const c1, c2 = Card("one"), Card("two")
+  board:add(c1, todo)
+  const first = todo:cards()
+  test.assert(todo:cards() == first, "the same snapshot until the lane changes")
+  board:add(c2, todo)
+  const second = todo:cards()
+  test.assert(second ~= first and #first == 1 and #second == 2, "a change makes a new snapshot; the old one stays")
+  const lanes = board:lanes()
+  test.assert(board:lanes() == lanes and #lanes == 1 and lanes[1] == todo, "lanes snapshot")
+  const doing = board:add_lane("Doing")
+  test.assert(board:lanes() ~= lanes and #board:lanes() == 2 and board:lanes()[2] == doing, "a new lane, a new snapshot")
+  test.assert(todo.title == "Todo" and todo.limit == 2 and todo.dot == nil, "lane fields")
+end
+
+function test_nil_and_nan_are_refused_before_the_board_changes(_: test.Context)
+  const ui = off.context(800, 600)
+  defer ui:close()
+  const board = kanban.Board<|value|>()
+  const todo = board:add_lane("Todo")
+  board:add("a", todo)
+  local caught = ""
+  do board:add(nil, todo, 1) catch caught = operation_of(error) end
+  test.assert(caught == "kanban.Board:add", "nil is refused: " .. caught)
+  caught = ""
+  do board:add(0.0 / 0.0, todo, 1) catch caught = operation_of(error) end
+  test.assert(caught == "kanban.Board:add", "NaN is refused: " .. caught)
+  test.assert(todo:count() == 1 and todo:cards()[1] == "a", "the lane is untouched")
+  board:add(false, todo)
+  board:add(0, todo)
+  const cards = todo:cards()
+  test.assert(#cards == 3 and cards[2] == false and cards[3] == 0 and board:lane_of(false) == todo,
+    "false and 0 are cards")
+  -- the ids are coherent: every card renders and a click names the card under the pointer
+  const rects: {value: cui.Rect} = {}
+  local clicked: value = nil
+  const body = function (u: cui.Context)
+    const ev = board:show(u, "board", function (v: cui.Context, c: value)
+      controls.text(v, strings.tostring(c))
+      rects[c] = v:last_rect()
+    end, WIDTH)
+    if ev.clicked ~= nil then clicked = ev.clicked end
+  end
+  off.frames(ui, 3, body)
+  off.click_rect(ui, rects[0], body)
+  test.assert(clicked == 0, "a click on card 0 names it, got " .. strings.tostring(clicked))
+end

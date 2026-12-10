@@ -50,8 +50,8 @@ preflight_only=0
 if [ "${1:-}" = "--preflight-only" ]; then preflight_only=1; shift; fi
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-rockspec=titan-cui-0.1.0-1.rockspec
-browser_rockspec=titan-cui-browser-0.1.0-1.rockspec
+rockspec=titan-cui-0.2.0-1.rockspec
+browser_rockspec=titan-cui-browser-0.2.0-1.rockspec
 smoke_browser=${CUI_SMOKE_BROWSER:-0}
 case $smoke_browser in 0 | 1) ;; *) die "CUI_SMOKE_BROWSER must be 0 or 1" ;; esac
 
@@ -337,9 +337,9 @@ stamp=$workspace/protected.stamp
 # metacharacters, so the cmd.exe line needs no inner quoting).
 remove() {
   if ((windows)); then
-    MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c "$uninstall $1 0.1.0-1"
+    MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c "$uninstall $1 0.2.0-1"
   else
-    "$uninstall" "$1" 0.1.0-1
+    "$uninstall" "$1" 0.2.0-1
   fi
 }
 # A run that fails part way still removes every rock it installed, newest first,
@@ -359,7 +359,7 @@ trap cleanup EXIT
 
 # Build from a copy of the checkout's sources (the files git tracks or would track:
 # no build products, nothing ignored), so the shared working copy is never written.
-# The copy becomes a git repository tagged v0.1.0, like the release, and each rock is
+# The copy becomes a git repository tagged v0.2.0, like the release, and each rock is
 # installed the way users get it: a source rock (`luarocks pack` of a copy of its
 # rockspec whose source.url is that repository), built and installed by LuaRocks.
 # On Linux every window backend must be built.
@@ -370,7 +370,7 @@ mkdir "$src"
 done | tar --null -T - -cf -) | (cd "$src" && tar -xf -)
 (cd "$src" && git init -q && git add -A &&
   git -c user.name=package-smoke -c user.email=package-smoke@invalid -c commit.gpgsign=false \
-    commit -q -m "titan-cui package smoke" && git -c tag.gpgsign=false tag v0.1.0)
+    commit -q -m "titan-cui package smoke" && git -c tag.gpgsign=false tag v0.2.0)
 rocks=$workspace/rocks
 mkdir "$rocks"
 src_url=$src
@@ -436,6 +436,10 @@ local devtools = import "cui.devtools"
 local ai = import "cui.ai"
 local instruments = import "cui.instruments"
 local social = import "cui.social"
+local views = import "cui.views"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
 
 local labels = 0
 
@@ -443,6 +447,30 @@ local function frames(ui: cui.Context): string
   const result = instruments.DotChartResult { hovered = 0, x = 0.0, value = 0.0, clicked = false }
   const times: {float} = { 9.0, 13.5 }
   local selected, page = 0, 0
+  const tree = views.Tree<|string|>()
+  tree:add_branch("src")
+  tree:add("main.titan", "src")
+  tree:set_open("src", true)
+  const tree_cols: {views.Column<|string|>} = {
+    views.Column<|string|> { title = "Name", width = 140.0, text = function(s: string): string return s end },
+  }
+  const tbl = views.Table<|string|>()
+  tbl:set_rows({ "beta", "alpha" })
+  const tbl_cols: {views.Column<|string|>} = {
+    views.Column<|string|> { title = "Item", text = function(s: string): string return s end,
+      less = function(a: string, b: string): boolean return a < b end },
+  }
+  tbl:sort_by(tbl_cols[1])
+  const list = views.List<|string|>({ "one", "two" })
+  const board = kanban.Board<|string|>()
+  const todo_lane = board:add_lane("Todo")
+  board:add("ship", todo_lane)
+  const mode = forms.Choice<|string|>({ "a", "b" }, { "A", "B" }, "b")
+  const form = forms.Form()
+  const name_buf = form:text { label = "Name", required = true }
+  name_buf:set("titan")
+  const palette = commands.Palette()
+  palette:add { title = "Ping", run = function() end }
   for _ = 1, 3 do
     ui:begin_frame()
     layout.column { ui = ui, pad = 12.0, gap = 6.0, body = function()
@@ -469,6 +497,16 @@ local function frames(ui: cui.Context): string
           return strings.format("%.0f", x)
         end, into = result }
       instruments.event_track { ui = ui, id = "track", times = times, capacity = 8, min = 0.0, max = 24.0 }
+      tree:show { ui = ui, id = "smoke-tree", columns = tree_cols, height = cui.px(64.0) }
+      tbl:show { ui = ui, id = "smoke-tbl", columns = tbl_cols }
+      tbl:grid { ui = ui, id = "smoke-grid", columns = tbl_cols, height = cui.px(60.0) }
+      list:show { ui = ui, id = "smoke-list", row = function(u: cui.Context, item: string) controls.text(u, item) end }
+      list:show { ui = ui, id = "smoke-rlist", reorderable = true,
+        row = function(u: cui.Context, item: string) controls.text(u, item) end }
+      board:show(ui, "smoke-board", function(u: cui.Context, card: string) controls.text(u, card) end)
+      mode:segmented(ui, "smoke-choice")
+      form:show(ui, "smoke-form")
+      palette:show(ui, "smoke-palette", cui.MOD_PRIMARY, cui.KEY_K)
     end }
     ui:end_frame()
   end
@@ -476,6 +514,10 @@ local function frames(ui: cui.Context): string
   if selected ~= 2 then return "segmented/select index " .. selected end
   if page ~= 3 then return "pagination page " .. page end
   if #times ~= 2 or times[1] ~= 9.0 or times[2] ~= 13.5 then return "event_track changed its times" end
+  if tree:count() ~= 2 or tbl:rows()[1] ~= "alpha" or list:count() ~= 2 then return "views model state mismatch" end
+  if todo_lane:count() ~= 1 or mode:get() ~= "b" or not form:is_valid() or palette:is_open() then
+    return "high-level model state mismatch"
+  end
   return ""
 end
 

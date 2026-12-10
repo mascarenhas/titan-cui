@@ -1,0 +1,17 @@
+-- expect: expected { kit_lane_cards_are_read_only.Card } but found const { kit_lane_cards_are_read_only.Card }
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- Mutable cards.
+function f(lane: kanban.Lane<|Card|>): {Card}
+  const cards: {Card} = lane:cards()
+  return cards
+end

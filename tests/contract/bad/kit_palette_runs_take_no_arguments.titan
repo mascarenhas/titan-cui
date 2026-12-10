@@ -1,0 +1,16 @@
+-- expect: types in argument 2 of call to method 'cui.commands.Palette:add' do not match, expected function (): () but found function (integer): ()
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- A command taking an argument.
+function f(p: commands.Palette)
+  p:add("Run", function (_: integer) end)
+end

@@ -1,0 +1,16 @@
+-- expect: do not match, expected const? { string } but found { kit_choice_labels_are_strings.Card }
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- Cards as labels.
+function f(cards: {Card}): forms.Choice<|Card|>
+  return forms.Choice<|Card|>(cards, cards)
+end
