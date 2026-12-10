@@ -58,6 +58,9 @@ local const TREE_REPACK_MIN: integer = 64
 -- Separates a widget id from the mapping generation in the id CUI sees.
 local const TREE_KEY_MARK: string = "\x1F"
 
+-- Why reshaping is refused while a `walk` runs, in any Task.
+local const TREE_WALKED: string = "the tree is being walked"
+
 --- One request for the children of a branch of a lazy tree, given to the tree's loader. Answer
 -- it with `finish` or `abort`, now or later; a request that is no longer current changes nothing.
 record Load<|T|>
@@ -92,10 +95,24 @@ record Tree<|T|>
   local dead: integer
   local at: integer
   local busy: integer
+  local walkers: integer               -- `walk` calls under way, in any Task
   local gen: integer
-  local key_for: string?
-  local key: string
+  local keys: {string: string}         -- widget key by id, for this mapping generation
+  local prev_keys: {string: string}    -- the same, for the last generation that was shown
   local pressed: boolean
+  -- what showed the tree since the last remap: the one (Context, id), whether another one did
+  -- too, and whether the last show left its context menu open
+  local seen_ui: cui.Context?
+  local seen_id: string?
+  local multi_view: boolean
+  local menu_open: boolean
+  -- `reveal` or `set_cursor` asked for a scroll; a presentation CUI has not built yet first gets
+  -- one frame with the first row as cursor (it is then primed)
+  local reveal_pending: boolean
+  local primed_ui: cui.Context?
+  local primed_key: string?
+  local mounted_ui: cui.Context?
+  local mounted_key: string?
 end
 
 local function tree_new<|T|>(classify: (function (T): boolean)?): Tree<|T|>
@@ -105,7 +122,9 @@ local function tree_new<|T|>(classify: (function (T): boolean)?): Tree<|T|>
                                          drop_target = 0, drop_where = -1 },
            header = data.TableSort { column = 0, descending = false }, cols = {},
            classify = classify, loader = nil, sorted = nil, descending = false, root = 0, root_tail = 0,
-           live = 0, dead = 0, at = 0, busy = IDLE, gen = 0, key_for = nil, key = "", pressed = false }
+           live = 0, dead = 0, at = 0, busy = IDLE, walkers = 0, gen = 0, keys = {}, prev_keys = {},
+           pressed = false, seen_ui = nil, seen_id = nil, multi_view = false, menu_open = false,
+           reveal_pending = false, primed_ui = nil, primed_key = nil, mounted_ui = nil, mounted_key = nil }
 end
 
 --- An empty tree, filled with `add` and `add_branch`: `views.Tree<|Node|>()`.
@@ -115,8 +134,14 @@ end
 
 local function tree_busy_message(busy: integer): string
   if busy == SHOWING then return "the tree is being shown" end
-  if busy == READING then return "the tree is being walked" end
   return "a comparator or a classifier of the tree is running"
+end
+
+-- An item is a key of the tree's Maps: nil and NaN (not equal to itself) are refused before
+-- anything changes.
+local function tree_admit<|T|>(item: T, operation: string)
+  if (item as value) == nil then fail(operation, "nil cannot be an item") end
+  if item ~= item then fail(operation, "NaN is not equal to itself and cannot be an item") end
 end
 
 local function Tree:slot(item: T, operation: string): integer
@@ -128,9 +153,16 @@ local function Tree:slot(item: T, operation: string): integer
   return n
 end
 
--- Reshaping: refused while any application code runs inside the tree.
+-- Reshaping waits for the last walk to end, also one suspended in another Task. Checked again
+-- right before a change commits when application code ran since the entry check.
+local function Tree:unwalked(operation: string)
+  if self.walkers > 0 then fail(operation, TREE_WALKED .. ": change it afterwards") end
+end
+
+-- Reshaping: refused while any application code runs inside the tree or a walk is under way.
 local function Tree:structural(operation: string)
   if self.busy ~= IDLE then fail(operation, tree_busy_message(self.busy) .. ": change it afterwards") end
+  self:unwalked(operation)
 end
 
 -- Open, selected and cursor state: refused while CUI holds the nodes or a comparator or a
@@ -282,10 +314,13 @@ local function Tree:within(n: integer, ancestor: integer): boolean
 end
 
 -- The slot numbering changed: CUI's state under the old widget key names old slots, so every
--- presentation, in every Context, moves to a new key.
+-- presentation, in every Context, moves to a new key. The keys last shown stay known, for the
+-- keyboard focus to follow the tree.
 local function Tree:remap()
   self.gen = self.gen + 1
-  self.key_for = nil
+  if self.seen_ui ~= nil then self.prev_keys, self.keys = self.keys, {} end
+  self.seen_ui, self.seen_id, self.multi_view, self.menu_open = nil, nil, false, false
+  self.primed_ui, self.primed_key = nil, nil
 end
 
 -- Forget every slot.
@@ -296,8 +331,8 @@ local function Tree:reset()
   self:remap()
 end
 
--- Renumber the live slots compactly, keeping their order and state.
-local function Tree:repack()
+-- Renumber the live slots compactly, keeping their order and state; shown under `id` in `ui`.
+local function Tree:repack(ui: cui.Context, id: string)
   const map: {integer} = {}
   local n = 0
   for s = 1, #self.nodes do
@@ -340,23 +375,30 @@ local function Tree:repack()
   self.nodes, self.items, self.kinds, self.tails, self.requests, self.asked = nodes, items, kinds, tails, requests, asked
   self.root, self.root_tail, self.at = to(self.root), to(self.root_tail), to(self.at)
   self.dead = 0
-  self:remap()
+  -- When only this presentation showed the tree under the current key, between gestures and with
+  -- its menu closed, nothing CUI keeps for it names a slot (the cursor is passed at every show;
+  -- the Shift anchor may move): it keeps the key, with its scrolling, column widths and focus.
+  -- Any other presentation may hold a slot number, so every one moves to a new key.
+  const seen? = self.seen_ui
+  if self.menu_open or self.multi_view or (seen ~= nil and (seen ~= ui or self.seen_id ~= id)) then self:remap() end
 end
 
 -- The id CUI keeps a presentation's state under: `id`, then `id` and the mapping generation
--- once the slots were renumbered. The last one is cached, so showing allocates no string.
+-- once the slots were renumbered. Cached per id until the next remap, so showing allocates no
+-- string.
 local function Tree:widget_key(id: string): string
-  if self.gen == 0 then return id end
-  const have? = self.key_for
-  if have ~= nil and have == id then return self.key end
-  const key = id .. TREE_KEY_MARK .. self.gen
-  self.key_for, self.key = id, key
+  const have? = self.keys[id]
+  if have ~= nil then return have end
+  local key = id
+  if self.gen ~= 0 then key = id .. TREE_KEY_MARK .. self.gen end
+  self.keys[id] = key
   return key
 end
 
 -- Validated, then classified (locked), then linked.
 local function Tree:insert(item: T, parent: T?, branch: boolean, operation: string)
   self:structural(operation)
+  tree_admit(item, operation)
   if self.slots[item] ~= nil then fail(operation, "the item is already in this tree") end
   local p = 0
   if parent ~= nil then
@@ -365,15 +407,19 @@ local function Tree:insert(item: T, parent: T?, branch: boolean, operation: stri
     if pk == TREE_UNLOADED or pk == TREE_PENDING then fail(operation, "the parent's children are not loaded yet") end
   end
   local kind = TREE_LOADED
-  if not branch then kind = self:kind_of(item) end
+  if not branch then
+    kind = self:kind_of(item)
+    self:unwalked(operation)
+  end
   if p ~= 0 then self:become_branch(p) end
   self:append(self:alloc(item, kind), p)
 end
 
 --- Add `item` as the last child of `parent` (nil: the top level). In a lazy tree its `is_branch`
 -- decides whether it can be opened (its children unloaded); elsewhere it is a leaf, and a leaf
--- that receives a child becomes a branch. Raises for an item already in the tree, a parent not in
--- it, or a parent whose children are not loaded. O(1); one node record.
+-- that receives a child becomes a branch. Raises, changing nothing, for nil, NaN, an item already
+-- in the tree, a parent not in it, or a parent whose children are not loaded. O(1); one node
+-- record.
 function Tree:add(item: T, parent: T?)
   self:insert(item, parent, false, "views.Tree:add")
 end
@@ -407,8 +453,8 @@ function Tree:remove(item: T): boolean
   return true
 end
 
---- Remove every item. Like a repack, this resets CUI's transient state for the tree (an open
--- context menu, the Shift anchor, column widths, scrolling). O(1).
+--- Remove every item. This resets CUI's transient state for the tree in every presentation (an
+-- open context menu, the Shift anchor, column widths, scrolling); keyboard focus stays. O(1).
 function Tree:clear()
   self:structural("views.Tree:clear")
   self:reset()
@@ -501,11 +547,11 @@ end
 
 --- Call `visit` with every item in tree order (parents first) and its depth (0 at the top).
 -- While `visit` runs the tree cannot change shape; selection, open state and the cursor may
--- change. O(items).
+-- change. Walks may overlap (a visitor that waits lets another Task walk): the shape stays
+-- held until the last of them ended. O(items).
 function Tree:walk(visit: function (T, integer))
-  const was = self.busy
-  if was == IDLE then self.busy = READING end
-  defer self.busy = was
+  self.walkers = self.walkers + 1
+  defer self.walkers = self.walkers - 1
   local n = self.root
   local depth = 0
   while n ~= 0 do
@@ -536,6 +582,20 @@ local function Tree:cursor_slot(): integer
   return self.at
 end
 
+-- The cursor, moved up to its nearest visible ancestor (every branch above it open) as CUI
+-- moves a hidden cursor. O(depth).
+local function Tree:visible_cursor(): integer
+  local at = self:cursor_slot()
+  if at == 0 then return 0 end
+  local p = self.nodes[at].parent
+  while p ~= 0 do
+    if self.nodes[p].flags & cui.TREE_OPEN == 0 then at = p end
+    p = self.nodes[p].parent
+  end
+  self.at = at
+  return at
+end
+
 --- The item under the keyboard cursor; nil only in an empty tree. O(1).
 function Tree:cursor(): T?
   const n = self:cursor_slot()
@@ -543,11 +603,13 @@ function Tree:cursor(): T?
   return self.items[n]
 end
 
---- Put the keyboard cursor on `item`; the next `show` scrolls it into view. The cursor cannot be
--- removed: a tree with items always has one. O(1).
+--- Put the keyboard cursor on `item`; the next `show` scrolls it into view, also the first
+-- `show` in a place. Inside a closed branch the cursor shows on the nearest visible ancestor,
+-- where it then stays. The cursor cannot be removed: a tree with items always has one. O(1).
 function Tree:set_cursor(item: T)
   self:settable("views.Tree:set_cursor")
   self.at = self:slot(item, "views.Tree:set_cursor")
+  self.reveal_pending = true
 end
 
 --- Open or close a branch; a leaf is left alone. Opening a branch of a lazy tree whose children
@@ -570,8 +632,8 @@ function Tree:set_open(item: T, open: boolean)
   node.flags = node.flags | cui.TREE_OPEN
 end
 
---- Open every ancestor of `item` and put the cursor on it; the next `show` scrolls it into view.
--- O(depth).
+--- Open every ancestor of `item` and put the cursor on it; the next `show` scrolls it into view,
+-- also the first `show` in a place. O(depth).
 function Tree:reveal(item: T)
   self:settable("views.Tree:reveal")
   const n = self:slot(item, "views.Tree:reveal")
@@ -581,6 +643,7 @@ function Tree:reveal(item: T)
     p = self.nodes[p].parent
   end
   self.at = n
+  self.reveal_pending = true
 end
 
 --- Select or deselect `item`. O(1).
@@ -598,7 +661,7 @@ end
 
 -- Sort every sibling list by `less` (stable). Staged: the links change only after every
 -- comparison returned, so a raising `less` leaves the tree as it was.
-local function Tree:sort_levels(less: function (T, T): boolean, descending: boolean)
+local function Tree:sort_levels(less: function (T, T): boolean, descending: boolean, operation: string)
   const items = self.items
   const before = function (a: integer, b: integer): boolean
     const x, y = items[a], items[b]
@@ -630,6 +693,7 @@ local function Tree:sort_levels(less: function (T, T): boolean, descending: bool
     p = s
     head = self.nodes[s].first_child
   end
+  self:unwalked(operation)
   for i = 1, #lists do
     const list = lists[i]
     const owner = owners[i]
@@ -648,7 +712,7 @@ function Tree:sort(less: function (T, T): boolean, descending: boolean)
   self:structural("views.Tree:sort")
   self.busy = TREE_PREPARING
   defer self.busy = IDLE
-  self:sort_levels(less, descending)
+  self:sort_levels(less, descending, "views.Tree:sort")
   self.sorted = nil
 end
 
@@ -666,6 +730,7 @@ local function Tree:replace_children(p: integer, children: const? {T}, operation
   const kept: {T: boolean} = {}
   for i = 1, #fresh do
     const child = fresh[i]
+    tree_admit(child, operation)
     if kept[child] ~= nil then fail(operation, "a child appears twice, at position " .. i) end
     const at? = self.slots[child]
     if at ~= nil then
@@ -680,6 +745,7 @@ local function Tree:replace_children(p: integer, children: const? {T}, operation
     const child = fresh[i]
     if kept[child] then kinds[i] = TREE_FREE else kinds[i] = self:kind_of(child) end
   end
+  self:unwalked(operation)
   -- commit: nothing below calls application code
   local c = self.nodes[p].first_child
   self.nodes[p].first_child = 0
@@ -707,7 +773,7 @@ end
 --- Replace what is under `parent` with `children`, in that order. Children already under
 -- `parent` stay, with what is under them and their state; the others leave, and a cursor on
 -- one goes to `parent`. Marks `parent` loaded: an open request for it becomes stale. Raises,
--- changing nothing, for a hole, a duplicate or an item elsewhere in the tree. O(old + new
+-- changing nothing, for a hole, NaN, a duplicate or an item elsewhere in the tree. O(old + new
 -- children + items removed).
 function Tree:set_children(parent: T, children: const? {T})
   self:structural("views.Tree:set_children")
@@ -742,7 +808,7 @@ end
 -- nil to answer the request later. Raises while the tree is shown, walked, sorted or
 -- classifying. O(1).
 function Tree:set_loader(load: function (Load<|T|>): {T}?)
-  if self.busy ~= IDLE then fail("views.Tree:set_loader", tree_busy_message(self.busy) .. ": change it afterwards") end
+  self:structural("views.Tree:set_loader")
   self.loader = load
 end
 
@@ -939,48 +1005,80 @@ end
 -- drag to move items; `can_drop(place)` may refuse a place, and the tree itself refuses a drop
 -- inside a branch whose children are not loaded. `menu(ui, item)` builds the context menu of the
 -- item it was opened for. A click on a sortable header sorts every level by that column's
--- `less`, all or nothing.
+-- `less`, all or nothing. `columns` is read once, when the call starts: a change to the Array
+-- (from a builder, say) shows at the next `show`.
 --
 -- After the table's scope ended, in this order: the cursor, the loads CUI asked for and the drop
 -- are applied (no application code); the header sort; the loaders; the menu; then the events
 -- are returned. While `show` runs the tree is locked (methods that change it raise `cui.Error`);
 -- the first error of a builder, reader, comparator or loader leaves `show` unchanged, with every
--- scope it opened ended. A tree whose slots were renumbered (`clear`, or a repack after many
--- removals) starts each presentation with fresh CUI state: no menu, press, drag or Shift anchor
--- survives the renumbering, in any Context. Show distinct trees at one place under distinct ids.
+-- scope it opened ended. A cursor that code left inside a closed branch moves up to the nearest
+-- visible ancestor when the call starts, without a `cursor_moved`.
 --
--- A repack waits until the primary button was up at two shows of the tree in a row, so a press,
--- drag or release is not renumbered under its Context; a repack while another Context shows the
--- tree ends that gesture without a drop.
+-- `clear` (and removing the last item) starts every presentation, in every Context, with fresh
+-- CUI state: no menu, press, drag, Shift anchor, column width or scrolling survives; keyboard
+-- focus stays with the tree. Retired slots are reclaimed (a repack) when they number at least 64
+-- and outnumber the items, once the primary button was up at two shows of the tree in a row, so
+-- a press, drag or release is not renumbered under its Context. A tree shown under one id in one
+-- Context, with its context menu closed, keeps its CUI state through a repack (the Shift anchor
+-- may move); otherwise every presentation starts fresh as after `clear`, and a gesture another
+-- Context started ends without a drop. Show distinct trees at one place under distinct ids.
 --
--- Cost: CUI's marshal of every slot (retired slots included until a repack); three closures and
--- one `TreeEvents` per call; the builders' work for the rows in view.
+-- Cost: CUI's marshal of every slot (retired slots included until a repack); a copy of
+-- `columns`, three closures and one `TreeEvents` per call; the builders' work for the rows in
+-- view.
 function Tree:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, width: cui.Size?,
                    height: cui.Size?, row_height: float?, guides: boolean, draggable: boolean,
                    can_drop: (function (Drop<|T|>): boolean)?,
                    menu: (function (cui.Context, T))?): TreeEvents<|T|>
   if self.busy ~= IDLE then fail("views.Tree:show", tree_busy_message(self.busy)) end
-  if #columns == 0 then fail("views.Tree:show", "a tree needs at least one column") end
-  const name? = columns[1].text
+  if self.walkers > 0 then fail("views.Tree:show", TREE_WALKED) end
+  -- one snapshot of the columns serves the whole call: descriptors, cells and the header sort
+  const cols = copy_of(columns, "views.Tree:show")
+  if #cols == 0 then fail("views.Tree:show", "a tree needs at least one column") end
+  const name? = cols[1].text
   if name == nil then fail("views.Tree:show", "the first column needs `text`: it names the items") end
   -- retired slots are reclaimed between gestures: the button is up, and was up at the last show
   -- (a release this frame still drops on the old numbering)
   const down = ui:mouse_down(cui.MOUSE_LEFT)
-  if self.dead >= TREE_REPACK_MIN and self.dead > self.live and not down and not self.pressed then self:repack() end
+  if self.dead >= TREE_REPACK_MIN and self.dead > self.live and not down and not self.pressed then self:repack(ui, id) end
   self.pressed = down
+  const seen? = self.seen_ui
+  if seen == nil then
+    self.seen_ui, self.seen_id = ui, id
+  elseif seen ~= ui or self.seen_id ~= id then
+    self.multi_view = true
+  end
   const key = self:widget_key(id)
-  sync_grid_columns(self.cols, columns)
-  self.header.column, self.header.descending = column_index(columns, self.sorted), self.descending
+  -- the keyboard focus follows the tree to a new key
+  const prev? = self.prev_keys[id]
+  if prev ~= nil and prev ~= key and ui:focused_id() == ui:make_id(prev) then ui:focus_id(ui:make_id(key)) end
+  sync_grid_columns(self.cols, cols)
+  self.header.column, self.header.descending = column_index(cols, self.sorted), self.descending
   const items = self.items
-  const icon? = columns[1].icon
-  const before = self:cursor_slot()
+  const icon? = cols[1].icon
+  -- a cursor that code left inside a closed branch moves up now, as CUI would move it: inside the
+  -- table only the user moves the cursor
+  const before = self:visible_cursor()
+  -- CUI scrolls to the cursor it is given only in a presentation that already has a cursor: for a
+  -- reveal, a presentation it has not built gets the first row for one frame, then the cursor
+  local priming, revealing = false, false
+  if self.reveal_pending then
+    const primed? = self.primed_ui
+    if primed == nil and (self.mounted_ui ~= ui or self.mounted_key ~= key) and before ~= self.root then
+      priming = true
+    elseif primed == nil or (primed == ui and self.primed_key == key) then
+      revealing = true
+    end
+  end
   local clicked = 0
   local cursor = 0
   self.busy = SHOWING
   defer self.busy = IDLE
   do
     const _, c = data.tree_table { ui = ui, id = key, columns = self.cols, nodes = self.nodes, width = width,
-      height = height, row_height = row_height, root = self.root, sort = self.header, cursor = before,
+      height = height, row_height = row_height, root = self.root, sort = self.header,
+      cursor = priming and self.root or before,
       guides = guides, draggable = draggable, into = self.into,
       label = function (n: integer): string
         const item? = items[n]
@@ -1001,8 +1099,8 @@ function Tree:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, w
           const item? = items[n]
           if item ~= nil and name ~= nil then
             data.tree_table_name(ui, name(item), icon ~= nil and icon(item) or "")
-            for k = 2, #columns do
-              const col = columns[k]
+            for k = 2, #cols do
+              const col = cols[k]
               const cell? = col.cell
               const text? = col.text
               if cell ~= nil then
@@ -1022,10 +1120,20 @@ function Tree:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, w
     self:reconcile()
     raise error, traceback
   end
-  -- The table ended and wrote the nodes back. First what calls no application code: the cursor,
-  -- the loads (known children clear CUI's loading flag now, the rest wait to be served) and the drop.
+  self.mounted_ui, self.mounted_key = ui, key
+  -- The table ended and wrote the nodes back. First what calls no application code: the cursor
+  -- (inside a branch the user closed, it moves up), the loads (known children clear CUI's loading
+  -- flag now, the rest wait to be served) and the drop.
   const ev = self.into
-  if cursor > 0 and cursor <= #self.kinds and self.kinds[cursor] ~= TREE_FREE then self.at = cursor end
+  if priming then
+    self.primed_ui, self.primed_key = ui, key
+    ui:request_redraw()
+  else
+    if revealing then self.reveal_pending, self.primed_ui, self.primed_key = false, nil, nil end
+    if cursor > 0 and cursor <= #self.kinds and self.kinds[cursor] ~= TREE_FREE then self.at = cursor end
+  end
+  local cursor_moved: T? = nil
+  if self:visible_cursor() ~= before and self.at > 0 then cursor_moved = items[self.at] end
   for i = 1, #ev.load do
     const n = ev.load[i]
     const kind = self.kinds[n]
@@ -1049,6 +1157,7 @@ function Tree:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, w
       end
     end
     if #slots > 0 then
+      self:unwalked("views.Tree:show")
       const to_item = items[target]
       const to = tree_drop(to_item, ev.drop_where)
       if self:relink(slots, target, ev.drop_where) then moved = Moved<|T|> { items = dropped as const {T}, to = to } end
@@ -1056,12 +1165,12 @@ function Tree:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, w
   end
   -- A header click: sort by that column. A raising `less` keeps the order and the indicator.
   const by_column = self.header.column
-  if by_column ~= column_index(columns, self.sorted) or self.header.descending ~= self.descending then
-    if by_column >= 1 and by_column <= #columns then
-      const by = columns[by_column]
+  if by_column ~= column_index(cols, self.sorted) or self.header.descending ~= self.descending then
+    if by_column >= 1 and by_column <= #cols then
+      const by = cols[by_column]
       const less? = by.less
       if less ~= nil then
-        self:sort_levels(less, self.header.descending)
+        self:sort_levels(less, self.header.descending, "views.Tree:show")
         self.sorted, self.descending = by, self.header.descending
         ui:request_redraw()
       end
@@ -1069,18 +1178,18 @@ function Tree:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, w
   end
   const failed, err, trace = self:run_loads()
   if failed then raise err, trace end
+  local menu_open = false
   if menu ~= nil then
-    data.tree_table_menu_with(ui, key, function (node: integer)
+    menu_open = data.tree_table_menu_with(ui, key, function (node: integer)
       const item? = items[node]
       if item ~= nil then menu(ui, item) end
     end, 0)
   end
+  self.menu_open = menu_open
   local clicked_item: T? = nil
   if clicked > 0 then clicked_item = items[clicked] end
   local activated: T? = nil
   if ev.activated > 0 then activated = items[ev.activated] end
-  local cursor_moved: T? = nil
-  if self.at ~= before and self.at > 0 then cursor_moved = items[self.at] end
   local expanded: T? = nil
   if ev.expanded > 0 then expanded = items[ev.expanded] end
   local collapsed: T? = nil
@@ -1091,7 +1200,7 @@ end
 
 --- A tree read from `children` now: `children(item)` returning nil makes `item` a leaf, an Array
 -- (even empty) a branch with those children, in order. Afterwards the `Tree` is the authority.
--- Raises for an item that appears twice or a hole. O(items); no recursion.
+-- Raises for an item that appears twice, a hole or NaN. O(items); no recursion.
 function tree_of<|T|>(roots: const? {T}, children: function (T): {T}?): Tree<|T|>
   const t: Tree<|T|> = tree_new(nil)
   const todo: {T} = copy_of(roots, "views.tree_of")
@@ -1102,6 +1211,7 @@ function tree_of<|T|>(roots: const? {T}, children: function (T): {T}?): Tree<|T|
     const item = todo[head]
     const p = parents[head]
     head = head + 1
+    tree_admit(item, "views.tree_of")
     if t.slots[item] ~= nil then fail("views.tree_of", "an item appears twice") end
     const kids? = children(item)
     const n = t:alloc(item, kids ~= nil and TREE_LOADED or TREE_LEAF)
@@ -1119,12 +1229,13 @@ end
 
 --- A lazy tree holding `roots`: `is_branch(item)` says which items can be opened, and `load` is
 -- asked for a branch's children the first time it opens (or after `unload`). `load` may be
--- given later with `Tree:set_loader`. Raises for a duplicate or a hole.
+-- given later with `Tree:set_loader`. Raises for a duplicate, a hole, nil or NaN.
 function lazy_tree<|T|>(roots: const? {T}, is_branch: function (T): boolean,
                         load: (function (Load<|T|>): {T}?)?): Tree<|T|>
   const t: Tree<|T|> = tree_new(is_branch)
   t.loader = load
   const first = copy_of(roots, "views.lazy_tree")
+  for i = 1, #first do tree_admit(first[i], "views.lazy_tree") end
   for i = 1, #first do t:add(first[i]) end
   return t
 end
