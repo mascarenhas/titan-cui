@@ -1,9 +1,9 @@
 rockspec_format = "3.0"
 package = "titan-cui"
-version = "0.2.0-1"
+version = "0.3.0-1"
 source = {
    url = "git+https://github.com/mascarenhas/titan-cui.git",
-   tag = "v0.2.0",
+   tag = "v0.3.0",
 }
 description = {
    summary = "Titan bindings and typed high-level models for CUI, an immediate-mode C99 GUI library",
@@ -14,7 +14,7 @@ BSDs programs choose a headless backend, or Wayland and X11 when their headers
 were found at build time, when the window opens; macOS uses Cocoa and
 Windows Win32. Includes pure-Titan typed model modules (cui.views, cui.kanban,
 cui.forms, cui.commands), core hand-written bindings (cui, cui.app,
-cui.layout, cui.theme, cui.draw, cui.icons, cui.files), and the eleven
+cui.layout, cui.theme, cui.draw, cui.icons, cui.files, cui.hud), and the eleven
 component modules generated from CUI's catalog (cui.controls, cui.inputs,
 cui.navigation, cui.overlay, cui.data, cui.charts, cui.planning, cui.devtools,
 cui.ai, cui.instruments, cui.social). The browser companion is the separate
