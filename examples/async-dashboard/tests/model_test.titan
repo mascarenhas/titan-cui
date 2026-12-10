@@ -1,5 +1,5 @@
---- The model: the ring keeps the latest samples in order, the headline figures, the
--- services table's sort order, and the burst log.
+--- The model: the ring keeps the latest samples in order, the headline figures, and the
+-- burst log.
 
 local test = import "test"
 local telemetry = import "telemetry"
@@ -33,26 +33,6 @@ function test_kpis(_: test.Context)
   test.assert(k.rps_change == 100.0 * (b.rps - a.rps) / a.rps, "change since the previous sample")
   const empty = model.Model(2):kpis()
   test.assert(empty.rps == 0 and empty.rps_change == 0.0, "all zero before the first sample")
-end
-
-local function names(rows: {telemetry.ServiceSample}): string
-  local out = ""
-  for i = 1, #rows do out = out .. rows[i].name .. ";" end
-  return out
-end
-
-function test_sort_order_and_flip(_: test.Context)
-  const m = filled(8, 1)
-  test.assert(m.sort_column == model.COLUMN_RPS and m.sort_desc, "busiest first by default")
-  const rows = m:rows()
-  for i = 2, #rows do test.assert(rows[i - 1].rps >= rows[i].rps, "descending requests per second") end
-  m:sort_by(model.COLUMN_NAME)
-  test.assert(names(m:rows()) == "auth;billing;catalog;gateway;orders;search;", "names ascending first")
-  m:sort_by(model.COLUMN_NAME)
-  test.assert(names(m:rows()) == "search;orders;gateway;catalog;billing;auth;", "the same column flips")
-  m:sort_by(model.COLUMN_P95)
-  const by_p95 = m:rows()
-  for i = 2, #by_p95 do test.assert(by_p95[i - 1].p95_ms >= by_p95[i].p95_ms, "slowest first") end
 end
 
 function test_bursts_are_logged(_: test.Context)

@@ -1,65 +1,79 @@
 --- The project: the tree's order, moving cards, and the diff of the edited file against
 -- the saved one, with all hunks and with fewer than C found.
 
-local cui = import "cui"
 local data = import "cui.data"
+local views = import "cui.views"
 local test = import "test"
 local project = import "project"
 
-local function names(p: project.Project, parent: integer): string
+local function names(p: project.Project, parent: project.Node?): string
   local out = ""
-  const kids = p:children(parent)
-  for i = 1, #kids do out = out .. p.nodes[kids[i]]:name() .. ";" end
+  const kids = p.files:children(parent)
+  for i = 1, #kids do out = out .. kids[i]:name() .. ";" end
   return out
+end
+
+local function find(p: project.Project, name: string): project.Node
+  local found: project.Node? = nil
+  p.files:walk(function (n: project.Node, _: integer)
+    if n:name() == name then found = n end
+  end)
+  if found == nil then raise "node not found: " .. name end
+  return found
 end
 
 function test_tree_order(_: test.Context)
   const p = project.Project()
-  const src = p:find("src")
-  const tests = p:find("tests")
-  const main_n = p:find("main.titan")
-  test.assert(names(p, 0) == "README.md;src;tests;", "top level: " .. names(p, 0))
+  const src = find(p, "src")
+  const tests = find(p, "tests")
+  const main_n = find(p, "main.titan")
+  test.assert(names(p, nil) == "README.md;src;tests;", "top level: " .. names(p, nil))
   test.assert(names(p, src) == "main.titan;plugin.lua;view.titan;", "src: " .. names(p, src))
   test.assert(names(p, tests) == "view_test.titan;", "tests: " .. names(p, tests))
-  test.assert(p:is_folder(tests) and not p:is_folder(main_n), "folders and files")
-  test.assert(p.tree_nodes[tests].next_sibling == 0, "last folder has no stray next_sibling")
+  test.assert(p.files:is_branch(tests) and not p.files:is_branch(main_n), "folders and files")
 end
 
 function test_tree_move_into_folder_and_repeated_top_level_reorders(_: test.Context)
   const p = project.Project()
-  const readme = p:find("README.md")
-  const src = p:find("src")
-  const tests = p:find("tests")
-  const main_n = p:find("main.titan")
-  p:move_nodes({ main_n }, tests, cui.TREE_DROP_INSIDE)
+  const readme = find(p, "README.md")
+  const src = find(p, "src")
+  const tests = find(p, "tests")
+  const main_n = find(p, "main.titan")
+  test.assert(p.files:move({ main_n }, views.Drop<|project.Node|>.inside(tests)), "move main into tests")
   test.assert(names(p, src) == "plugin.lua;view.titan;", "src without main: " .. names(p, src))
   test.assert(names(p, tests) == "view_test.titan;main.titan;", "tests: " .. names(p, tests))
-  -- Repeated top-level moves that change `p.root` must preserve every top-level node.
-  p:move_nodes({ readme }, tests, cui.TREE_DROP_AFTER)
-  test.assert(p.root == src and names(p, 0) == "src;tests;README.md;", "after move 1: " .. names(p, 0))
-  p:move_nodes({ src }, readme, cui.TREE_DROP_AFTER)
-  test.assert(p.root == tests and names(p, 0) == "tests;README.md;src;", "after move 2: " .. names(p, 0))
-  p:move_nodes({ readme }, tests, cui.TREE_DROP_BEFORE)
-  test.assert(p.root == readme and names(p, 0) == "README.md;tests;src;", "after move 3: " .. names(p, 0))
+  -- Repeated top-level moves must preserve every top-level node and subtree.
+  test.assert(p.files:move({ readme }, views.Drop<|project.Node|>.after(tests)), "move 1")
+  test.assert(names(p, nil) == "src;tests;README.md;", "after move 1: " .. names(p, nil))
+  test.assert(p.files:move({ src }, views.Drop<|project.Node|>.after(readme)), "move 2")
+  test.assert(names(p, nil) == "tests;README.md;src;", "after move 2: " .. names(p, nil))
+  test.assert(p.files:move({ readme }, views.Drop<|project.Node|>.before(tests)), "move 3")
+  test.assert(names(p, nil) == "README.md;tests;src;", "after move 3: " .. names(p, nil))
 end
 
-local function titles(p: project.Project, column: integer): string
+local function titles(p: project.Project, lane_index: integer): string
   local out = ""
-  const col = p.columns[column]
-  for i = 1, #col do out = out .. col[i].id .. ";" end
+  const cards = p.board:lanes()[lane_index]:cards()
+  for i = 1, #cards do out = out .. cards[i].title .. ";" end
   return out
 end
 
 function test_move_card(_: test.Context)
   const p = project.Project()
-  p:move_card(1, 3, 1)
-  test.assert(titles(p, 1) == "2;" and titles(p, 3) == "1;4;", "card 1 first in Done: " .. titles(p, 3))
-  p:move_card(1, 3, 9)
-  test.assert(titles(p, 3) == "4;1;", "past the end goes last: " .. titles(p, 3))
-  p:move_card(4, 2, 2)
-  test.assert(titles(p, 2) == "3;4;" and titles(p, 3) == "1;", "into Doing, second: " .. titles(p, 2))
-  p:move_card(99, 1, 1)
-  test.assert(titles(p, 1) == "2;", "an unknown card moves nothing")
+  const lanes = p.board:lanes()
+  const c1 = lanes[1]:cards()[1]
+  const c4 = lanes[3]:cards()[1]
+  test.assert(p.board:move(c1, lanes[3], 1), "move c1 first in Done")
+  test.assert(titles(p, 1) == "Read the name from args;"
+    and titles(p, 3) == "Excited greetings;Diff against the saved file;", "card 1 first in Done: " .. titles(p, 3))
+  test.assert(p.board:move(c1, lanes[3], 9), "past the end goes last")
+  test.assert(titles(p, 3) == "Diff against the saved file;Excited greetings;", "past the end: " .. titles(p, 3))
+  test.assert(p.board:move(c4, lanes[2], 2), "into Doing, second")
+  test.assert(titles(p, 2) == "Highlight Lua plugins;Diff against the saved file;"
+    and titles(p, 3) == "Excited greetings;", "into Doing, second: " .. titles(p, 2))
+  const ghost = project.Card { title = "Unplaced", tag = "other" }
+  test.assert(not p.board:move(ghost, lanes[1], 1), "an unknown card moves nothing")
+  test.assert(titles(p, 1) == "Read the name from args;", "Todo unchanged")
 end
 
 function test_diff_counts_and_a_small_capacity(t: test.Context)

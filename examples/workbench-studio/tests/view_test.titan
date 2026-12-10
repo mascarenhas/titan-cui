@@ -24,13 +24,21 @@ local const TYPE: {integer} = { 87, 212, 212 }
 -- Accent pixels in the snapshot frame on the native offscreen software renderer.
 local const ACCENT_PIXELS: integer = 20785
 
-local function names(p: project.Project, parent: integer): string
+local function names(p: project.Project, parent: project.Node?): string
   local out = ""
-  const kids = p:children(parent)
-  for i = 1, #kids do out = out .. p.nodes[kids[i]]:name() .. ";" end
+  const kids = p.files:children(parent)
+  for i = 1, #kids do out = out .. kids[i]:name() .. ";" end
   return out
 end
 
+local function find(p: project.Project, name: string): project.Node
+  local found: project.Node? = nil
+  p.files:walk(function (n: project.Node, _: integer)
+    if n:name() == name then found = n end
+  end)
+  if found == nil then raise "node not found: " .. name end
+  return found
+end
 local function screen(a: assistant.Assistant): view.Screen
   const p = project.Project()
   return view.Screen(p, workspace.Workspace(p.main_file), a, function (prompt: string)
@@ -130,18 +138,43 @@ function test_titan_keywords_and_types_are_highlighted(t: test.Context)
   test.assert(lua_kw > 100 and lua_ty == 0, "Lua keywords, no types: " .. lua_kw .. ", " .. lua_ty)
 end
 
+function test_clicking_the_cursor_file_reopens_it(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const s = screen(main.snapshot_assistant())
+  frames(ui, s, 3)
+  const tree = s.tree
+  const row = function (k: integer): float return tree.y + 87.0 + 32.0 * (k - 1) end
+  -- Click plugin.lua (row 4) so the tree cursor sits on plugin.lua.
+  move(ui, s, tree.x + 110.0, row(4))
+  press(ui, s, true)
+  press(ui, s, false)
+  frames(ui, s, 2)
+  test.assert(s.w.file == s.p.plugin_file, "first click opened plugin.lua")
+  -- Switch the workspace back to main.titan without changing the tree cursor, then click row 4 again.
+  s.w.file = s.p.main_file
+  frames(ui, s, 35)
+  press(ui, s, true)
+  press(ui, s, false)
+  frames(ui, s, 2)
+  test.assert(s.w.file == s.p.plugin_file, "clicking the cursor row again reopens plugin.lua via ev.clicked")
+end
+
 function test_a_card_moves_to_another_column(_: test.Context)
   const ui = offscreen()
   defer ui:close()
   const s = screen(main.snapshot_assistant())
   frames(ui, s, 3)
-  const from? = s.cards[1]
-  const done? = s.cards[4]
+  const lanes = s.p.board:lanes()
+  const card1 = lanes[1]:cards()[1]
+  const card2 = lanes[1]:cards()[2]
+  const card4 = lanes[3]:cards()[1]
+  const from? = s.cards[card1]
+  const done? = s.cards[card4]
   test.assert(from ~= nil and done ~= nil, "the cards were laid out")
   drag(ui, s, from.x + 10.0, from.y + from.h / 2.0, done.x + 20.0, done.y + done.h + 60.0)
-  const col = s.p.columns[3]
-  test.assert(#col == 2 and col[2].id == 1, "card 1 is last in Done: " .. #col .. " cards")
-  test.assert(#s.p.columns[1] == 1 and s.p.columns[1][1].id == 2, "Todo keeps card 2")
+  test.assert(lanes[3]:count() == 2 and lanes[3]:cards()[2] == card1, "card 1 is last in Done")
+  test.assert(lanes[1]:count() == 1 and lanes[1]:cards()[1] == card2, "Todo keeps card 2")
 end
 
 function test_a_file_dragged_onto_a_folder_moves_into_it(_: test.Context)
@@ -149,19 +182,19 @@ function test_a_file_dragged_onto_a_folder_moves_into_it(_: test.Context)
   defer ui:close()
   const s = screen(main.snapshot_assistant())
   frames(ui, s, 3)
-  const t = s.tree
-  test.assert(t.w > 200.0, "the tree has a size")
+  const tree = s.tree
+  test.assert(tree.w > 200.0, "the tree has a size")
   -- Rows: 1 README.md, 2 src, 3 main.titan, 4 plugin.lua, 5 view.titan, 6 tests, 7 view_test.titan.
-  const row = function (k: integer): float return t.y + 87.0 + 32.0 * (k - 1) end
-  const main_n = s.p:find("main.titan")
-  const tests_n = s.p:find("tests")
-  const before = s.labels + s.drop_checks
-  drag(ui, s, t.x + 110.0, row(3), t.x + 90.0, row(6))
-  test.assert(#s.dropped == 1 and s.dropped[1] == main_n, "main.titan was dropped")
-  test.assert(s.drop_target == tests_n, "on tests: " .. s.drop_target)
-  test.assert(s.drop_checks > 0, "can_drop was asked")
-  test.assert(s.labels + s.drop_checks > before, "the tree's callbacks ran")
-  const kids = s.p:children(tests_n)
+  const row = function (k: integer): float return tree.y + 87.0 + 32.0 * (k - 1) end
+  const main_n, tests_n = find(s.p, "main.titan"), find(s.p, "tests")
+  drag(ui, s, tree.x + 110.0, row(3), tree.x + 90.0, row(6))
+  const mv? = s.dropped
+  test.assert(mv ~= nil and #mv.items == 1 and mv.items[1] == main_n, "main.titan was dropped")
+  case mv.to
+  when inside(parent) then test.assert(parent == tests_n, "on tests")
+  else test.assert(false, "dropped inside")
+  end
+  const kids = s.p.files:children(tests_n)
   test.assert(#kids == 2 and kids[2] == main_n, "main.titan is now in tests")
 end
 
@@ -170,16 +203,16 @@ function test_top_level_repeated_drags_keep_tree_consistent(_: test.Context)
   defer ui:close()
   const s = screen(main.snapshot_assistant())
   frames(ui, s, 3)
-  const t = s.tree
-  const row = function (k: integer): float return t.y + 87.0 + 32.0 * (k - 1) end
+  const tree = s.tree
+  const row = function (k: integer): float return tree.y + 87.0 + 32.0 * (k - 1) end
   -- Drag top-level README.md (row 1) below the last row -> after tests.
-  drag(ui, s, t.x + 110.0, row(1), t.x + 90.0, row(7) + 24.0)
-  test.assert(names(s.p, 0) == "src;tests;README.md;", "after first top-level drag: " .. names(s.p, 0))
+  drag(ui, s, tree.x + 110.0, row(1), tree.x + 90.0, row(7) + 24.0)
+  test.assert(names(s.p, nil) == "src;tests;README.md;", "after first top-level drag: " .. names(s.p, nil))
   -- Drag the new root `src` (row 1) below README.md -> after README.md.
-  drag(ui, s, t.x + 110.0, row(1), t.x + 90.0, row(7) + 24.0)
-  test.assert(names(s.p, 0) == "tests;README.md;src;", "after second top-level drag: " .. names(s.p, 0))
-  test.assert(names(s.p, s.p:find("src")) == "main.titan;plugin.lua;view.titan;", "src kept its children")
-  test.assert(names(s.p, s.p:find("tests")) == "view_test.titan;", "tests kept its child")
+  drag(ui, s, tree.x + 110.0, row(1), tree.x + 90.0, row(7) + 24.0)
+  test.assert(names(s.p, nil) == "tests;README.md;src;", "after second top-level drag: " .. names(s.p, nil))
+  test.assert(names(s.p, find(s.p, "src")) == "main.titan;plugin.lua;view.titan;", "src kept its children")
+  test.assert(names(s.p, find(s.p, "tests")) == "view_test.titan;", "tests kept its child")
 end
 
 function test_emptying_folder_reopens_without_spinner_and_accepts_drops(_: test.Context)
@@ -187,48 +220,46 @@ function test_emptying_folder_reopens_without_spinner_and_accepts_drops(_: test.
   defer ui:close()
   const s = screen(main.snapshot_assistant())
   frames(ui, s, 3)
-  const t = s.tree
-  const row = function (k: integer): float return t.y + 87.0 + 32.0 * (k - 1) end
-  const src = s.p:find("src")
-  const tests = s.p:find("tests")
-  const readme = s.p:find("README.md")
+  const tree = s.tree
+  const files = s.p.files
+  const row = function (k: integer): float return tree.y + 87.0 + 32.0 * (k - 1) end
+  const src, tests, readme = find(s.p, "src"), find(s.p, "tests"), find(s.p, "README.md")
   -- 1) Drag view_test.titan (row 7) into src (row 2), leaving tests empty at row 7.
-  drag(ui, s, t.x + 110.0, row(7), t.x + 90.0, row(2))
-  test.assert(#s.p:children(tests) == 0, "tests is now empty")
+  drag(ui, s, tree.x + 110.0, row(7), tree.x + 90.0, row(2))
+  test.assert(#files:children(tests) == 0, "tests is now empty")
   test.assert(names(s.p, src) == "main.titan;plugin.lua;view.titan;view_test.titan;", "src: " .. names(s.p, src))
-  test.assert(s.p.tree_nodes[tests].flags & cui.TREE_HAS_CHILDREN ~= 0, "empty folder stays droppable")
+  test.assert(files:is_branch(tests), "empty folder stays a folder")
   -- Immediate drop into the still-open empty tests folder works.
-  drag(ui, s, t.x + 110.0, row(1), t.x + 90.0, row(7))
+  drag(ui, s, tree.x + 110.0, row(1), tree.x + 90.0, row(7))
   test.assert(names(s.p, tests) == "README.md;", "immediate drop into open empty folder: " .. names(s.p, tests))
   -- Empty tests again (README.md is now row 7 -> move back before src at row 1).
-  drag(ui, s, t.x + 110.0, row(7), t.x + 90.0, row(1) - 10.0)
-  test.assert(#s.p:children(tests) == 0 and names(s.p, 0) == "README.md;src;tests;", "emptied tests again")
+  drag(ui, s, tree.x + 110.0, row(7), tree.x + 90.0, row(1) - 10.0)
+  test.assert(#files:children(tests) == 0 and names(s.p, nil) == "README.md;src;tests;", "emptied tests again")
   -- 2) Click tests chevron (row 7) to collapse, then click again to reopen: no Loading spinner.
-  move(ui, s, t.x + 30.0, row(7))
+  move(ui, s, tree.x + 30.0, row(7))
   press(ui, s, true)
   press(ui, s, false)
   frames(ui, s, 2)
-  test.assert(not s.p:is_open(tests), "tests collapsed")
+  test.assert(not files:is_open(tests), "tests collapsed")
   press(ui, s, true)
   press(ui, s, false)
   frames(ui, s, 2)
-  test.assert(s.p:is_open(tests), "tests reopened")
-  test.assert(s.p.tree_nodes[tests].flags & cui.TREE_LOADING == 0, "reopened empty folder has no loading spinner")
-  -- 3) Collapse tests again, then drag README.md over it and hold >0.6s (auto-expand triggers events.load).
+  test.assert(files:is_open(tests) and not files:is_loading(tests), "reopened empty folder has no loading spinner")
+  -- 3) Collapse tests again, then drag README.md over it and hold >0.6s (auto-expand triggers load).
   press(ui, s, true)
   press(ui, s, false)
   frames(ui, s, 2)
-  test.assert(not s.p:is_open(tests), "tests collapsed before hold-drag")
-  move(ui, s, t.x + 110.0, row(1))
+  test.assert(not files:is_open(tests), "tests collapsed before hold-drag")
+  move(ui, s, tree.x + 110.0, row(1))
   press(ui, s, true)
-  for k = 1, 12 do move(ui, s, t.x + 110.0 - 20.0 * k / 12.0, row(1) + (row(7) - row(1)) * k / 12.0) end
+  for k = 1, 12 do move(ui, s, tree.x + 110.0 - 20.0 * k / 12.0, row(1) + (row(7) - row(1)) * k / 12.0) end
   frames(ui, s, 45)
-  test.assert(s.p:is_open(tests) and s.p.tree_nodes[tests].flags & cui.TREE_LOADING == 0, "hold-expand cleared loading")
+  test.assert(files:is_open(tests) and not files:is_loading(tests), "hold-expand cleared loading")
   press(ui, s, false)
   frames(ui, s, 2)
-  const kids = s.p:children(tests)
+  const kids = files:children(tests)
   test.assert(#kids == 1 and kids[1] == readme, "README.md moved into the emptied tests folder")
-  test.assert(s.p:is_open(tests) and s.p.tree_nodes[tests].flags & cui.TREE_LOADING == 0, "folder stays open without spinner")
+  test.assert(files:is_open(tests) and not files:is_loading(tests), "folder stays open without spinner")
 end
 
 function test_accent_pixels_band(t: test.Context)
