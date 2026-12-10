@@ -437,3 +437,41 @@ function test_item_ids_run_out_with_an_error_not_a_wrap(_: test.Context)
   do l:add(0) catch caught = message(error) end
   test.assert(caught == "views.List:add", "ids are never given out again: " .. caught)
 end
+
+function test_nil_and_nan_are_refused_before_anything_changes(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const l = views.List<|value|>({ "a", "b" })
+  local caught = ""
+  do l:add(nil, 1) catch caught = message(error) end
+  test.assert(caught == "views.List:add", "nil is refused: " .. caught)
+  const items = l:items()
+  test.assert(l:count() == 2 and #items == 2 and items[1] == "a" and items[2] == "b", "and the list is unchanged")
+  caught = ""
+  do l:add(0.0 / 0.0, 2) catch caught = message(error) end
+  test.assert(caught == "views.List:add" and l:count() == 2, "NaN too: " .. caught)
+  caught = ""
+  do views.List<|value|>({ "a", 0.0 / 0.0 }) catch caught = message(error) end
+  test.assert(caught == "views.List.new", "and in new: " .. caught)
+  l:add(false)
+  l:add(0)
+  test.assert(l:count() == 4 and l:contains(false) and l:contains(0), "false and 0 are items like any other")
+  -- no id was used up by the refused items: a new item takes the id it takes in a list that never saw them
+  const control = views.List<|value|>({ "a", "b" })
+  control:add(false)
+  control:add(0)
+  l:add("c")
+  control:add("c")
+  local id_l, id_control = 0, 0
+  for pass = 1, 2 do
+    const shown = pass == 1 and l or control
+    ui:frame(function (u: cui.Context)
+      shown:show(u, "same", function (v: cui.Context, s: value)
+        if s == "c" then
+          if pass == 1 then id_l = v:make_id("probe") else id_control = v:make_id("probe") end
+        end
+      end)
+    end, DT)
+  end
+  test.assert(id_l ~= 0 and id_l == id_control, "the refused items took no id")
+end

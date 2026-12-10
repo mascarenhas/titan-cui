@@ -35,7 +35,9 @@ local function List:reordered()
   self.generation, self.frozen = self.generation + 1, nil
 end
 
+-- Every check comes before the first change: a refused item leaves order, ids and generation alone.
 local function List:insert(item: T, at: integer?, operation: string)
+  if (item as value) == nil then fail(operation, "nil cannot be an item") end
   if item ~= item then fail(operation, "NaN is not equal to itself and cannot be an item") end
   if self.ids[item] ~= nil then fail(operation, "the item is already in this list") end
   const id = self.next_id
@@ -55,9 +57,9 @@ local function List:insert(item: T, at: integer?, operation: string)
 end
 
 --- A list holding a copy of `items`, in that order.
--- @param items The items: distinct values, no hole. Later changes to this Array do not reach the list.
+-- @param items The items: distinct values, no hole, no NaN. Later changes to this Array do not reach the list.
 -- @return the list
--- @raise cui.Error for a hole or an item given twice
+-- @raise cui.Error for a hole, NaN or an item given twice
 function List.new(items: (const? {T})?): List<|T|>
   const l: List<|T|> = { order = {}, ids = {}, by_id = {}, frozen = nil, next_id = 1, chosen = nil, busy = IDLE,
                          generation = 0, key = "reorder:0", keyed = 0, ranks = {} }
@@ -102,9 +104,11 @@ end
 --
 -- Each added item takes a new id; a list gives out at most 2147483647 ids in its life (ids are never
 -- reused, so no row can take over another's widget state), after which `add` raises. Cost: O(n).
--- @param item A value that is not in the list.
+-- @param item A value that is not in the list; not nil (in a `List<|value|>`) and not NaN, while `false`
+--   and `0` are items like any other.
 -- @param at 1-based position; default, and at most, after the last item; below 1 is 1.
--- @raise cui.Error for an item already in the list, after the last id, and while the list is shown
+-- @raise cui.Error for nil, NaN, an item already in the list, after the last id, and while the list is
+--   shown; the list is unchanged
 function List:add(item: T, at: integer?)
   const op = "views.List:add"
   self:idle(op)

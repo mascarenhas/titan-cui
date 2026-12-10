@@ -19,12 +19,14 @@ record Table<|T|>
   local const header: data.TableSort     -- the sort state CUI's header reads and writes
   local const gcols: {data.GridColumn}   -- grid column descriptors, reused
   local const tcols: {data.TableColumn}  -- table column descriptors, reused
-  local const shown: {Column<|T|>}       -- the columns of the show in progress, reused
   local by: Column<|T|>?
   local descending: boolean
   local at: T?                           -- the cursor's row
   local at_index: integer                -- its position (or the position it had, when it left)
   local pivot: T?                        -- the Shift anchor's row; nil: the cursor's row
+  local reveal: boolean                  -- code moved the cursor: the next grid scrolls it into view
+  local grid_ui: cui.Context?            -- where the last grid was shown, to tell a new mount
+  local grid_id: string?
   local busy: integer
 end
 
@@ -32,8 +34,9 @@ end
 -- @return the table
 function Table.new(): Table<|T|>
   return { given = {}, order = {}, index = {}, marks = {}, frozen = nil,
-           header = data.TableSort { column = 0, descending = false }, gcols = {}, tcols = {}, shown = {},
-           by = nil, descending = false, at = nil, at_index = 1, pivot = nil, busy = IDLE }
+           header = data.TableSort { column = 0, descending = false }, gcols = {}, tcols = {},
+           by = nil, descending = false, at = nil, at_index = 1, pivot = nil, reveal = false, grid_ui = nil,
+           grid_id = nil, busy = IDLE }
 end
 
 local function Table:idle(operation: string)
@@ -87,6 +90,7 @@ local function Table:commit(given: {T}, order: {T}, by: Column<|T|>?, descending
   local pos: integer? = nil
   const at? = self.at
   if at ~= nil then pos = index[at] end
+  const was = self.at_index
   if pos ~= nil then
     self.at_index = pos
   elseif #order == 0 then
@@ -96,6 +100,7 @@ local function Table:commit(given: {T}, order: {T}, by: Column<|T|>?, descending
     if self.at_index < 1 then self.at_index = 1 end
     self.at = order[self.at_index]
   end
+  if self.at_index ~= was then self.reveal = true end
   -- the Shift anchor stays with its row; when its row left, the anchor is the cursor
   const pivot? = self.pivot
   if pivot ~= nil and index[pivot] == nil then self.pivot = nil end
@@ -107,9 +112,12 @@ end
 -- cursor's row leaves, the row now at its position has the cursor; when the anchor's row leaves, the
 -- anchor is the cursor. When the sort's `less` raises, the table is unchanged and the error propagates.
 -- Call it when the data changes, not every frame: it costs O(n) Map and Array work plus O(n log n)
--- calls of `less` when the table is sorted.
--- @param rows The new rows: distinct values, no hole. Later changes to this Array do not reach the table.
--- @raise cui.Error for a hole or a row given twice, and while the table is shown or sorted
+-- calls of `less` when the table is sorted. Rows are matched by `==`: give the same values again to
+-- keep their selection and cursor (new records made for each refresh are new rows).
+-- @param rows The new rows: distinct values, no hole, no NaN. Later changes to this Array do not reach the
+--   table.
+-- @raise cui.Error for a hole, NaN or a row given twice, and while the table is shown or sorted; the table
+--   is unchanged
 function Table:set_rows(rows: const? {T})
   const op = "views.Table:set_rows"
   self:idle(op)
@@ -236,7 +244,8 @@ function Table:cursor(): T?
   return self.at
 end
 
---- Put the grid's keyboard cursor on `row`; the next `grid` scrolls it into view.
+--- Put the grid's keyboard cursor on `row`; the next `grid` scrolls it into view, also when the grid has
+-- not been shown yet.
 -- @param row A row of this table.
 -- @raise cui.Error for a row that is not in the table, and while the table is shown or sorted
 function Table:set_cursor(row: T)
@@ -244,23 +253,7 @@ function Table:set_cursor(row: T)
   self:idle(op)
   self.at_index = self:position(row, op)
   self.at = row
-end
-
--- Copy the caller's columns into the reused private Array, so that the descriptors, the cells and the
--- header follow the same columns for the whole call.
-local function Table:take(columns: const? {Column<|T|>}, operation: string): {Column<|T|>}
-  const shown = self.shown
-  const n = #columns
-  for c = #shown, n + 1, -1 do shown[c] = nil end
-  for c = 1, n do
-    const col? = columns[c]
-    if col == nil then
-      fail(operation, "the columns Array has a hole at position " .. c)
-    else
-      shown[c] = col
-    end
-  end
-  return shown
+  self.reveal = true
 end
 
 -- After the scope ended: a header click changed CUI's sort state, so sort by it. A raising `less`
@@ -302,7 +295,7 @@ end
 -- Cost: one widget call per cell, one closure per call; descriptors are reused.
 -- @param ui The frame's context.
 -- @param id The widget id.
--- @param columns The columns, read during this call.
+-- @param columns The columns, copied when the call starts and not kept after it returns.
 -- @param height Scrolls when set.
 -- @param striped Shades every other row.
 -- @param compact Shorter rows.
@@ -314,7 +307,7 @@ function Table:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, 
                     compact: boolean, selectable: boolean, plain: boolean): T?
   const op = "views.Table:show"
   self:idle(op)
-  const cols = self:take(columns, op)
+  const cols = copy_of(columns, op)
   const tcols = self.tcols
   for c = #tcols, #cols + 1, -1 do tcols[c] = nil end
   for c = 1, #cols do
@@ -361,7 +354,8 @@ end
 --
 -- Only the rows in view are built. The table passes its cursor and Shift anchor to CUI by their rows'
 -- current positions on every call and reads them back, so both follow their rows through sorts and
--- `set_rows`; when a sort or `set_rows` moves the cursor's row, the grid scrolls it into view. With
+-- `set_rows`; when code moves the cursor (`set_cursor`, or a sort or `set_rows` moving the cursor's
+-- row), the grid scrolls it into view, also the first time the grid is shown. With
 -- `selectable`, CUI's selection applies (click, Shift and Ctrl clicks, Ctrl+A, Esc, Space; arrows move
 -- the cursor) and is kept by row. A click on a sortable header sorts as `show` does. Builders and readers
 -- run inside the grid's managed scope with the table locked; an error they raise leaves the call
@@ -369,7 +363,7 @@ end
 -- Cost: one widget call per cell in view; with `selectable`, CUI's O(n) copy of the selection.
 -- @param ui The frame's context.
 -- @param id The widget id.
--- @param columns The columns, read during this call.
+-- @param columns The columns, copied when the call starts and not kept after it returns.
 -- @param width Default fill.
 -- @param height Default fill.
 -- @param row_height Default 40.
@@ -382,7 +376,7 @@ function Table:grid(ui: cui.Context, id: string, columns: const? {Column<|T|>}, 
                     row_height: float?, striped: boolean, selectable: boolean, checkboxes: boolean): T?
   const op = "views.Table:grid"
   self:idle(op)
-  const cols = self:take(columns, op)
+  const cols = copy_of(columns, op)
   sync_grid_columns(self.gcols, cols)
   self.header.column, self.header.descending = column_index(cols, self.by), self.descending
   const order = self.order
@@ -395,6 +389,18 @@ function Table:grid(ui: cui.Context, id: string, columns: const? {Column<|T|>}, 
   local anchor_in = cursor_in
   const pivot? = self.pivot
   if pivot ~= nil then anchor_in = self.index[pivot] or cursor_in end
+  -- CUI scrolls to a cursor it is given only when it already holds a different one. A grid it has not
+  -- shown holds none, so a cursor code moved before this mount is primed with row 1 for one frame and
+  -- given for real (and scrolled to) on the next.
+  local priming = false
+  if self.reveal then
+    if cursor_in > 1 and (self.grid_ui ~= ui or self.grid_id ~= id) then
+      priming, cursor_in = true, 1
+    else
+      self.reveal = false
+    end
+  end
+  self.grid_ui, self.grid_id = ui, id
   local hit = 0
   self.busy = SHOWING
   defer self.busy = IDLE
@@ -407,7 +413,12 @@ function Table:grid(ui: cui.Context, id: string, columns: const? {Column<|T|>}, 
         table_cells(ui, cols, order[r], true)
       end
     end }
-  if cursor >= 1 and cursor <= n then self.at, self.at_index = order[cursor], cursor end
+  if priming and cursor == 1 then
+    ui:request_redraw()   -- nothing moved the primed cursor: the next frame gives the real one
+  else
+    if priming then self.reveal = false end   -- the user moved it on the priming frame
+    if cursor >= 1 and cursor <= n then self.at, self.at_index = order[cursor], cursor end
+  end
   if anchor >= 1 and anchor <= n then self.pivot = order[anchor] end
   local clicked: T? = nil
   if hit > 0 then clicked = order[hit] end

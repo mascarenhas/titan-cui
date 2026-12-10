@@ -590,3 +590,189 @@ function test_the_table_is_locked_while_shown(_: test.Context)
   t:select(rows[1], true)
   test.assert(t:is_selected(rows[1]) and t:count() == 4, "not left locked")
 end
+
+function test_a_cursor_set_before_the_first_grid_is_scrolled_into_view(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const rows = services(300)
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  t:set_cursor(rows[250])
+  const built: {Svc: boolean} = {}
+  const cols: {views.Column<|Svc|>} = { NAME, views.Column<|Svc|> { title = "Seen", cell = function (u: cui.Context, s: Svc)
+    built[s] = true
+    controls.text(u, s.name)
+  end } }
+  const frame = function (u: cui.Context)
+    t:grid { ui = u, id = "grid", columns = cols, height = cui.px(200.0) }
+  end
+  frames(ui, 5, frame)
+  test.assert(built[rows[250]] == true, "the cursor's row was scrolled into view")
+  test.assert(built[rows[1]] == true, "after one frame at the top")
+  const cur? = t:cursor()
+  test.assert(cur ~= nil and cur == rows[250], "and the cursor stayed on it")
+  -- the same table under another id is another mount: a later set_cursor is revealed there too
+  t:set_cursor(rows[120])
+  built[rows[120]] = nil
+  const other = function (u: cui.Context)
+    t:grid { ui = u, id = "other", columns = cols, height = cui.px(200.0) }
+  end
+  frames(ui, 5, other)
+  test.assert(built[rows[120]] == true, "a new mount reveals the cursor as well")
+  -- on a mounted grid the cursor is scrolled to at once
+  t:set_cursor(rows[30])
+  built[rows[30]] = nil
+  frames(ui, 3, other)
+  test.assert(built[rows[30]] == true, "a mounted grid scrolls to a cursor set from code")
+end
+
+function test_columns_are_copied_for_each_call(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const rows = services(3)
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  const log: {string: integer} = {}
+  const count = function (what: string) log[what] = (log[what] or 0) + 1 end
+  const second = views.Column<|Svc|> { title = "Second", text = function (s: Svc): string
+    count("second")
+    return s.name
+  end }
+  const intruder = views.Column<|Svc|> { title = "Intruder", text = function (s: Svc): string
+    count("intruder")
+    return s.name
+  end }
+  local cols: {views.Column<|Svc|>} = {}
+  local meddle = 0
+  const first = views.Column<|Svc|> { title = "First", text = function (s: Svc): string
+    if meddle == 1 then cols[2] = intruder end
+    if meddle == 2 then cols[2] = nil end
+    return s.name
+  end }
+  for grid = 0, 1 do
+    for m = 1, 2 do
+      cols = { first, second }
+      meddle = m
+      log["second"], log["intruder"] = 0, 0
+      ui:frame(function (u: cui.Context)
+        if grid == 1 then
+          t:grid { ui = u, id = "grid", columns = cols, height = cui.px(300.0) }
+        else
+          t:show { ui = u, id = "table", columns = cols }
+        end
+      end, DT)
+      test.assert(log["second"] == 3 and log["intruder"] == 0, "the columns the call started with: "
+                  .. log["second"] .. " / " .. log["intruder"] .. " (grid " .. grid .. ", change " .. m .. ")")
+    end
+  end
+  meddle = 0
+  -- a hole in the columns is refused before anything is drawn, and the table carries on
+  const holey: {views.Column<|Svc|>} = { first, second, intruder }
+  holey[2] = nil
+  for grid = 0, 1 do
+    local caught = ""
+    ui:frame(function (u: cui.Context)
+      if grid == 1 then
+        t:grid { ui = u, id = "grid", columns = holey, height = cui.px(300.0) }
+      else
+        t:show { ui = u, id = "table", columns = holey }
+      end
+    catch
+      caught = message(error)
+    end, DT)
+    const want = grid == 1 and "views.Table:grid" or "views.Table:show"
+    test.assert(caught == want, "a hole in the columns: " .. caught)
+  end
+  t:select(rows[1], true)
+  ui:frame(function (u: cui.Context) t:grid { ui = u, id = "grid", columns = { first, second } } end, DT)
+  test.assert(t:is_selected(rows[1]) and not ui:is_closed(), "the table and the context carry on")
+end
+
+function test_a_grid_or_tree_cannot_open_inside_a_grid_on_one_context(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const second_ui = context()
+  defer second_ui:close()
+  const rows = services(8)
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  const inner = views.Table<|Svc|>()
+  inner:set_rows(services(3))
+  const tree = views.tree_of({ "x", "y" }, function (_: string): {string}? return nil end)
+  const tree_cols: {views.Column<|string|>} = { views.Column<|string|> { title = "Name",
+    text = function (s: string): string return s end } }
+  local nest = 0
+  local caught = ""
+  local inner_rows = 0
+  const built: {Svc: boolean} = {}
+  const cols: {views.Column<|Svc|>} = { NAME, views.Column<|Svc|> { title = "Detail", cell = function (u: cui.Context, s: Svc)
+    built[s] = true
+    controls.text(u, s.name)
+    if s ~= rows[2] then return end
+    do
+      if nest == 1 then inner:grid { ui = u, id = "inner", columns = { NAME }, height = cui.px(120.0) } end
+      if nest == 2 then tree:show { ui = u, id = "tree", columns = tree_cols, height = cui.px(120.0) } end
+      if nest == 3 then inner:show { ui = u, id = "plain", columns = { NAME } } end
+      if nest == 4 then
+        second_ui:begin_frame(DT)
+        inner:grid { ui = second_ui, id = "inner", columns = { views.Column<|Svc|> { title = "Name",
+          cell = function (v: cui.Context, r: Svc)
+            inner_rows = inner_rows + 1
+            controls.text(v, r.name)
+          end } }, height = cui.px(300.0) }
+        second_ui:end_frame()
+      end
+    catch
+      caught = message(error)
+    end
+  end } }
+  const show = function (u: cui.Context)
+    t:grid { ui = u, id = "outer", columns = cols, height = cui.px(500.0) }
+  end
+  frames(ui, 2, show)
+  const wanted = { "data.data_grid", "data.tree_table", "", "" }
+  for n = 1, #wanted do
+    nest = n
+    caught = ""
+    for i = 1, #rows do built[rows[i]] = nil end
+    ui:begin_frame(DT)
+    show(ui)
+    local closed = ""
+    do ui:end_frame() catch closed = message(error) end
+    test.assert(caught == wanted[n], "nested view " .. n .. ": " .. caught)
+    test.assert(closed == "" and built[rows[8]] == true, "the outer grid built its later rows and the frame ended (case "
+                .. n .. ")")
+  end
+  test.assert(inner_rows == 3, "a grid on another Context opens inside the cell: " .. inner_rows)
+  nest = 0
+  test.assert(inner:count() == 3 and tree:count() == 2, "the nested models are not left locked or changed")
+  inner:select(inner:rows()[1], true)
+end
+
+function test_a_grid_cannot_open_inside_a_tree_on_one_context(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const t = views.Table<|Svc|>()
+  t:set_rows(services(3))
+  const tree = views.tree_of({ "a", "b", "c", "d" }, function (_: string): {string}? return nil end)
+  local caught = ""
+  const built: {string: boolean} = {}
+  const tree_cols: {views.Column<|string|>} = {
+    views.Column<|string|> { title = "Name", text = function (s: string): string return s end },
+    views.Column<|string|> { title = "Detail", cell = function (u: cui.Context, s: string)
+      built[s] = true
+      controls.text(u, s)
+      if s ~= "b" then return end
+      t:grid { ui = u, id = "inner", columns = { NAME }, height = cui.px(120.0) }
+    catch
+      caught = message(error)
+    end } }
+  ui:begin_frame(DT)
+  tree:show { ui = ui, id = "tree", columns = tree_cols, height = cui.px(400.0) }
+  local closed = ""
+  do ui:end_frame() catch closed = message(error) end
+  test.assert(caught == "data.data_grid", "a grid inside a tree on one Context: " .. caught)
+  test.assert(closed == "" and built["d"] == true, "the tree built its later rows and the frame ended")
+  t:select(t:rows()[1], true)
+  test.assert(t:is_selected(t:rows()[1]) and tree:count() == 4, "both models carry on")
+end
