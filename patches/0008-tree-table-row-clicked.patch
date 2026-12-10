@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From aa6e56066160e81ebb92d9d3f224c0b1c4de29af Mon Sep 17 00:00:00 2001
 From: titan-cui <titan-cui@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 00:00:00 -0500
 Subject: [PATCH 8/8] Tree table: report a click on the current row
@@ -7,12 +7,43 @@ cui_tree_table_row consumes the click that cui_data_grid_row reports and
 shows it only through the cursor, so a click on the row that already has
 the cursor cannot be told from no click. cui_tree_table_row_clicked says
 whether the row the last cui_tree_table_row returned was clicked this
-frame, as cui_tree_clicked does for the plain tree. Nothing else changes.
+frame, with or without modifier keys, as cui_tree_clicked does for the
+plain tree: false on a loading row, once the rows ran out and after
+cui_tree_table_end. Nothing else changes. The tree table test checks a
+click on another row, on the current row, on the last row and with Shift.
 ---
- include/cui/cui.h   | 1 +
- src/cui_treetable.c | 7 +++++++
- 2 files changed, 8 insertions(+)
+ CHANGELOG.md            |  1 +
+ docs/components-more.md |  2 +-
+ include/cui/cui.h       |  1 +
+ src/cui_treetable.c     |  7 +++++++
+ tests/test_main.c       | 44 +++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 54 insertions(+), 1 deletion(-)
 
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 2bd5ab6..c636a42 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,7 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
+ 
+ ### Added
+ 
++- `cui_tree_table_row_clicked` says whether the row `cui_tree_table_row` just returned was clicked this frame, with or without modifier keys, also when that row already has the cursor, which a click then leaves unchanged. See [Tree table](docs/components-more.md#tree-table-and-path-bar).
+ - `cui_gl_shader_source(stage, es)` hands out the OpenGL renderer's shader sources, each the whole text `cui_gl_create` compiles in one static string, with the OpenGL ES 3 / WebGL 2 or OpenGL 3.3 lines once at the top, for a renderer of the same draw data in another place (WebGL 2 through JavaScript, an engine of its own). See [cui_render.h](include/cui/cui_render.h).
+ - **The window backend chosen at run time**: `-DCUI_PLATFORM=linux` (Linux and the BSDs) builds the Wayland, X11 and headless backends into one library; `cui_app_desc.backend` or `CUI_BACKEND` names one, else the app takes the first that opens a window of Wayland, X11 and headless and says on stderr why it passed one over. The window systems' libraries are opened with `dlopen` when a backend is tried, never linked, so one program runs with or without them and links only `libdl`, `libm` and the thread library. A backend whose window cannot open leaves nothing behind for the next, and `follow_system_theme` asks the system again once the backend is known. See [Platforms](docs/platform.md).
+ - **Waking the app, and the frame in steps**: `cui_app_waker_acquire`, `cui_app_waker_wake` and `cui_app_waker_release` end the app's wait from another thread (X11, Wayland, headless, Windows; `cui_app_wake` also posts an event on macOS), with a reference that stays safe after `cui_app_destroy`. `cui_app_frame` is now `cui_app_frame_present`, `cui_app_frame_wait` (with a cap) and `cui_app_frame_begin`, and `cui_app_poll_prepare` / `cui_app_poll_dispatch` / `cui_app_poll_cancel` let a program wait in its own event loop on X11, Wayland and headless: the descriptor, its directions and the time until the next frame, each wait used once. `cui_app_desc.backend` names the backend, and `cui_app_last_error` says why `cui_app_create` returned NULL. See [Waking the app](docs/apps.md#waking-the-app-and-waiting-in-your-own-event-loop).
+diff --git a/docs/components-more.md b/docs/components-more.md
+index 32f2967..b2a36d2 100644
+--- a/docs/components-more.md
++++ b/docs/components-more.md
+@@ -741,7 +741,7 @@ A tree with columns for file explorers, scene graphs and debugger variables. It
+ 
+ Children can arrive later. A node with `CUI_TREE_HAS_CHILDREN` and no `first_child` shows a chevron. Opening it sets `CUI_TREE_LOADING` and reports the node once in `ev.load`, and a spinner row stands in for the children. Link the children and clear the flag when they are ready. A sortable header sets `sort` and reports `ev.sort_changed`. `cui_tree_sort` then re-sorts every sibling list with your comparator (a stable merge sort that relinks the nodes) and returns the new first top level node.
+ 
+-With the table focused, Up and Down move and the selection follows. Right opens a node, or moves to its first child when it is already open. Left closes an open node, or moves to its parent. Home and End jump to the first and last row, Page Up and Page Down move a page, and Enter (or a double click) reports `ev.activated`. `*` opens every sibling of the current node. Typing a few letters jumps to the next name that starts with them, when you pass `.label`. Selection works as in the data grid, without a checkbox column: Shift+click or Shift+arrows select a range, Ctrl+click toggles a row, Ctrl+arrows move without selecting, Ctrl+A selects every row of the open tree and Esc clears. A plain click or arrow also drops any selected nodes inside closed folders.
++With the table focused, Up and Down move and the selection follows. Right opens a node, or moves to its first child when it is already open. Left closes an open node, or moves to its parent. Home and End jump to the first and last row, Page Up and Page Down move a page, and Enter (or a double click) reports `ev.activated`. `*` opens every sibling of the current node. Typing a few letters jumps to the next name that starts with them, when you pass `.label`. Selection works as in the data grid, without a checkbox column: Shift+click or Shift+arrows select a range, Ctrl+click toggles a row, Ctrl+arrows move without selecting, Ctrl+A selects every row of the open tree and Esc clears. A plain click or arrow also drops any selected nodes inside closed folders. `cui_tree_table_row_clicked` is true when the row `cui_tree_table_row` just returned was clicked this frame, with or without Shift or Ctrl, also when it already has the cursor (which then does not change), so "open on click" works on the current row too; ask before the next `cui_tree_table_row`.
+ 
+ #### Dragging rows
+ 
 diff --git a/include/cui/cui.h b/include/cui/cui.h
 index ed77fc3..821c587 100644
 --- a/include/cui/cui.h
@@ -57,6 +88,90 @@ index 18c6518..de5a707 100644
  typedef struct { cui_spring t; float hover; bool init; } cui__tt_chev;
  
  void cui_tree_table_name(cui_ctx *ui, const char *label, const char *icon) {
+diff --git a/tests/test_main.c b/tests/test_main.c
+index 8d77c03..dd6184d 100644
+--- a/tests/test_main.c
++++ b/tests/test_main.c
+@@ -3742,6 +3742,8 @@ typedef struct {
+     int drops, drop_target, drop_where, drop_count, dropped[8];
+     bool menu, menu_shown;                     /* menu: builds the context menu; menu_shown: it was built this frame */
+     int menu_node, menu_chosen;
++    int row_clicks, row_clicked;               /* rows cui_tree_table_row_clicked reported, the last of them */
++    bool clicked_after_rows, clicked_after_end;   /* what it said once the rows ran out, and after the end */
+ } ttab_ctx;
+ static const char *ttab_label(void *user, int n) { ttab_ctx *t = user; return t->names ? t->names[n] : NULL; }
+ static bool ttab_can_drop(void *user, int target, int where) { ttab_ctx *t = user; (void)target; return !(t->refuse_inside && where == CUI_TREE_DROP_INSIDE); }
+@@ -3759,6 +3761,7 @@ static void build_ttab(cui_ctx *ui, void *u) {
+         int n;
+         while ((n = cui_tree_table_row(ui)) >= 0) {
+             if (t->nseq < 64) { t->seq[t->nseq] = n; t->depth[t->nseq] = cui_tree_table_depth(ui); t->nseq++; }
++            if (cui_tree_table_row_clicked(ui)) { t->row_clicks++; t->row_clicked = n; }
+             t->rows_built++;
+             char name[24];
+             snprintf(name, sizeof name, "node %d", n);
+@@ -3766,7 +3769,9 @@ static void build_ttab(cui_ctx *ui, void *u) {
+             cui_data_grid_cell_text(ui, "42");
+             cui_data_grid_cell_text(ui, "int");
+         }
++        t->clicked_after_rows = cui_tree_table_row_clicked(ui);
+         cui_tree_table_events ev = cui_tree_table_end(ui);
++        t->clicked_after_end = cui_tree_table_row_clicked(ui);
+         if (ev.activated >= 0) t->activated = ev.activated;
+         if (ev.expanded >= 0) t->expanded = ev.expanded;
+         if (ev.collapsed >= 0) t->collapsed = ev.collapsed;
+@@ -4182,6 +4187,44 @@ static void ttab_right_click(cui_ctx *ui, ttab_ctx *t, float x, float y) {
+     run(ui, build_ttab, t, 1);
+ }
+ 
++static void test_tree_table_row_clicked(void) {
++    printf("tree table: a click on a row, also the current one, with and without modifiers\n");
++    cui_ctx *ui = new_ctx();
++    cui_set_viewport(ui, 900, 600, 1);
++    cui_tree_node nd[3];
++    for (int k = 0; k < 3; k++) { nd[k].parent = nd[k].first_child = nd[k].next_sibling = -1; nd[k].flags = 0; }
++    { int top[] = { 0, 1, 2 }; ttab_link(nd, -1, top, 3); }
++    ttab_ctx t;
++    memset(&t, 0, sizeof t);
++    t.nodes = nd; t.count = 3; t.cursor = -1; t.sort.column = -1;
++    t.activated = t.expanded = t.collapsed = t.row_clicked = -1;
++    run(ui, build_ttab, &t, 3);
++    CHECK(t.row_clicks == 0 && !t.clicked_after_rows && !t.clicked_after_end);
++    cui_rect g = rect_of(ui, t.grid_id);
++    click_at(ui, build_ttab, &t, g.x + 300, ttab_row_y(g, 1));
++    CHECK(t.row_clicks == 1 && t.row_clicked == 1 && t.cursor == 1);
++    CHECK(!t.clicked_after_rows && !t.clicked_after_end);   /* the last row is not the clicked one */
++    /* the row that already has the cursor: the cursor cannot tell, the query can */
++    run(ui, build_ttab, &t, 60);   /* not a double click */
++    click_at(ui, build_ttab, &t, g.x + 300, ttab_row_y(g, 1));
++    CHECK(t.row_clicks == 2 && t.row_clicked == 1 && t.cursor == 1 && t.activated == -1);
++    /* a click on the last row: still false once the rows ran out and after the end */
++    run(ui, build_ttab, &t, 60);
++    click_at(ui, build_ttab, &t, g.x + 300, ttab_row_y(g, 2));
++    CHECK(t.row_clicks == 3 && t.row_clicked == 2 && t.cursor == 2);
++    CHECK(!t.clicked_after_rows && !t.clicked_after_end);
++    /* with Shift held */
++    run(ui, build_ttab, &t, 60);
++    cui_input_key(ui, CUI_KEY_NONE, false, CUI_MOD_SHIFT);
++    click_at(ui, build_ttab, &t, g.x + 300, ttab_row_y(g, 0));
++    cui_input_key(ui, CUI_KEY_NONE, false, 0);
++    CHECK(t.row_clicks == 4 && t.row_clicked == 0 && ttab_selected(&t) == 3);
++    /* keys move the cursor without a click */
++    key(ui, build_ttab, &t, CUI_KEY_DOWN, 0);
++    CHECK(t.row_clicks == 4 && t.cursor == 1);
++    cui_destroy(ui);
++}
++
+ static void test_tree_table_menu(void) {
+     printf("tree table context menu: the node under the pointer, selection, Shift+F10, keys, closing\n");
+     cui_ctx *ui = new_ctx();
+@@ -13605,6 +13648,7 @@ int main(void) {
+     test_tree_table();
+     test_tree_table_drag();
+     test_tree_table_menu();
++    test_tree_table_row_clicked();
+     test_tools();
+     test_hex_view();
+     test_markdown();
 -- 
 2.56.1
 

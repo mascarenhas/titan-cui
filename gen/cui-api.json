@@ -19801,14 +19801,14 @@
     },
     "cui_tree_table_row_clicked": {
       "block": false,
-      "category": null,
+      "category": "data",
       "deprecated": false,
       "doc": "the current row was clicked this frame, with or without modifier keys",
       "end": null,
       "fixed": [],
       "header": "include/cui/cui.h",
       "opts_struct": null,
-      "page": null,
+      "page": "tree-table-and-path-bar",
       "params": [
         {
           "name": "ui",

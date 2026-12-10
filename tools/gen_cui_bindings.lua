@@ -50,7 +50,7 @@ local KNOWN_OVERRIDE_KEYS = {
 -- Per-unit keys whose every entry must change something (§3.2).
 local TRACKED = { "retention", "nil_on_false", "helper", "callbacks", "callback_ops", "extent", "index", "format_kind", "state_types",
   "nullable", "nonnull", "suppress_opts", "rename", "structs", "typedefs", "names", "docs", "doc_names",
-  "scope_bounds" }
+  "scope_bounds", "closure_results" }
 
 local function parse_args(argv)
   local opts = { root = ".", check = false }

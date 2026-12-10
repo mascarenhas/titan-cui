@@ -749,7 +749,7 @@ C: `cui_data_grid_begin_ex` (`cui.h`). Wrapper result allocations: none.
 
 ### `data_grid_with`
 
-Returns a visible range for the current row count, even after the grid shrinks. The closure form of `begin_data_grid`/`end_data_grid`: `body` runs only when the scope opens. `body` receives what `begin_data_grid` returns after its admission, so a body can use them inside the managed scope.
+A virtualized data grid as a managed scope: `body` builds the rows in view, from `first` to `last` (inclusive), with data.data_grid_row and the cell calls. The closure form of `begin_data_grid`/`end_data_grid`: `body` runs only when the scope opens. `body` receives what `begin_data_grid` returns after its admission, so a body can use them inside the managed scope.
 
 ```titan signature
 function data_grid_with(ui: cui.Context, id: string, columns: {GridColumn}, row_count: integer,
@@ -1984,7 +1984,7 @@ C: `cui_tree_table_menu_begin` (`cui.h`). Wrapper result allocations: none.
 
 ### `tree_table_menu_with`
 
-The context menu of table `id` (after data.end_tree_table): true while it is open, with the node it was opened for in `node`; fill it with overlay.menu_item and friends, then call data.end_tree_table_menu. The closure form of `begin_tree_table_menu`/`end_tree_table_menu`: `body` runs only when the scope opens. `body` receives what `begin_tree_table_menu` returns after its admission, so a body can use them inside the managed scope.
+The context menu of table `id` (after data.end_tree_table) as a managed scope: `body` runs while the menu is open and receives the node it was opened for; fill it with overlay.menu_item and friends. The closure form of `begin_tree_table_menu`/`end_tree_table_menu`: `body` runs only when the scope opens. `body` receives what `begin_tree_table_menu` returns after its admission, so a body can use them inside the managed scope.
 
 ```titan signature
 function tree_table_menu_with(ui: cui.Context, id: string, body: function(integer),

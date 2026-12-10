@@ -1,0 +1,237 @@
+--- The 0.2.0 additions to cui.data: `data_grid_with` and `tree_table_menu_with` (managed closure
+-- forms whose body receives what the begin returns) and `tree_table_row_clicked`.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local data = import "cui.data"
+local layout = import "cui.layout"
+local strings = import "string"
+local test = import "test"
+local off = import "support.offscreen"
+local scopes = import "support.scopes"
+
+local function grid_columns(): {data.GridColumn}
+  return { data.GridColumn { title = "Name" }, data.GridColumn { title = "Size" } }
+end
+
+-- The `operation` of a cui.Error, or what else was raised.
+local function operation_of(err: value): string
+  if err is cui.Error then return (err as cui.Error).operation end
+  return "non-cui error: " .. strings.tostring(err)
+end
+
+-- Three top-level leaves: README, main.titan, plugin.lua.
+local function leaves(): {data.TreeNode}
+  return {
+    data.TreeNode { parent = 0, first_child = 0, next_sibling = 2, flags = 0 },
+    data.TreeNode { parent = 0, first_child = 0, next_sibling = 3, flags = 0 },
+    data.TreeNode { parent = 0, first_child = 0, next_sibling = 0, flags = 0 },
+  }
+end
+
+local const NAMES: {string} = { "README", "main.titan", "plugin.lua" }
+
+function test_grid_body_receives_the_rows_in_view(_: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  local seen_first, seen_last, built = 0, 0, 0
+  local opened, first, last = false, 0, 0
+  off.frames(ui, 2, function (u: cui.Context)
+    built = 0
+    opened, first, last = data.data_grid_with { ui = u, id = "grid", columns = grid_columns(), row_count = 500,
+                                                height = cui.px(240.0), body = function (f: integer, l: integer)
+      seen_first, seen_last = f, l
+      for row = f, l do
+        data.data_grid_row(u, row)
+        data.data_grid_cell_text(u, "row " .. row)
+        data.data_grid_cell_text(u, "42")
+        built = built + 1
+      end
+    end }
+  end)
+  test.assert(opened, "the grid opens")
+  test.assert(seen_first == first and seen_last == last, "the body saw the range the call returns, got " ..
+    seen_first .. ".." .. seen_last .. " and " .. first .. ".." .. last)
+  test.assert(first == 1 and last > 1 and last < 500, "a 1-based window of the rows in view, got " .. first .. ".." .. last)
+  test.assert(built == last - first + 1, "only the rows in view were built")
+end
+
+function test_grid_body_error_leaves_a_hand_written_frame_balanced(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:begin_frame()
+  local got = ""
+  do
+    data.data_grid_with { ui = ui, id = "grid", columns = grid_columns(), row_count = 3,
+                          body = function (_first: integer, _last: integer)
+      layout.begin_column(ui)   -- a pair scope the body never ends
+      raise "cell failed"
+    end }
+  catch
+    got = strings.tostring(error)
+  end
+  test.assert(strings.find(got, "cell failed", 1, true) ~= nil, "the body's own error leaves the call, got " .. got)
+  test.assert(scopes.depth(ui) == 0, "the grid and the column it left open were ended")
+  ui:end_frame()
+  ui:frame(function (u: cui.Context)
+    data.data_grid_with { ui = u, id = "grid", columns = grid_columns(), row_count = 3,
+                          body = function (_first: integer, _last: integer) end }
+  end)
+end
+
+function test_grid_body_that_leaks_or_ends_a_pair_scope(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    off.expect_error("scope.unbalanced", function ()
+      data.data_grid_with { ui = u, id = "grid", columns = grid_columns(), row_count = 3,
+                            body = function (_first: integer, _last: integer) layout.begin_row(u) end }
+    end)
+    test.assert(scopes.depth(u) == 0, "the leaked row and the grid were ended")
+    local refused = ""
+    data.data_grid_with { ui = u, id = "grid", columns = grid_columns(), row_count = 3,
+                          body = function (_first: integer, _last: integer)
+      data.end_data_grid(u)
+    catch
+      refused = operation_of(error)
+    end }
+    test.assert(refused == "scope.mismatch", "a pair end cannot end the managed grid, got " .. refused)
+    test.assert(scopes.depth(u) == 0, "the managed grid ended itself")
+  end)
+end
+
+-- A tree table of `leaves()` that records clicks; `menu` builds a context menu with tree_table_menu_with.
+local record Table
+  const nodes: {data.TreeNode}
+  area: cui.Rect
+  const clicks: {integer}
+  after_rows: boolean
+  after_end: boolean
+  menu_node: integer
+  menu_body: (function (cui.Context, integer))?
+end
+
+local function table_of(): Table
+  return Table { nodes = leaves(), area = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }, clicks = {},
+                 after_rows = false, after_end = false, menu_node = 0, menu_body = nil }
+end
+
+local function show(t: Table, u: cui.Context)
+  data.tree_table { ui = u, id = "files", columns = { data.GridColumn { title = "Name" } }, nodes = t.nodes,
+                    height = cui.px(240.0), body = function ()
+    while true do
+      const n = data.tree_table_row(u)
+      if n == 0 then break end
+      if data.tree_table_row_clicked(u) then t.clicks[#t.clicks + 1] = n end
+      data.tree_table_name(u, NAMES[n], "")
+    end
+    t.after_rows = data.tree_table_row_clicked(u)
+  end }
+  t.after_end = data.tree_table_row_clicked(u)
+  t.area = u:rect_of(u:make_id("files"))
+  const menu? = t.menu_body
+  if menu ~= nil then
+    data.tree_table_menu_with { ui = u, id = "files", body = function (node: integer)
+      t.menu_node = node
+      menu(u, node)
+    end }
+  end
+end
+
+-- The window point of row `n` (CUI's grid: a 40-point header, then 32-point rows).
+local function row_point(t: Table, n: integer): (float, float)
+  return t.area.x + 120.0, t.area.y + 40.0 + 32.0 * (n - 1) + 16.0
+end
+
+local function right_click(ui: cui.Context, t: Table, n: integer, body: function (cui.Context))
+  const x, y = row_point(t, n)
+  ui:input_mouse_move(x, y)
+  ui:frame(body)
+  ui:input_mouse_button(cui.MOUSE_RIGHT, true)
+  ui:frame(body)
+  ui:input_mouse_button(cui.MOUSE_RIGHT, false)
+  off.frames(ui, 2, body)
+end
+
+function test_row_clicked_reports_every_click_once(_: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  const t = table_of()
+  const body = function (u: cui.Context) show(t, u) end
+  off.frames(ui, 3, body)
+  test.assert(#t.clicks == 0 and not t.after_rows and not t.after_end, "nothing was clicked")
+  const x, y2 = row_point(t, 2)
+  off.click(ui, x, y2, body)
+  test.assert(#t.clicks == 1 and t.clicks[1] == 2, "the click on main.titan is reported once, on its row")
+  off.frames(ui, 60, body)   -- the next click is not a double click
+  off.click(ui, x, y2, body)
+  test.assert(#t.clicks == 2 and t.clicks[2] == 2, "a click on the row that has the cursor is reported too")
+  off.frames(ui, 60, body)
+  const _, y3 = row_point(t, 3)
+  off.click(ui, x, y3, body)
+  test.assert(#t.clicks == 3 and t.clicks[3] == 3, "the last row's click is reported")
+  test.assert(not t.after_rows, "false once the rows ran out, even when the last row was clicked")
+  test.assert(not t.after_end, "false after the table's end")
+  off.key(ui, cui.KEY_UP, body)
+  test.assert(#t.clicks == 3, "a key moves the cursor without a click")
+  ui:frame(function (u: cui.Context)
+    test.assert(not data.tree_table_row_clicked(u), "false outside a tree table")
+    controls.label(u, "no table")
+  end)
+end
+
+function test_menu_body_receives_the_node(_: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  const t = table_of()
+  local built = 0
+  t.menu_body = function (_u: cui.Context, _node: integer) built = built + 1 end
+  const body = function (u: cui.Context) show(t, u) end
+  off.frames(ui, 3, body)
+  test.assert(built == 0, "no menu before a right click")
+  right_click(ui, t, 3, body)
+  test.assert(built > 0 and t.menu_node == 3, "the menu body got plugin.lua (node 3), got " .. t.menu_node)
+  test.assert(#t.clicks == 0, "a right click is not a click")
+end
+
+function test_menu_body_error_leaves_a_hand_written_frame_balanced(_: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  const t = table_of()
+  const body = function (u: cui.Context) show(t, u) end
+  off.frames(ui, 3, body)
+  t.menu_body = function (_u: cui.Context, _node: integer) end
+  right_click(ui, t, 2, body)
+  test.assert(t.menu_node == 2, "the menu is open for main.titan")
+  -- the open menu's body leaks a pair scope and raises inside a hand-written frame
+  t.menu_body = function (u: cui.Context, _: integer)
+    layout.begin_column(u)
+    raise "menu failed"
+  end
+  ui:begin_frame()
+  local got = ""
+  do
+    show(t, ui)
+  catch
+    got = strings.tostring(error)
+  end
+  test.assert(strings.find(got, "menu failed", 1, true) ~= nil, "the body's own error leaves the call, got " .. got)
+  test.assert(scopes.depth(ui) == 0, "the menu and the column it left open were ended")
+  ui:end_frame()
+  -- a pair end of the open managed menu is refused
+  local refused = ""
+  t.menu_body = function (u: cui.Context, _: integer)
+    data.end_tree_table_menu(u)
+  catch
+    refused = operation_of(error)
+  end
+  ui:frame(body)
+  test.assert(refused == "scope.mismatch", "a pair end cannot end the managed menu, got " .. refused)
+  t.menu_body = function (u: cui.Context, _: integer) layout.begin_row(u) end
+  ui:frame(function (u: cui.Context)
+    off.expect_error("scope.unbalanced", function () show(t, u) end)
+    test.assert(scopes.depth(u) == 0, "the leaked row and the menu were ended")
+  end)
+  t.menu_body = nil
+  ui:frame(body)
+end

@@ -3727,7 +3727,8 @@
         "cui_tree_table_menu",
         "cui_tree_table_menu_begin",
         "cui_tree_table_name",
-        "cui_tree_table_row"
+        "cui_tree_table_row",
+        "cui_tree_table_row_clicked"
       ]
     },
     "treemap-and-radar": {
@@ -16443,6 +16444,7 @@
       "titan": ["cui.data.tree_table_row"]
     },
     "cui_tree_table_row_clicked": {
+      "category": "data",
       "class": "gen",
       "kind": "gen",
       "module": "cui.data",

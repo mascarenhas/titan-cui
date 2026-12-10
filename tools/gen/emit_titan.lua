@@ -1840,7 +1840,7 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   -- results (a virtualized grid's rows in view, the node a menu is for)
   emit.doc_entry(ctx, bname, pb, bparams, brets, bb, emit.summary(ctx, pb) and (emit.summary(ctx, pb) .. " " .. endnote) or endnote)
   emit.doc_entry(ctx, ename, pe, eparams, erets, be, "Ends the scope opened by `" .. bname .. "`.")
-  local function closure_form(cname, body_type, body_call, body_doc, note)
+  local function closure_form(cname, body_type, body_call, body_doc, note, summary)
   local cparams = emit.param_list(bb, { { name = "body", type = body_type, doc = body_doc } },
     "cui." .. here .. "." .. cname)
   -- the end's own parameters follow (an end-time in/out record, `into`)
@@ -1863,7 +1863,7 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   local cdoc = {}
   local cnote = "The closure form of `" .. bname .. "`/`" .. ename .. "`" ..
     (if_true and ": `body` runs only when the scope opens." or ".") .. (note or "")
-  local cdoc_summary = (emit.summary(ctx, pb) or "") .. " " .. cnote
+  local cdoc_summary = (summary or emit.summary(ctx, pb) or "") .. " " .. cnote
   doc_block(cdoc, cdoc_summary, cparams, crets, nil)
   append(out, cdoc)
   append(out, head_lines(cname, cparams, crets))
@@ -1926,6 +1926,8 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   local with = ctx.ov.closure_results and ctx.ov.closure_results[name]
   if with then
     if not with.cite then ctx.errs.add("overrides.closure_results[%s]: needs a cite", name) end
+    -- the begin's summary may tell the caller to end the scope; a managed form states its own
+    if not with.summary then ctx.errs.add("overrides.closure_results[%s]: needs a summary", name) end
     local types_, exprs_, docs_ = {}, {}, {}
     for k, r in ipairs(brets) do
       if not (if_true and k == 1) then
@@ -1939,9 +1941,9 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
     closure_form(name .. "_with", "function(" .. table.concat(types_, ", ") .. ")",
       "body(" .. table.concat(exprs_, ", ") .. ")",
       "builds the scope's content; it receives " .. table.concat(docs_, ", then "),
-      " `body` receives what `" .. bname .. "` returns after its admission, so a body can use them inside the managed scope.")
-    ctx.used_closure_results = ctx.used_closure_results or {}
-    ctx.used_closure_results[name] = true
+      " `body` receives what `" .. bname .. "` returns after its admission, so a body can use them inside the managed scope.",
+      with.summary)
+    ctx.used.closure_results[name] = true
   end
   -- the keep record (module-local)
   if keep then
