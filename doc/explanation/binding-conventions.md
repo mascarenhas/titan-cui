@@ -34,7 +34,39 @@ local _, on = controls.switch { ui = ui, label = "Sync", value_cell = sync }   -
 if on and done then controls.label(ui, "Synced") end
 ```
 
-Use plain values for record fields. Use cells when several widgets share a value or when CUI keeps the pointer after the call; `layout.split` keeps its ratio pointer until the second pane, so its value form stores the ratio in CUI's per-frame memory and its cell form keeps the cell alive for the frame.
+Use plain values for local variables or when you want to intercept every change before storing it.
+
+### State that outlives a frame: cells
+
+When a scalar belongs on your screen state across frames, storing a `const` cell (`cui.Bool`, `cui.Int`, `cui.Float`, `cui.Double`) and passing the `*_cell` parameter eliminates manual `changed` copy-back boilerplate. CUI updates the cell in place—for example, `layout.split` keeps its ratio pointer until the second pane, and `controls.switch` updates a toggle directly:
+
+```titan module
+local cui = import "cui"
+local controls = import "cui.controls"
+local layout = import "cui.layout"
+
+record Screen
+  const ratio: cui.Float
+  const notify: cui.Bool
+end
+
+--- Draw a split pane and switch whose state lives directly in cells.
+function draw_screen(ui: cui.Context, s: Screen)
+  layout.split {
+    ui = ui,
+    id = "main-split",
+    ratio_cell = s.ratio,
+    min_first = 200.0,
+    min_second = 200.0,
+    body_first = function ()
+      controls.switch { ui = ui, label = "Notifications", value_cell = s.notify }
+    end,
+    body_second = function ()
+      controls.text(ui, s.notify:get() and "Alerts on" or "Alerts muted")
+    end,
+  }
+end
+```
 
 When converted from a C list index, the Titan index is 1-based; `0` means none only where the individual API documents it (touch slots use `ui:touch_down(1)` for slot 1 and `0` for the first active touch; tree nodes passed to callbacks and node numbers returned by helpers are 1-based). Read the specific API's reference page for its return encoding and whether a boolean controls scope admission.
 
@@ -56,6 +88,8 @@ layout.column { ui = ui, pad = 24.0, body = function () controls.label(ui, "Insi
 ```
 
 The closure's returns are scope-specific (and may include values produced at `end_*`), and it skips the body when a conditional scope is closed. Prefer the pair with `defer` in hot loops (the pair avoids allocating the caller's closure, though the scope may grow internal storage) and whenever you need `break` or an outer `return`.
+
+A few CUI scopes whose begin and end calls do not share a plain `begin_x`/`x` wrapper expose a managed `*_with` closure form instead—such as `data.data_grid_with` and `data.tree_table_menu_with`. Like other closure scopes, they run `body` between CUI's begin and end calls, close the scope automatically on normal return or error, reject manual `end_*` calls inside `body` (`scope.mismatch`), and return the scope's results after closing.
 
 ## Strings and arrays
 

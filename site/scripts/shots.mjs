@@ -22,6 +22,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ROUTES = [
   { route: "/", name: "home", full: true },
   { route: "/docs/", name: "docs" },
+  { route: "/docs/reference/cui-views/", name: "reference-cui-views" },
   { route: "/docs/reference/cui-charts/", name: "reference-cui-charts" },
   { route: "/docs/tutorials/first-window/", name: "tutorials-first-window" },
   { route: "/skill/", name: "skill" },

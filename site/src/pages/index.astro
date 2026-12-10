@@ -44,19 +44,19 @@ const quadrants = [
     match: /how-to/i,
     title: "How-to Guides",
     kicker: "Task Recipes",
-    body: "Installation, the generated components, browser builds, HUDs over a page, static binaries, SQLite, and offscreen tests.",
+    body: "Installation, managed trees, tables and grids, kanban boards, forms, generated components, browser builds, HUDs over a page, static binaries, SQLite, and offscreen tests.",
   },
   {
     match: /reference/i,
     title: "Reference",
-    kicker: "19 Modules",
-    body: "Exact signatures for <code>cui</code>, <code>cui.app</code>, <code>cui.layout</code>, <code>cui.draw</code> and the generated component modules, from <code>cui.controls</code> to <code>cui.social</code>.",
+    kicker: "23 Modules",
+    body: "Exact signatures for high-level models (<code>cui.views</code>, <code>cui.kanban</code>, <code>cui.forms</code>, <code>cui.commands</code>), core modules, and the generated catalog.",
   },
   {
     match: /explanation/i,
     title: "Explanation",
     kicker: "How It Works",
-    body: "Binding conventions, the catalog generator, the frame loop and async scheduling, callbacks, lifetimes, and presenters.",
+    body: "Model views, binding conventions, the catalog generator, the frame loop and async scheduling, callbacks, lifetimes, and presenters.",
   },
 ].map((q) => {
   const part = toc.parts.find((p) => q.match.test(p.title));
@@ -92,9 +92,9 @@ const chapterCount = toc.parts.reduce((n, p) => n + p.entries.filter((e) => e.hr
 
       <p class="hero-lead">
         CUI is an immediate-mode GUI library written in C99 with embedded fonts, 168 Lucide icons,
-        and OpenGL and software rendering. titan-cui binds it across 19 header-free <code>cui.*</code>
-        modules across targets for Titan 0.6.5–0.6.x: use shared APIs to compile the same application
-        for Wayland, X11, macOS, Windows, or a web page.
+        and OpenGL and software rendering. titan-cui exposes it across 23 header-free <code>cui.*</code>
+        modules across targets for Titan 0.6.5–0.6.x—both direct catalog bindings and pure-Titan
+        typed models—so one codebase compiles for Wayland, X11, macOS, Windows, or a web page.
       </p>
 
       <nav class="hero-actions" aria-label="Primary actions">
@@ -150,11 +150,12 @@ const chapterCount = toc.parts.reduce((n, p) => n + p.entries.filter((e) => e.hr
       </article>
 
       <article class="feature-item">
-        <h2>Generated component catalog</h2>
+        <h2>Typed models &amp; generated catalog</h2>
         <p>
-          Charts, data grids, code and diff views, node editors, chat and agent views, pickers, and
-          instruments are generated from CUI's catalog and C declarations into typed modules with scopes,
-          records, result structs, and 1-based indexes.
+          Managed trees, sortable tables and virtualized grids, reorderable lists, kanban boards,
+          validated forms, and command palettes (<code>cui.views</code>, <code>cui.kanban</code>,
+          <code>cui.forms</code>, <code>cui.commands</code>) sit cleanly atop 11 generated component
+          modules covering charts, code/diff views, pickers, chat/agent views, and instruments.
         </p>
       </article>
 

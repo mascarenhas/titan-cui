@@ -1,11 +1,11 @@
 ---
 name: titan-cui
-description: Build, review, and test desktop and browser GUIs in Titan 0.6 with titan-cui 0.1 (cui, cui.app, cui.layout, cui.theme, cui.draw, cui.files, cui.icons, cui.web and the generated component modules cui.controls, cui.inputs, cui.overlay, cui.charts, cui.instruments and the rest of CUI's catalog) and the titan-cui-browser companion rock, the header-free bindings to the CUI immediate-mode C99 library. Covers the frame loop and async rules, named options, value/cell out-parameters, results and `into`, in-place arrays with capacities, 1-based indexes, conditional and unconditional begin/end + defer vs closure scopes, TextBuffer, paint functions and other callbacks as Titan closures, ownership (close/defer, borrowed contexts, images), Linux window backends, offscreen and window tests, SQLite persistence through a writer Task, static linking, and building and hosting the same program in a web page. Load alongside titan-programmer (and titan-async / titan-sqlite3 when used).
+description: Build, review, and test desktop and browser GUIs in Titan 0.6 with titan-cui 0.2 (the high-level pure-Titan model modules cui.views, cui.kanban, cui.forms, cui.commands; core modules cui, cui.app, cui.layout, cui.theme, cui.draw, cui.files, cui.icons, cui.web; and the 11 generated component modules from cui.controls to cui.social) and the titan-cui-browser companion rock, the header-free bindings to the CUI immediate-mode C99 library. Covers high-level typed Tree/Table/grid/List/Board/Choice/Form/Palette contracts (locks, note-then-apply, identity, snapshots, lazy loading), the frame loop and async rules, named options, value/cell out-parameters, results and `into`, in-place arrays with capacities, 1-based indexes, conditional and unconditional begin/end + defer vs closure scopes, TextBuffer, paint functions and other callbacks as Titan closures, ownership (close/defer, borrowed contexts, images), Linux window backends, offscreen and window tests, SQLite persistence through a writer Task, static linking, and building and hosting the same program in a web page. Load alongside titan-programmer (and titan-async / titan-sqlite3 when used).
 ---
 
 # Using `titan-cui`
 
-Load `titan-programmer` first for Titan syntax. Draft for titan-cui 0.1 on Titan 0.6.5: native targets plus the browser companion rock `titan-cui-browser`.
+Load `titan-programmer` first for Titan syntax. Operational guide for titan-cui 0.2 on Titan 0.6.5+: native targets plus the browser companion rock `titan-cui-browser`.
 
 ## Navigate the manual
 
@@ -20,12 +20,14 @@ When installed via LuaRocks, `doc/` and `skills/` sit side by side in the rock d
 | SQLite persistence without blocking frames | [`doc/how-to/persist-with-sqlite.md`](../../doc/how-to/persist-with-sqlite.md) |
 | Offscreen and window tests | [`doc/how-to/test-offscreen.md`](../../doc/how-to/test-offscreen.md) |
 | Names, parameters, out-parameters, scopes | [`doc/explanation/binding-conventions.md`](../../doc/explanation/binding-conventions.md) |
+| High-level models (locks, callbacks, identity, lazy trees) | [`doc/explanation/model-views.md`](../../doc/explanation/model-views.md) |
+| Managed trees, tables/grids/lists, kanban, forms & palettes | [`doc/how-to/managed-tree.md`](../../doc/how-to/managed-tree.md), [`tables-and-grids.md`](../../doc/how-to/tables-and-grids.md), [`kanban-board.md`](../../doc/how-to/kanban-board.md), [`forms-and-palettes.md`](../../doc/how-to/forms-and-palettes.md) |
 | Frame loop, async rules, idle cost, `wake_mode` | [`doc/explanation/frame-loop-and-async.md`](../../doc/explanation/frame-loop-and-async.md) |
 | Paint functions, input hooks and other callbacks | [`doc/explanation/callbacks.md`](../../doc/explanation/callbacks.md) |
 | close/defer, borrowed contexts, images | [`doc/explanation/ownership-and-lifetimes.md`](../../doc/explanation/ownership-and-lifetimes.md) |
 | Wayland/X11/headless selection | [`doc/explanation/linux-backends.md`](../../doc/explanation/linux-backends.md) |
 | Browser presenters, input, authority, limits | [`doc/explanation/browser-presenter.md`](../../doc/explanation/browser-presenter.md) |
-| Exact signatures | `doc/reference/cui*.md` (the 11 component modules' pages are generated from CUI's own catalog) |
+| Exact signatures | `doc/reference/cui*.md` (4 high-level model pages, 8 core pages, and 11 generated component pages) |
 
 ## Mandatory rules
 
@@ -39,6 +41,23 @@ When installed via LuaRocks, `doc/` and `skills/` sit side by side in the rock d
 8. **Canvases paint at the end of the frame.** In `draw.canvas(ui, id, w, h, function (d, w, h) ... end)` use only `d:*` methods in canvas-local points; the size is the canvas's final size in that frame. Never keep `d`.
 9. **Give boxes explicit ids** when you need `ui:rect_of(id)`; `ui:last_rect()` reports the last component.
 10. **Still windows need a reason to frame.** On X11, Wayland, headless and in the browser, `frame()` returns on input, a redraw request or a CUI deadline (and `false` once the window is closing or quit); in between, when `window:wake_mode()` is `"embedded"` (natively) or `"browser"`, the owner Task is parked, not polling. A loop that expects frames without input (a test driving a static scene) calls `window:request_redraw()` first or creates the App with `continuous = true`.
+
+## High-level models
+
+Prefer the four pure-Titan model modules over hand-rolling parallel index arrays, sort state, or command dispatch tables. Each is independent (importing one never pulls the others) and runs identically natively and in the browser:
+
+| Module | Types & helpers | Built over |
+| --- | --- | --- |
+| `cui.views` | `Column<\|T\|>`, `Tree<\|T\|>` (`tree_of`, `lazy_tree`, `Drop`, `Moved`, `TreeEvents`, `Load`), `Table<\|T\|>` (`show` and virtualized `grid`), `List<\|T\|>` (plain and `reorderable`) | `cui.data`, `cui.layout` |
+| `cui.kanban` | `Board<\|T\|>`, `Lane<\|T\|>`, `Move<\|T\|>`, `BoardEvents<\|T\|>` | `cui.planning` |
+| `cui.forms` | `submitted`, `changed`, `Choice<\|T\|>`, `Form` (returns live `TextBuffer`/`Bool`/`Double`/`Choice`) | `cui.controls`, `cui.inputs`, `cui.layout` |
+| `cui.commands` | `Palette` (searchable commands carrying `run: function ()`) | `cui.overlay` |
+
+- **Callbacks:** Builders (`Column.cell`, `List` `row`, `Board` `card`, `Tree` `menu`, `Form:row` `build`) build widgets with the model locked. Readers (`Column.text`/`icon`, `can_drop`, `validate`/`check`) only read and return (never build widgets, frame, or suspend). Comparators (`less`) and classifiers (`children`, `is_branch`) run all-or-nothing in Titan outside C calls. `Tree:walk` visitors may update view state (`select`, `set_open`, `reveal`, `set_cursor`) but never reshape. Lazy loaders run at the end of `Tree:show` (return `{T}` synchronously or `nil` and call `Load:finish`/`abort` later—never call `finish` synchronously inside the loader). `Palette` actions run after the palette closes and may mutate/reopen it, never call `show`.
+- **Locks and note-then-apply:** Mutating a model while `show`, `grid`, sorting, classifying, checking, or `Form:reset` runs raises `cui.Error` (exceptions: `List:select` during `List:show`; `Form:submit` inside a custom row `build`; `Palette:add`/`clear`/`open`/`close` inside `run`). For buttons inside rows/cards/menus, record the target in a local and mutate the model right after `show` returns.
+- **Identity and CUI positional state:** Items are distinct values compared with `==` (records, unions, strings, integers, booleans, functions; never `nil`, `NaN`, or interface values). Clearing a `Tree`, removing its last item, or internal compaction after many removals resets transient CUI state (open menu, Shift anchor, column widths, scroll) in **every** `Context` showing that tree while preserving `cursor`, `selection`, and `open` state; compaction waits for the primary button to be up across two consecutive `show` calls, and distinct `Tree` models at the same UI spot need distinct `id`s. `Tree`'s Shift-click anchor remains CUI's; `Table:grid` tracks cursor, Shift anchor, and selection by row (do not reshape/re-sort mid-cell-edit). `List` preserves per-item focus across edits in both modes, drags up to 256 rows (CUI's fixed 6-pt spacing; 1-frame old-order drop frame), cancels an active drag on external `add`/`remove`/`move`/`clear`, and both `List` and `Board` never recycle ids (raising `cui.Error` before exceeding `2,147,483,647`).
+- **Arrays in and out:** Array parameters accept `const? {T}` and copy inputs immediately. `Table:rows`, `List:items`, `Board:lanes`, and `Lane:cards` return cached `const {T}` read-only snapshots (zero per-frame allocs, uncastable to `{T}`). `Tree:children`, `Tree:selection`, `Table:selection`, and `Choice:labels` return fresh owned mutable Arrays (`Choice:labels()` + `Choice:pick` bridges `navigation.tabs`).
+- **Typing tips:** Annotate lambda parameters on optional `(function ...)?` fields (`Column.text`/`cell`/`less`, `can_drop`, `menu`, `validate`); test optional events (`ev.moved`, `ev.clicked`) with `~= nil` before `case`; include an `else` arm when `case`-matching `views.Drop<|T|>` from the compiled provider; bind `items[i]` to a non-optional local before passing to generic helpers; use `Form`'s returned live cells/buffers directly (and `*_cell` parameters on low-level widgets like `layout.split { ratio_cell = ... }`).
 
 ## Component modules
 
