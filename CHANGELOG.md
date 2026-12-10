@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+Sharing the GPU context with another renderer, and CUI overlays over host
+OpenGL contexts natively. Strictly additive: every `0.2.0` declaration is kept.
+
+- `cui.Context` owns its GPU context for other renderers (titan-gpu, your own
+  OpenGL or WebGL2 code) through four primitive-typed methods:
+  - `gl_epoch()` names the generation of the context's objects (0 when there
+    is nothing to share: software renderer, Canvas 2D, offscreen, lost,
+    closed). It is never reused.
+  - `gl_acquire(who)` returns `(epoch, ticket)` for one exclusive pass.
+    While it is held, frames, image calls, `screenshot`, `render` and `close`
+    raise `gl.busy`. On an App it raises `gl.wrong_task` off the App's Task,
+    `callback.reentry` in callbacks, and `gl.unavailable` without a context.
+  - `gl_release(ticket)` is idempotent and never raises; a stale ticket
+    changes nothing.
+  - `gl_owns_errors()` is true for an App's context and false for a Hud's.
+- `cui.draw` lends render targets: `create_target(ui, w, h)` is an Image
+  without pixels for another renderer to attach to its own framebuffer and draw
+  into, with zero copies. The Image stays CUI's. Natively, `gl_loader(ui)` and
+  `gl_texture_name(image)` return the raw loader and texture name. In the
+  browser, `gl_context(ui)` and `gl_texture(image)` return borrowed
+  `browser.BrowserHandle` values typed `value`, so that `cui.draw` does not
+  carry the browser interface. `Image:close()` makes no GPU call, so it is
+  legal while another renderer holds the context; the texture is deleted when
+  the next frame begins, which waits for the release.
+- `cui.hud` (native only) draws a CUI overlay into an OpenGL 3.3 core or
+  OpenGL ES 3 context the host owns (GLFW, SDL with `SDL_GL_*`, EGL):
+  `attach(loader)`, `begin_frame`/`end_frame`, `render()` (the whole bound
+  framebuffer), `close()`, and `abandon()`. `abandon()` makes no OpenGL call
+  and is safe inside callbacks, inside scope bodies and while another renderer
+  holds the context; the Hud's Context is freed (and closed) as soon as the
+  last of them ends. A dropped Hud is freed the same way.
+- The browser WebGL2 presenter keeps a generation serial of its own (renewed at
+  every restore) for `gl_epoch`. No new WebGL grants.
+- Vendored `patches/0009-render-gl-share.patch` (upstream `git format-patch`,
+  with a fake-GL test in CUI's suite) adds four functions to CUI's OpenGL
+  renderer: `cui_gl_of`, `cui_gl_loader_of`, `cui_gl_texture_name` and
+  `cui_gl_abandon`. It also:
+  - range-checks texture ids before narrowing;
+  - resets the pixel pack state and pack buffer before readback, and the
+    unpack skips and unpack buffer before uploads;
+  - stops a host scissor from clipping CUI's clear;
+  - abandons an App's OpenGL renderer when its display connection is lost, so
+    `gl_epoch()` becomes 0 and no OpenGL call reaches the dead context.
+
 ## 0.2.0 (2026-12-10)
 
 High-level typed model modules built in pure Titan atop the 0.1.0 bindings,

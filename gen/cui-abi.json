@@ -4493,6 +4493,17 @@
       ],
       "variadic": false
     },
+    "cui_gl_abandon": {
+      "header": "cui_render.h",
+      "returns": "void",
+      "params": [
+        {
+          "name": "r",
+          "type": "cui_gl_renderer *"
+        }
+      ],
+      "variadic": false
+    },
     "cui_gl_create": {
       "header": "cui_render.h",
       "returns": "cui_gl_renderer *",
@@ -4533,6 +4544,28 @@
         {
           "name": "r",
           "type": "const cui_gl_renderer *"
+        }
+      ],
+      "variadic": false
+    },
+    "cui_gl_loader_of": {
+      "header": "cui_render.h",
+      "returns": "cui_gl_loader",
+      "params": [
+        {
+          "name": "r",
+          "type": "const cui_gl_renderer *"
+        }
+      ],
+      "variadic": false
+    },
+    "cui_gl_of": {
+      "header": "cui_render.h",
+      "returns": "cui_gl_renderer *",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
         }
       ],
       "variadic": false
@@ -4590,6 +4623,21 @@
         {
           "name": "es",
           "type": "bool"
+        }
+      ],
+      "variadic": false
+    },
+    "cui_gl_texture_name": {
+      "header": "cui_render.h",
+      "returns": "unsigned int",
+      "params": [
+        {
+          "name": "r",
+          "type": "const cui_gl_renderer *"
+        },
+        {
+          "name": "tex",
+          "type": "cui_texture"
         }
       ],
       "variadic": false

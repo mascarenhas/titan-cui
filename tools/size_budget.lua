@@ -4,8 +4,9 @@
 -- Every example program (each entry: orbital-hud-hud too) needs a baseline and fails the
 -- report more than 10% over it; a --static program is checked when it has one. The
 -- provider's files are reported against theirs, and the production browser cui.a must
--- stay under 12 MiB gzip -9 (CI checks the validation profile it builds against its own
--- baselines).
+-- stay within the release's gzip -9 budget (0.3.0: 12,012,233 bytes, BROWSER_GZIP_BUDGET in
+-- scripts/build_cui.lua) and under 12 MiB gzip -9 (CI checks the validation profile it
+-- builds against its own baselines).
 return {
    production = {
       browser = {

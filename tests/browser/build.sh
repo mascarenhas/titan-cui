@@ -48,3 +48,8 @@ for f in "$root"/tests/browser/apps/gl_*.titan; do
   n=$(basename "$f" .titan)
   image "bw-$n" "$root/tests/browser/apps" "$n"
 done
+
+# Test-only grants for bw-gl_share's own renderer (tests/browser/gl-share-renderer.d.ts).
+titan-dts-gen -q -m gl_share_renderer -o "$out/dts" "$root/tests/browser/gl-share-renderer.d.ts"
+cp "$out/dts/gl_share_renderer.bindings.mjs" "$out/www/bw-gl-share-renderer.bindings.mjs"
+echo "bindings: $out/www/bw-gl-share-renderer.bindings.mjs"

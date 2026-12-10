@@ -816,7 +816,6 @@ function tree_table(ui: cui.Context, id: string, columns: {GridColumn}, nodes: {
   const keep = ended.targets[1] as TreeTableKeep
   if cui.scope_borrowed(ended, 1) ~= nil then for k = 1, #keep.nodes do fill_tree_node(keep.nodes[k], keep.nodes_c[k - 1]) end end
   if keep.cursor_p ~= nil then cursor_r = keep.cursor_p[0] + 1 end
-  cui.scope_finish(ui, ended, op)
   local res: TreeTableEvents
   if into ~= nil then
     fill_tree_table_events(into, re)
@@ -824,6 +823,7 @@ function tree_table(ui: cui.Context, id: string, columns: {GridColumn}, nodes: {
   else
     res = tree_table_events_of_c(re)
   end
+  cui.scope_finish(ui, ended, op)
   return res, cursor_r
 end
 

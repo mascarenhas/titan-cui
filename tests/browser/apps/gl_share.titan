@@ -1,0 +1,178 @@
+--- Browser test app for sharing the App's WebGL2 context with another renderer
+-- (tests/browser/gl_cases.mjs, GL-8): `Context:gl_epoch`, tickets, `draw.create_target`,
+-- `draw.gl_context`, `draw.gl_texture`, losses and restores. "Another renderer" is this app
+-- drawing into the lent texture through a framebuffer of its own, with the calls a page grants
+-- in tests/browser/gl-share-renderer.d.ts (CUI's own grants have none of them).
+-- `gl_share [nogrant]`. It prints:
+--
+--   backend= epoch= owns=      once
+--   tickets=ok|<step>          the ticket checks of the first frame
+--   painted=<epoch> view=x,y,w,h   a target made and painted under that epoch, and where the
+--                              canvas showing it (flipped at 10,10 and as stored at 110,10,
+--                              64 x 64 points each) is laid out
+--   lost epoch=0 target=.. texture=.. create=.. acquire=..   once the context is lost
+--   renderer=<operation>       nogrant: what the first framebuffer call raised
+--
+-- Callbacks never print; the frame loop does.
+-- @module gl_share
+
+local cui = import "cui"
+local app = import "cui.app"
+local draw = import "cui.draw"
+local browser = import "browser"
+local io = import "io"
+local math = import "math"
+local strings = import "string"
+
+local type BV = browser.BrowserValue
+
+local const GL_FRAMEBUFFER: integer = 0x8D40
+local const GL_COLOR_ATTACHMENT0: integer = 0x8CE0
+local const GL_TEXTURE_2D: integer = 0x0DE1
+local const GL_SCISSOR_TEST: integer = 0x0C11
+local const GL_COLOR_BUFFER_BIT: integer = 0x4000
+
+local function operation_of(action: function()): string
+  local got = "ok"
+  do action() catch
+    if error is cui.Error then got = (error as cui.Error).operation
+    elseif error is browser.BrowserError then got = "browser"
+    else got = "other" end
+  end
+  return got
+end
+
+local function n(v: integer): BV
+  return BV.is_float(v)
+end
+
+local function f(v: float): BV
+  return BV.is_float(v)
+end
+
+local function handle_of(v: BV): browser.BrowserHandle
+  case v
+  when is_handle(h) then return h
+  else
+  end
+  raise "createFramebuffer returned no object"
+end
+
+-- Another renderer's pass: the bottom half of the picture (framebuffer rows 0..h/2-1) blue,
+-- the rest red.
+local function paint_halves(ui: cui.Context, img: draw.Image)
+  const _, ticket = ui:gl_acquire("test renderer")
+  defer ui:gl_release(ticket)
+  const gl = draw.gl_context(ui) as browser.BrowserHandle
+  const tex = draw.gl_texture(img) as browser.BrowserHandle
+  const fbo = handle_of(gl:invoke("createFramebuffer"))
+  defer fbo:close()
+  gl:invoke("bindFramebuffer", n(GL_FRAMEBUFFER), BV.is_handle(fbo))
+  gl:invoke("framebufferTexture2D", n(GL_FRAMEBUFFER), n(GL_COLOR_ATTACHMENT0), n(GL_TEXTURE_2D),
+            BV.is_handle(tex), n(0))
+  const w, h = img.width, img.height
+  gl:invoke("viewport", n(0), n(0), n(w), n(h))
+  gl:invoke("enable", n(GL_SCISSOR_TEST))
+  gl:invoke("scissor", n(0), n(0), n(w), n(h // 2))
+  gl:invoke("clearColor", f(0.0), f(0.0), f(1.0), f(1.0))
+  gl:invoke("clear", n(GL_COLOR_BUFFER_BIT))
+  gl:invoke("scissor", n(0), n(h // 2), n(w), n(h - h // 2))
+  gl:invoke("clearColor", f(1.0), f(0.0), f(0.0), f(1.0))
+  gl:invoke("clear", n(GL_COLOR_BUFFER_BIT))
+  gl:invoke("disable", n(GL_SCISSOR_TEST))
+  gl:invoke("bindFramebuffer", n(GL_FRAMEBUFFER), BV.is_nil())
+  gl:invoke("deleteFramebuffer", BV.is_handle(fbo))
+end
+
+local function yes(b: boolean): string
+  if b then return "true" end
+  return "false"
+end
+
+-- The ticket rules on the first frame; "ok" or the first step that failed.
+local function tickets(ui: cui.Context): string
+  const epoch, ticket = ui:gl_acquire("first")
+  if epoch ~= ui:gl_epoch() or ticket <= 0 then return "acquire" end
+  if operation_of(function () ui:gl_acquire("second") end) ~= "gl.busy" then return "busy" end
+  if operation_of(function () draw.create_target(ui, 8, 8) end) ~= "gl.busy" then return "busy-target" end
+  ui:gl_release(0)
+  ui:gl_release(ticket + 1000)
+  if operation_of(function () ui:gl_acquire("second") end) ~= "gl.busy" then return "stale-release" end
+  ui:gl_release(ticket)
+  ui:gl_release(ticket)
+  const _, ticket2 = ui:gl_acquire("second")
+  ui:gl_release(ticket)
+  const still = operation_of(function () draw.create_target(ui, 8, 8) end)
+  ui:gl_release(ticket2)
+  if ticket2 <= ticket or still ~= "gl.busy" then return "second-holder" end
+  return "ok"
+end
+
+local function rect_text(r: draw.CanvasResult): string
+  return strings.format("%d,%d,%d,%d", math.tointeger(math.floor(r.x)) or 0, math.tointeger(math.floor(r.y)) or 0,
+                        math.tointeger(math.floor(r.w)) or 0, math.tointeger(math.floor(r.h)) or 0)
+end
+
+function main(args: {string}): integer
+  const nogrant = #args >= 1 and args[1] == "nogrant"
+  const a = app.create { title = "gl share", width = 480, height = 360 }
+  defer a:close()
+  const ui = a:ui()
+  io.print("backend=" .. a:backend() .. " epoch=" .. ui:gl_epoch() .. " owns=" .. yes(ui:gl_owns_errors()))
+  local seen = 0
+  local frames = 0
+  local view = ""
+  local reported_lost = false
+  local img: draw.Image? = nil
+  while a:frame() do
+    frames = frames + 1
+    if frames == 1 then io.print("tickets=" .. tickets(ui)) end
+    const epoch = ui:gl_epoch()
+    if epoch == 0 and seen ~= 0 and not reported_lost then
+      reported_lost = true
+      const old? = img
+      local target, texture = "none", "none"
+      if old ~= nil then
+        target = yes(old:is_lost())
+        texture = operation_of(function () draw.gl_texture(old) end)
+      end
+      io.print("lost epoch=0 target=" .. target .. " texture=" .. texture
+        .. " create=" .. operation_of(function () draw.create_target(ui, 8, 8) end)
+        .. " acquire=" .. operation_of(function () ui:gl_acquire("lost") end))
+    end
+    if epoch ~= 0 and epoch ~= seen then
+      -- A new generation: whatever was made under the old one is gone.
+      const old? = img
+      if old ~= nil then
+        io.print("stale texture=" .. operation_of(function () draw.gl_texture(old) end))
+        old:close()
+      end
+      const made = draw.create_target(ui, 64, 64)
+      img = made
+      if nogrant then
+        io.print("renderer=" .. operation_of(function () paint_halves(ui, made) end))
+      else
+        paint_halves(ui, made)
+        io.print("painted=" .. epoch .. " previous=" .. seen)
+      end
+      seen = epoch
+      reported_lost = false
+    end
+    const shown? = img
+    const r = draw.canvas { ui = ui, id = "view", width = cui.px(320.0), height = cui.px(100.0),
+                            paint = function (d: draw.DrawList, _w: float, _h: float)
+      if shown ~= nil and not shown:is_lost() then
+        d:image(shown, 10.0, 10.0, 64.0, 64.0, 0.0, 1.0, 1.0, 0.0)
+        d:image(shown, 110.0, 10.0, 64.0, 64.0)
+      end
+    end }
+    if r.w > 0.0 then
+      const text = rect_text(r)
+      if text ~= view then
+        view = text
+        io.print("view=" .. text)
+      end
+    end
+  end
+  return 0
+end

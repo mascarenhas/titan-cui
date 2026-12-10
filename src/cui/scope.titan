@@ -31,6 +31,9 @@
 --            e = scope_end_managed(ui, serial, op)      -- unwinds leftovers; returns e (OPEN)
 --            r = <C end>; scope_ended(ui, e); copy back; materialize; scope_finish(ui, e, op)
 --
+-- The outermost `scope_finish`, or `scope_body_exit` after a raise, may free an abandoned Hud's
+-- native context: nothing after either touches C memory of the context.
+--
 -- Error priority at a transition (the latch is always consumed): the body's own error, then the
 -- first callback failure, then refused callbacks, then a borrow violation, then a leftover scope
 -- (`scope.unbalanced`). End paths never clear the latch on entry; only begins call `host_begin`.
@@ -350,12 +353,13 @@ end
 
 --- Release an ended entry after copy-back, then raise the primary error of the transition, once:
 -- the first callback failure (original value and trace), refused callbacks (`callback.refused`),
--- a borrow violation (`op`), or scopes a closure body left open (`scope.unbalanced`).
+-- a borrow violation (`op`), or scopes a closure body left open (`scope.unbalanced`). The last
+-- step of an end: after the outermost one an abandoned Hud's context is freed (`host_end`).
 local function scope_finish(ui: Context, e: ScopeEntry, op: string)
   const broken? = e.broken
   const unbalanced? = e.unbalanced
   scope_release(e)
-  rethrow(ui)
+  host_end(ui)
   if broken ~= nil then fail(op, broken) end
   if unbalanced ~= nil then fail("scope.unbalanced", unbalanced) end
 end
@@ -368,7 +372,8 @@ end
 --- From the body's `defer` (never raises). `completed` true leaves the entry for
 -- `scope_end_managed`; false (the body raised) closes, innermost first, the scopes the body
 -- left open and the closure's own entry `serial` through their unwinders, with no copy-back,
--- and drops the callback failures of that cleanup: the body's error is primary.
+-- and drops the callback failures of that cleanup: the body's error is primary. Then a pending
+-- teardown runs if that was the last thing under way.
 local function scope_body_exit(ui: Context, serial: integer, completed: boolean)
   ui.scopes = ui.scopes - 1
   if completed then return end
@@ -380,6 +385,7 @@ local function scope_body_exit(ui: Context, serial: integer, completed: boolean)
     if not ok then ui.state = STATE_BROKEN end
   end
   drop_latch(ui)
+  settle_teardown(ui)
 end
 
 --- Close every open scope, innermost first, through the unwinders (normal-return frame cleanup).

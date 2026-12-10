@@ -16,6 +16,10 @@ record Context
   local const textures: {integer}
   local scopes: integer
   local frame_gen: integer
+  -- Sharing the GPU context with another renderer: a `GlShare` (glshare.titan), nil until
+  -- first needed. Untyped on purpose: every module that imports cui carries Context's fields
+  -- and methods, so the sharing state stays out of them.
+  local gl: value
   -- Typed scope stack (scope.titan): open entries are 1..scope_depth; deeper ones are reused.
   local scope_depth: integer
   local scope_serial: integer             -- last serial handed to a scope entry
@@ -49,7 +53,8 @@ local function new_context(owns: boolean): Context
   const dispatch: owned *cui_titan_dispatch = foreign cui_titan_dispatch.new()
   dispatch.serial = new_serial()
   return { raw = nil, sw = nil, owns = owns, owner = nil, waker = nil, state = STATE_CLOSED, width = 0, height = 0,
-           scale = 1.0, ended_once = false, roots = {}, textures = {}, scopes = 0, frame_gen = 0, scope_depth = 0,
+           scale = 1.0, ended_once = false, roots = {}, textures = {}, scopes = 0, frame_gen = 0, gl = nil,
+           scope_depth = 0,
            scope_serial = 0, scope_entries = {}, strings_owner = nil, retired_strings = {}, dispatch = dispatch,
            callback = CALLBACK_NONE, cb_failed = false, cb_error = nil, cb_trace = nil, hook = nil, route = nil,
            paints = {}, labels = {}, file_lists = {}, tree_labels = {}, tree_drops = {} }
@@ -168,6 +173,59 @@ local function detach(ui: Context)
   if raw ~= nil then unhook(ui, raw) end
   ui.state = STATE_CLOSED
   ui.raw = nil
+  ui.gl = nil
+end
+
+-- GPU context sharing (`ContextOwner`); the GlShare record, share_of and gl_epoch are in
+-- glshare.*.titan.
+
+--- An App's context: `gl_acquire` only on the coroutine running now; owns its GL errors.
+local function bind_gl(ui: Context)
+  const s = share_of(ui)
+  s.bound = true
+  s.task = coroutine.running()
+end
+
+local function check_gl_free(ui: Context, operation: string)
+  const v = ui.gl
+  if v == nil then return end
+  const s = v as GlShare
+  if s.ticket ~= 0 then fail("gl.busy", operation .. " while " .. s.holder .. " holds the GPU context") end
+end
+
+local function gl_held(ui: Context): boolean
+  const v = ui.gl
+  return v ~= nil and (v as GlShare).ticket ~= 0
+end
+
+--- Take the GPU context for exclusive use: (epoch, ticket).
+function Context:gl_acquire(who: string): (integer, integer)
+  const epoch = self:gl_epoch()
+  if epoch == 0 then fail("gl.unavailable", who .. ": no GPU context to share") end
+  check_host(self, who)
+  const s = share_of(self)
+  if s.bound and coroutine.running() ~= s.task then fail("gl.wrong_task", who .. " outside the App's frame Task") end
+  const ticket = new_serial()
+  s.ticket = ticket
+  s.holder = who
+  return epoch, ticket
+end
+
+--- Give the context back (never raises; no-op unless `ticket` is the active one).
+function Context:gl_release(ticket: integer)
+  const v = self.gl
+  if v == nil or ticket == 0 then return end
+  const s = v as GlShare
+  if s.ticket ~= ticket then return end
+  s.ticket = 0
+  s.holder = ""
+  settle_teardown(self)
+end
+
+--- Whether the context's GL error flag is the Context's own (an App's).
+function Context:gl_owns_errors(): boolean
+  const v = self.gl
+  return v ~= nil and (v as GlShare).bound
 end
 
 --- Step 2, after native teardown: release the roots, the callback closures, the string tables,
@@ -406,7 +464,7 @@ local function Context:inject(operation: string, kind: integer, x: float, y: flo
   raw_live(self)
   host_begin(self)
   input_published(self, kind, x, y, code, mods, down, text)
-  rethrow(self)
+  host_end(self)
 end
 
 --- Feed a pointer move (window points).
@@ -512,7 +570,7 @@ function Context:dispatch_input(ev: InputEvent, route: function(InputEvent): boo
   if text ~= nil then e.text = cstr(raw, "Context:dispatch_input", text) end
   host_begin(self)
   route_published(self, raw, e, route)
-  rethrow(self)
+  host_end(self)
 end
 
 -- Queries and requests.

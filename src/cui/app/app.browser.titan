@@ -977,6 +977,7 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
   app.raw = raw
   cui.web_platform_install(raw, app.platform)
   cui.attach(ctx, raw)
+  cui.bind_gl(ctx)
   apps[app.link.id] = app
   app:listen(canvas, cui.canvas_event_specs(app.gl ~= nil), on_canvas_event(app.link))
   const textarea? = app.textarea
@@ -1113,7 +1114,11 @@ function App:frame(): boolean
   if self.phase == PHASE_OPEN then self:finish_frame() end
   while true do
     if self:terminal() then return false end
-    if self.restored then self:restore_context() end
+    if self.restored then
+      -- Resumed after a wait: nobody may have taken the GPU context meanwhile.
+      cui.check_gl_free(self.ctx, "App:frame")
+      self:restore_context()
+    end
     if self:due() then
       self:apply_size()
       const err? = self.size_error
@@ -1139,6 +1144,7 @@ function App:frame(): boolean
   ffi.cui_set_viewport(raw, self.view_w, self.view_h, self.view_dpr)
   -- The whole interval since the last frame: CUI caps only its animation step
   -- (and the clock at an hour), as natively.
+  cui.check_gl_free(self.ctx, "App:frame")
   const now = timer.monotonic_ns()
   local dt = (now - self.last_ns) / 1e9
   if not (dt >= 0.0) then dt = 0.0 end

@@ -87,14 +87,30 @@ local function callback_name(kind: integer): string
   return "CUI"
 end
 
---- Refuse `operation` unless no callback runs on `ui` and no helper callback runs anywhere
--- (frame transitions, close, publishing entries).
+--- Refuse `operation` unless no callback runs on `ui`, no helper callback runs anywhere, and
+-- no other renderer holds `ui`'s GPU context (frame transitions, close, image calls,
+-- publishing entries).
 local function check_host(ui: Context, operation: string)
   const kind = ui.callback
   if kind ~= CALLBACK_NONE then
     fail("callback.reentry", operation .. " inside a " .. callback_name(kind) .. " callback")
   end
   if helper_depth > 0 then fail("callback.reentry", operation .. " inside a helper callback") end
+  check_gl_free(ui, operation)
+end
+
+--- Whether `ui`'s native context can be destroyed now: no callback, C call, scope or GPU holder.
+local function teardown_safe(ui: Context): boolean
+  const depth: integer = ui.dispatch.depth
+  return ui.callback == CALLBACK_NONE and helper_depth == 0 and depth == 0 and ui.scopes == 0
+    and ui.scope_depth == 0 and not gl_held(ui)
+end
+
+-- The last step of a host operation that published `ui`, after its last use of the native
+-- context: a pending teardown (glshare.*.titan), then `rethrow`.
+local function host_end(ui: Context)
+  settle_teardown(ui)
+  rethrow(ui)
 end
 
 --- Mark `kind` running on `ui`; returns the previous kind for `leave_callback`.
@@ -757,12 +773,19 @@ local function helper_record(err: value, trace: string)
   helper_trace = trace
 end
 
+-- Decrement helper_depth and settle any Hud abandon deferred while a contextless helper
+-- callback was running (R7).
+local function leave_helper_callback()
+  helper_depth = helper_depth - 1
+  if helper_depth == 0 then settle_pending_teardowns() end
+end
+
 -- Comparison result for C: -1, 0 or 1; 2 when refused (no closure, or a failure is latched).
 local function run_compare(a: integer, b: integer): integer
   const cmp? = helper_compare
   if cmp == nil or helper_failed then return 2 end
   helper_depth = helper_depth + 1
-  defer helper_depth = helper_depth - 1
+  defer leave_helper_callback()
   const r = cmp(a + 1, b + 1)
   if r < 0 then return -1 end
   if r > 0 then return 1 end

@@ -88,7 +88,8 @@ function Image:is_lost(): boolean
 end
 
 --- Release the texture (idempotent). It is destroyed when the next frame begins (or the
--- context closes), so frames already built can still draw it.
+-- context closes), so frames already built can still draw it. Makes no GPU call: legal while
+-- another renderer holds the context, which no frame begins under.
 function Image:close()
   if self.closed then return end
   self.closed = true

@@ -1,0 +1,51 @@
+-- Contributor of `cui.draw` (native): images another renderer draws into, and the raw OpenGL
+-- context a Context shares with it (`Context:gl_epoch`, `gl_acquire`, `gl_release`).
+foreign import "cui/cui_render.h"
+
+--- An RGBA8 Image without pixels, for a renderer that shares the Context's GPU context to
+-- attach to a framebuffer of its own and draw into: zero copies. CUI shows it like any Image;
+-- a framebuffer's first row is the bottom of the picture, so draw it with `v0 = 1, v1 = 0`.
+-- Its pixels are undefined until drawn. The Image stays CUI's: release it with `close()`
+-- (destroyed when the next frame begins), never delete its texture.
+-- Raises `gl.unavailable` when the Context draws with the software renderer, `gl.busy` while
+-- another renderer holds the context.
+-- @param width Width in pixels, 1..16384.
+-- @param height Height in pixels, 1..16384.
+function create_target(ui: cui.Context, width: integer, height: integer): Image
+  cui.check_host(ui, "draw.create_target")
+  const raw = cui.raw_live(ui)
+  if ui:gl_epoch() == 0 then
+    cui.fail("gl.unavailable", "draw.create_target: this Context has no GPU context to share")
+  end
+  cui.check_side("draw.create_target", "width", width, 1)
+  cui.check_side("draw.create_target", "height", height, 1)
+  local tex = 0
+  cui.host_begin(ui)
+  cui.publish(ui, function() tex = ffi.cui_image_create(raw, width, height, nil) end)
+  cui.rethrow(ui)
+  if tex == 0 then cui.fail("image.create", "draw.create_target: the texture could not be created") end
+  return wrap_image(ui, tex, width, height)
+end
+
+--- The OpenGL name of `image`'s texture, borrowed: attach it or sample it, never delete it.
+-- Valid until the Image is closed or `ui:gl_epoch()` changes. Raises `image.closed`, and
+-- `gl.unavailable` when the Image has no OpenGL texture (the software renderer).
+function gl_texture_name(image: Image): integer
+  if image:is_closed() then cui.fail("image.closed", "draw.gl_texture_name: Image used after close") end
+  const r = ffi.cui_gl_of(cui.raw_live(image.ui))
+  local name = 0
+  if r ~= nil then name = ffi.cui_gl_texture_name(r, image.tex) end
+  if name == 0 then cui.fail("gl.unavailable", "draw.gl_texture_name: the Image has no OpenGL texture") end
+  return name
+end
+
+--- The loader `ui`'s renderer resolved OpenGL with: `loader("glClear")` is the function, or
+-- NULL. A raw, borrowed capability that knows nothing of epochs or tickets: call what it
+-- resolves only on the Task that builds `ui`'s frames, only while holding a ticket of
+-- `ui:gl_acquire` and only while `ui:gl_epoch()` is the one you saw. Raises `gl.unavailable`
+-- under the software renderer.
+function gl_loader(ui: cui.Context): foreign function (const *char): *void
+  const r = ffi.cui_gl_of(cui.raw_live(ui))
+  if r == nil then cui.fail("gl.unavailable", "draw.gl_loader: this Context has no OpenGL context to share") end
+  return ffi.cui_gl_loader_of(r)
+end

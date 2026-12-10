@@ -14,6 +14,7 @@
  * Each case prints "ok <id> <what>" or "FAIL <id> <what>"; the exit status is the number of
  * failures. */
 #include <cui/cui_app.h>
+#include <cui/cui_render.h>
 
 #include <errno.h>
 #include <poll.h>
@@ -476,6 +477,24 @@ static void test_lost(void) {
     check(balanced(), "W8", "no read was left prepared");
 #endif
     cui_app_destroy(app);
+    /* an OpenGL app: its renderer is abandoned with the connection, so neither cui_app_destroy
+     * nor a renderer sharing the context (cui_gl_of is NULL for it) makes an OpenGL call */
+    app = cui_app_create(&(cui_app_desc){
+        .title = "wake test gl", .width = 200, .height = 120, .hidden = true,
+        .renderer = CUI_RENDERER_OPENGL,
+    });
+    if (app && cui_gl_of(cui_app_ui(app))) {
+        check(settle(app), "W8", "an OpenGL app settles");
+        cui_app_poll_prepare(app, &p);
+        fd = p.fd;
+        cui_app_poll_cancel(app);
+        shutdown(fd, SHUT_RDWR);
+        check(!cui_app_frame_wait(app, 1.0), "W8", "the OpenGL app stops with its connection");
+        check(cui_gl_of(cui_app_ui(app)) == NULL, "W8", "its OpenGL renderer is abandoned: no OpenGL call from then on");
+    } else {
+        check(true, "W8", "no OpenGL renderer here: the abandoned-renderer case is skipped");
+    }
+    if (app) cui_app_destroy(app);
     app = open_app(false);
     check(app && settle(app), "W8", "a new app on a new connection works");
     if (app) cui_app_destroy(app);

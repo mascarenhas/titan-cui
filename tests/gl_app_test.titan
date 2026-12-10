@@ -1,0 +1,277 @@
+--- Sharing a native App's OpenGL context with another renderer: `Context:gl_epoch`,
+-- `gl_acquire`/`gl_release` tickets, `gl_owns_errors`, `draw.create_target`, `draw.gl_loader`,
+-- `draw.gl_texture_name`. Runs on x11 (Xvfb) and wayland (cage) with OpenGL forced on (Mesa's
+-- llvmpipe would otherwise be dropped for the software renderer); without OpenGL (headless, the
+-- software renderer) only the `gl.unavailable` checks run. CUI_REQUIRE_GL=1 turns a missing
+-- OpenGL context into a failure. "Another renderer" is tests/support/gl_test.h: it draws into
+-- the lent texture through a framebuffer of its own and leaves dirty GL state behind.
+
+local async = import "async"
+local cui = import "cui"
+local app = import "cui.app"
+local draw = import "cui.draw"
+local os = import "os"
+local strings = import "string"
+local test = import "test"
+local off = import "support.offscreen"
+foreign import "support/gl_test.h"
+
+const RED: integer = 0xff0000ff
+const BLUE: integer = 0x0000ffff
+
+local function describe(err: value): string
+  if err is cui.Error then return (err as cui.Error):text() end
+  return strings.tostring(err)
+end
+
+local function create(title: string, renderer: app.RendererKind): app.App
+  do
+    return app.create { title = title, width = 320, height = 160, hidden = true, continuous = true,
+                        renderer = renderer }
+  catch
+    if os.getenv("CUI_REQUIRE_APP") == "1" then
+      raise "app.create failed in a required cell: " .. describe(error)
+    end
+    test.skip("no window backend available: " .. describe(error))
+  end
+  raise "unreachable"
+end
+
+-- An App drawing with OpenGL (skips where there is none).
+local function gl_app(title: string): app.App
+  const window = create(title, app.RENDERER_OPENGL)
+  if window:is_software() then
+    const backend = window:backend()
+    window:close()
+    if os.getenv("CUI_REQUIRE_GL") == "1" then raise "no OpenGL on the " .. backend .. " backend in a required cell" end
+    test.skip("no OpenGL on the " .. backend .. " backend")
+  end
+  return window
+end
+
+-- `n` frames of `body`, the last one left open.
+local function frames(window: app.App, n: integer, body: function(cui.Context))
+  for _ = 1, n do
+    window:request_redraw()
+    test.assert(window:frame(), "window frame")
+    body(window:ui())
+  end
+end
+
+-- What another renderer does with a lent texture: hold the context, draw the bottom half of
+-- the picture blue and the top half red, give the context back.
+local function paint_halves(ui: cui.Context, img: draw.Image)
+  const _, ticket = ui:gl_acquire("test renderer")
+  defer ui:gl_release(ticket)
+  const status: integer = ffi.gl_test_paint_halves(draw.gl_loader(ui), draw.gl_texture_name(img),
+                                                   img.width, img.height)
+  test.assert(status == 0x8CD5, "a framebuffer with the lent texture is complete (status " .. status .. ")")
+end
+
+-- `img` twice in a plain canvas at the top-left corner: shown the right way up (v0 = 1, v1 = 0)
+-- at (10, 10), and as stored (rows bottom-up) at (110, 10), both 64 x 64.
+local function show(img: draw.Image): function(cui.Context)
+  return function (ui: cui.Context)
+    draw.canvas { ui = ui, id = "view", width = cui.px(320.0), height = cui.px(100.0),
+                  paint = function (d: draw.DrawList, _w: float, _h: float)
+      d:image(img, 10.0, 10.0, 64.0, 64.0, 0.0, 1.0, 1.0, 0.0)
+      d:image(img, 110.0, 10.0, 64.0, 64.0)
+    end }
+  end
+end
+
+local function at(shot: app.Screenshot, scale: float, x: float, y: float): integer
+  return off.pixel(shot.rgba, shot.width, (x * scale) // 1, (y * scale) // 1)
+end
+
+-- The shown picture is the right way up: red on top, blue below; as stored it is upside down.
+local function check_orientation(window: app.App, what: string)
+  const scale = window:ui():dpi_scale()
+  const shot? = window:screenshot()
+  test.assert(shot ~= nil, what .. ": screenshot")
+  if shot == nil then return end
+  test.assert(off.near(at(shot, scale, 42.0, 20.0), RED, 8), what .. ": flipped image is red on top")
+  test.assert(off.near(at(shot, scale, 42.0, 64.0), BLUE, 8), what .. ": flipped image is blue below")
+  test.assert(off.near(at(shot, scale, 142.0, 20.0), BLUE, 8), what .. ": stored rows are bottom-up")
+  test.assert(off.near(at(shot, scale, 142.0, 64.0), RED, 8), what .. ": stored rows are bottom-up (top row last)")
+end
+
+function test_target_is_drawn_by_another_renderer_and_flipped(_: test.Context)
+  const window = gl_app("gl target")
+  defer window:close()
+  const ui = window:ui()
+  test.assert(ui:gl_epoch() > 0, "an App drawing with OpenGL shares it")
+  test.assert(ui:gl_owns_errors(), "an App's GL error flag is its own")
+  const img = draw.create_target(ui, 64, 64)
+  test.assert(img.width == 64 and img.height == 64, "target size")
+  paint_halves(ui, img)
+  frames(window, 3, show(img))
+  check_orientation(window, "first lease")
+  img:close()
+  off.expect_error("image.closed", function () draw.gl_texture_name(img) end)
+end
+
+-- Leases come and go every frame (a docked viewport resized, a scene switched): each new
+-- target is a texture of its own, drawn and shown, and closing returns it.
+function test_hundred_leases(_: test.Context)
+  const window = gl_app("gl leases")
+  defer window:close()
+  const ui = window:ui()
+  local last: draw.Image? = nil
+  for i = 1, 100 do
+    const img = draw.create_target(ui, 64, 64)
+    paint_halves(ui, img)
+    if last ~= nil then last:close() end
+    last = img
+    frames(window, 1, show(img))
+    test.assert(i == 1 or ui:gl_epoch() > 0, "the context stays shared")
+  end
+  check_orientation(window, "after 100 leases")
+  if last ~= nil then last:close() end
+end
+
+function test_tickets(_: test.Context)
+  const window = gl_app("gl tickets")
+  defer window:close()
+  const ui = window:ui()
+  frames(window, 2, function (_: cui.Context) end)
+  const epoch, ticket = ui:gl_acquire("first")
+  test.assert(epoch == ui:gl_epoch() and ticket > 0, "gl_acquire returns the epoch and a positive ticket")
+  -- Held: every call that could reach the context refuses, so does a second holder.
+  off.expect_error("gl.busy", function () ui:gl_acquire("second") end)
+  off.expect_error("gl.busy", function () draw.create_target(ui, 8, 8) end)
+  off.expect_error("gl.busy", function () draw.create_image(ui, 1, 1, "\255\255\255\255") end)
+  off.expect_error("gl.busy", function () window:frame() end)
+  off.expect_error("gl.busy", function () window:screenshot() end)
+  off.expect_error("gl.busy", function () window:close() end)
+  -- Releases with other tickets change nothing.
+  ui:gl_release(0)
+  ui:gl_release(-1)
+  ui:gl_release(ticket + 1000)
+  off.expect_error("gl.busy", function () ui:gl_acquire("second") end)
+  ui:gl_release(ticket)
+  ui:gl_release(ticket)
+  const _, ticket2 = ui:gl_acquire("second")
+  test.assert(ticket2 > ticket, "tickets increase")
+  ui:gl_release(ticket)   -- stale: the second holder keeps the context
+  off.expect_error("gl.busy", function () draw.create_target(ui, 8, 8) end)
+  ui:gl_release(ticket2)
+  -- Only the Task that builds the frames may hold the context.
+  local other = "<no error>"
+  async.join(async.run(function (): integer
+    do ui:gl_acquire("other task") catch other = error is cui.Error and (error as cui.Error).operation or "other" end
+    return 0
+  end))
+  test.assert(other == "gl.wrong_task", "gl_acquire from another Task raised " .. other)
+  -- Never from inside a CUI callback.
+  local inside = "<not run>"
+  window:request_redraw()
+  test.assert(window:frame(), "window frame")
+  draw.canvas { ui = ui, id = "reentry", width = cui.px(40.0), height = cui.px(40.0),
+                paint = function (_d: draw.DrawList, _w: float, _h: float)
+    inside = "<no error>"
+    do ui:gl_acquire("paint") catch inside = error is cui.Error and (error as cui.Error).operation or "other" end
+  end }
+  test.assert(window:frame(), "window frame")
+  test.assert(inside == "callback.reentry", "gl_acquire inside a paint callback raised " .. inside)
+  -- Free again: frames run.
+  frames(window, 2, function (_: cui.Context) end)
+end
+
+-- Closing an Image while another renderer holds the context is a CPU-only queue operation: no
+-- OpenGL call, so the texture lives on through the hold and a refused frame, and the next frame
+-- that begins after the release deletes it.
+function test_close_while_held(_: test.Context)
+  const window = gl_app("gl close held")
+  defer window:close()
+  const ui = window:ui()
+  frames(window, 1, function (_: cui.Context) end)
+  const img = draw.create_target(ui, 8, 8)
+  const name = draw.gl_texture_name(img)
+  const loader = draw.gl_loader(ui)
+  const _, ticket = ui:gl_acquire("test renderer")
+  defer ui:gl_release(ticket)
+  img:close()
+  test.assert(img:is_closed(), "closed at once")
+  off.expect_error("image.closed", function () draw.gl_texture_name(img) end)
+  test.assert(ffi.gl_test_is_texture(loader, name) == 1, "the texture is not deleted while held")
+  off.expect_error("gl.busy", function () window:frame() end)
+  test.assert(ffi.gl_test_is_texture(loader, name) == 1, "nor by a refused frame")
+  ui:gl_release(ticket)
+  test.assert(ffi.gl_test_is_texture(loader, name) == 1, "nor by the release")
+  frames(window, 1, function (_: cui.Context) end)
+  const _, check = ui:gl_acquire("test renderer")
+  const live = ffi.gl_test_is_texture(loader, name)
+  ui:gl_release(check)
+  test.assert(live == 0, "the next frame deleted it")
+end
+
+-- Another renderer leaves pixel pack and unpack buffers bound, row lengths, skips and
+-- alignments that point outside CUI's memory, and the scissor test on: screenshots and
+-- uploads are still exact.
+function test_dirty_pixel_store(_: test.Context)
+  const window = gl_app("gl dirty")
+  defer window:close()
+  const ui = window:ui()
+  const img = draw.create_target(ui, 64, 64)
+  defer img:close()
+  paint_halves(ui, img)
+  local buf = 0
+  do
+    const _, ticket = ui:gl_acquire("dirty renderer")
+    defer ui:gl_release(ticket)
+    buf = ffi.gl_test_dirty(draw.gl_loader(ui))
+  end
+  -- An upload under the dirty unpack state, and a screenshot under the dirty pack state.
+  const green = draw.create_image(ui, 2, 2, strings.rep("\0\255\0\255", 4))
+  defer green:close()
+  const body = show(img)
+  frames(window, 3, function (u: cui.Context)
+    body(u)
+    draw.canvas { ui = u, id = "green", width = cui.px(40.0), height = cui.px(40.0),
+                  paint = function (d: draw.DrawList, w: float, h: float) d:image(green, 0.0, 0.0, w, h) end }
+  end)
+  const scale = ui:dpi_scale()
+  const shot? = window:screenshot()
+  test.assert(shot ~= nil, "screenshot under a dirty pack state")
+  if shot ~= nil then
+    test.assert(off.near(at(shot, scale, 42.0, 20.0), RED, 8), "readback ignores the dirty pack state (top)")
+    test.assert(off.near(at(shot, scale, 42.0, 64.0), BLUE, 8), "readback ignores the dirty pack state (bottom)")
+    test.assert(off.near(at(shot, scale, 20.0, 120.0), 0x00ff00ff, 8), "an upload ignores the dirty unpack state")
+  end
+  frames(window, 1, function (_: cui.Context) end)
+  const _, ticket = ui:gl_acquire("dirty renderer")
+  ffi.gl_test_clean(draw.gl_loader(ui), buf)
+  ui:gl_release(ticket)
+end
+
+-- Every App has an epoch of its own; a closed one has none.
+function test_epochs_do_not_repeat(_: test.Context)
+  const first = gl_app("gl epoch 1")
+  const ui = first:ui()
+  const e1 = ui:gl_epoch()
+  first:close()
+  test.assert(ui:gl_epoch() == 0, "a closed App shares nothing")
+  off.expect_error("gl.unavailable", function () ui:gl_acquire("late") end)
+  ui:gl_release(1)
+  const second = gl_app("gl epoch 2")
+  defer second:close()
+  const e2 = second:ui():gl_epoch()
+  test.assert(e2 > 0 and e2 ~= e1, "a new App, a new epoch (" .. e1 .. " then " .. e2 .. ")")
+end
+
+-- The software renderer has no GPU context to share, on every backend.
+function test_software_renderer_shares_nothing(_: test.Context)
+  const window = create("gl software", app.RENDERER_SOFTWARE)
+  defer window:close()
+  const ui = window:ui()
+  frames(window, 1, function (_: cui.Context) end)
+  test.assert(window:is_software(), "the software renderer")
+  test.assert(ui:gl_epoch() == 0, "no GPU context to share")
+  off.expect_error("gl.unavailable", function () ui:gl_acquire("test") end)
+  off.expect_error("gl.unavailable", function () draw.create_target(ui, 8, 8) end)
+  off.expect_error("gl.unavailable", function () draw.gl_loader(ui) end)
+  const img = draw.create_image(ui, 1, 1, "\255\255\255\255")
+  defer img:close()
+  off.expect_error("gl.unavailable", function () draw.gl_texture_name(img) end)
+end

@@ -11,7 +11,7 @@ local cui = import "cui"
 ### `VERSION`
 
 ```titan signature
-const VERSION: string = "0.2.0"
+const VERSION: string = "0.3.0"
 ```
 
 titan-cui version.
@@ -819,6 +819,46 @@ function Context:request_wakeup(seconds: float)
 ```
 
 Ask for a frame within `seconds` even without input. On a window's context it may be called from any Task on the UI thread: a waiting `frame()` re-plans, and the earliest deadline wins.
+
+### `Context:gl_epoch`
+
+```titan signature
+function Context:gl_epoch(): integer
+```
+
+The generation of the GPU context the Context draws with, for another renderer that shares it (titan-gpu, your own OpenGL or WebGL2 code; see [sharing the GPU context](cui-draw.md#sharing-the-gpu-context)). It is positive while there is a context to share: a window's OpenGL context (`app:ui()`), the browser App's WebGL2 context, a Hud's host context. It is 0 when there is none: the software renderer, the Canvas 2D presenter, an offscreen context, a lost WebGL2 context, a native window whose display connection was lost (its OpenGL context went with it, and CUI makes no OpenGL call from then on), an abandoned Hud, a closed App or Hud.
+
+A sharer remembers the epoch it saw and compares it before every use: any other number means the objects it made in the context are gone (the App closed, the WebGL2 context was lost and restored). Epochs are never reused, by any Context.
+
+### `Context:gl_acquire`
+
+```titan signature
+function Context:gl_acquire(who: string): (integer, integer)
+```
+
+Take the GPU context for exclusive use, for one pass of another renderer, and give it back with `gl_release(ticket)` (`defer`). While it is held, every call that can reach the context raises `gl.busy`: frames (`app:frame()`, `Hud:begin_frame`), images and render targets, `screenshot`, `render`, `close`, and another `gl_acquire`.
+
+- `who`: names the holder in `gl.busy` messages.
+
+Returns: the epoch (as `gl_epoch`) and a positive ticket, never handed out before.
+
+Raises, in this order: `gl.unavailable` when the epoch is 0; `callback.reentry` inside a CUI callback; `gl.busy` while held; `gl.wrong_task` on an App's context from a coroutine other than the Task that created the App. A Hud's context may be acquired from any coroutine: its host decides.
+
+### `Context:gl_release`
+
+```titan signature
+function Context:gl_release(ticket: integer)
+```
+
+Give the GPU context back. Never raises: a ticket that is not the active one (already released, stale, 0) changes nothing, so a late release can never free a newer holder's context.
+
+### `Context:gl_owns_errors`
+
+```titan signature
+function Context:gl_owns_errors(): boolean
+```
+
+Whether the GL error flag of the shared context is the Context's own: true for an App's window or canvas (a sharer may read and clear `glGetError`), false for a Hud's context, which belongs to its host (a sharer must leave the flag alone).
 
 ### `Context:key_pressed`
 
