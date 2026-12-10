@@ -100,17 +100,19 @@ record Tree<|T|>
   local keys: {string: string}         -- widget key by id, for this mapping generation
   local prev_keys: {string: string}    -- the same, for the last generation that was shown
   local pressed: boolean
-  -- what showed the tree since the last remap: the one (Context, id), whether another one did
-  -- too, and whether the last show left its context menu open
+  -- what showed the tree since the last remap: the one (Context, scoped widget id), whether
+  -- another one did too, and fail-closed menu quiescence (positive evidence only)
   local seen_live: boolean
   local const seen_box: {value: value}
-  local seen_id: string?
+  local seen_place: integer
   local multi_view: boolean
-  local menu_open: boolean
-  -- `reveal` or `set_cursor` asked for a scroll; each presentation CUI has not yet built with a
-  -- cursor gets one frame with the first row as cursor, then receives the target on the next
-  local reveal_pending: boolean
-  local const mounts: {value: value}
+  local menu_used: boolean
+  local menu_quiescent: boolean
+  -- `reveal` or `set_cursor` asked for a scroll; each presentation whose native CUI state is
+  -- absent or stale gets one frame with the first row as cursor, then receives the target next
+  local reveal_gen: integer
+  local reveal_active: boolean
+  local mounts: {value: value}
 end
 
 local function tree_new<|T|>(classify: (function (T): boolean)?): Tree<|T|>
@@ -121,8 +123,8 @@ local function tree_new<|T|>(classify: (function (T): boolean)?): Tree<|T|>
            header = data.TableSort { column = 0, descending = false }, cols = {},
            classify = classify, loader = nil, sorted = nil, descending = false, root = 0, root_tail = 0,
            live = 0, dead = 0, at = 0, busy = IDLE, walkers = 0, gen = 0, keys = {}, prev_keys = {},
-           pressed = false, seen_live = false, seen_box = views_weak_slot(), seen_id = nil, multi_view = false,
-           menu_open = false, reveal_pending = false, mounts = views_mounts() }
+           pressed = false, seen_live = false, seen_box = views_weak_slot(), seen_place = 0, multi_view = false,
+           menu_used = false, menu_quiescent = true, reveal_gen = 0, reveal_active = false, mounts = views_mounts() }
 end
 
 --- An empty tree, filled with `add` and `add_branch`: `views.Tree<|Node|>()`.
@@ -317,7 +319,9 @@ end
 local function Tree:remap()
   self.gen = self.gen + 1
   if self.seen_live then self.prev_keys, self.keys = self.keys, {} end
-  self.seen_live, self.seen_box[1], self.seen_id, self.multi_view, self.menu_open = false, nil, nil, false, false
+  self.seen_live, self.seen_box[1], self.seen_place = false, nil, 0
+  self.multi_view, self.menu_used, self.menu_quiescent = false, false, true
+  self.mounts = views_mounts()
 end
 
 -- Forget every slot.
@@ -328,8 +332,8 @@ local function Tree:reset()
   self:remap()
 end
 
--- Renumber the live slots compactly, keeping their order and state; shown under `id` in `ui`.
-local function Tree:repack(ui: cui.Context, id: string)
+-- Renumber the live slots compactly, keeping their order and state; shown at scoped id `place` in `ui`.
+local function Tree:repack(ui: cui.Context, place: integer)
   const map: {integer} = {}
   local n = 0
   for s = 1, #self.nodes do
@@ -377,7 +381,9 @@ local function Tree:repack(ui: cui.Context, id: string)
   -- the Shift anchor may move): it keeps the key, with its scrolling, column widths and focus.
   -- Any other presentation may hold a slot number, so every one moves to a new key.
   const seen? = self.seen_box[1]
-  if self.menu_open or self.multi_view or (seen ~= nil and (seen ~= ui or self.seen_id ~= id)) then self:remap() end
+  if not self.menu_quiescent or self.multi_view or (seen ~= nil and (seen ~= ui or self.seen_place ~= place)) then
+    self:remap()
+  end
 end
 
 -- The id CUI keeps a presentation's state under: `id`, then `id` and the mapping generation
@@ -606,7 +612,7 @@ end
 function Tree:set_cursor(item: T)
   self:settable("views.Tree:set_cursor")
   self.at = self:slot(item, "views.Tree:set_cursor")
-  self.reveal_pending = true
+  self.reveal_gen, self.reveal_active = self.reveal_gen + 1, true
 end
 
 --- Open or close a branch; a leaf is left alone. Opening a branch of a lazy tree whose children
@@ -640,7 +646,7 @@ function Tree:reveal(item: T)
     p = self.nodes[p].parent
   end
   self.at = n
-  self.reveal_pending = true
+  self.reveal_gen, self.reveal_active = self.reveal_gen + 1, true
 end
 
 --- Select or deselect `item`. O(1).
@@ -1037,19 +1043,25 @@ function Tree:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, w
   if name == nil then fail("views.Tree:show", "the first column needs `text`: it names the items") end
   -- retired slots are reclaimed between gestures: the button is up, and was up at the last show
   -- (a release this frame still drops on the old numbering)
+  const place = ui:make_id(id)
   const down = ui:mouse_down(cui.MOUSE_LEFT)
-  if self.dead >= TREE_REPACK_MIN and self.dead > self.live and not down and not self.pressed then self:repack(ui, id) end
+  if self.dead >= TREE_REPACK_MIN and self.dead > self.live and not down and not self.pressed then self:repack(ui, place) end
   self.pressed = down
   const seen? = self.seen_box[1]
   if not self.seen_live or seen == nil then
-    self.seen_live, self.seen_box[1], self.seen_id = true, ui, id
-  elseif seen ~= ui or self.seen_id ~= id then
+    self.seen_live, self.seen_box[1], self.seen_place = true, ui, place
+  elseif seen ~= ui or self.seen_place ~= place then
     self.multi_view = true
   end
   const key = self:widget_key(id)
+  const wid = ui:make_id(key)
   -- the keyboard focus follows the tree to a new key
   const prev? = self.prev_keys[id]
-  if prev ~= nil and prev ~= key and ui:focused_id() == ui:make_id(prev) then ui:focus_id(ui:make_id(key)) end
+  if prev ~= nil and prev ~= key and ui:focused_id() == ui:make_id(prev) then ui:focus_id(wid) end
+  -- fail-closed: any popup-capable show marks the menu state uncertain before callbacks run;
+  -- only a completed `tree_table_menu_with` returning false on a single presentation restores it
+  if menu ~= nil then self.menu_used = true end
+  if self.menu_used then self.menu_quiescent = false end
   sync_grid_columns(self.cols, cols)
   self.header.column, self.header.descending = column_index(cols, self.sorted), self.descending
   const items = self.items
@@ -1057,9 +1069,12 @@ function Tree:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, w
   -- a cursor that code left inside a closed branch moves up now, as CUI would move it: inside the
   -- table only the user moves the cursor
   const before = self:visible_cursor()
-  -- CUI scrolls to the cursor it is given only in a presentation that already has a cursor: for a
-  -- reveal, a presentation it has not built gets the first row for one frame, then the cursor
-  const priming = self.reveal_pending and before > 0 and before ~= self.root and not views_is_mounted(self.mounts, ui, key)
+  -- CUI scrolls to the cursor it is given only in a presentation that already holds a live cursor:
+  -- a brand-new or retired presentation gets the first row for one frame, then the target next
+  const now = ui:frame_count()
+  const fresh = views_mount_fresh(self.mounts, ui, wid, now)
+  const needs_reveal = self.reveal_active and views_mount_needs_reveal(self.mounts, ui, wid, self.reveal_gen, now)
+  const priming = needs_reveal and before > 0 and before ~= self.root and not fresh
   local clicked = 0
   local cursor = 0
   self.busy = SHOWING
@@ -1109,15 +1124,16 @@ function Tree:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, w
     self:reconcile()
     raise error, traceback
   end
-  if before > 0 then views_mark_mounted(self.mounts, ui, key) end
   -- The table ended and wrote the nodes back. First what calls no application code: the cursor
   -- (inside a branch the user closed, it moves up), the loads (known children clear CUI's loading
   -- flag now, the rest wait to be served) and the drop.
   const ev = self.into
   if priming and cursor == self.root and clicked == 0 then
+    if before > 0 then views_mount_record(self.mounts, ui, wid, now, 0) end
     ui:request_redraw()
   else
-    if self.reveal_pending then self.reveal_pending = false end
+    if priming or (cursor > 0 and cursor ~= before) then self.reveal_active = false end
+    if before > 0 then views_mount_record(self.mounts, ui, wid, now, self.reveal_gen) end
     if cursor > 0 and cursor <= #self.kinds and self.kinds[cursor] ~= TREE_FREE then self.at = cursor end
   end
   local cursor_moved: T? = nil
@@ -1166,14 +1182,13 @@ function Tree:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, w
   end
   const failed, err, trace = self:run_loads()
   if failed then raise err, trace end
-  local menu_open = false
   if menu ~= nil then
-    menu_open = data.tree_table_menu_with(ui, key, function (node: integer)
+    const open = data.tree_table_menu_with(ui, key, function (node: integer)
       const item? = items[node]
       if item ~= nil then menu(ui, item) end
     end, 0)
+    if not open and not self.multi_view then self.menu_quiescent = true end
   end
-  self.menu_open = menu_open
   local clicked_item: T? = nil
   if clicked > 0 then clicked_item = items[clicked] end
   local activated: T? = nil

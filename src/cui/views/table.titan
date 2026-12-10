@@ -24,8 +24,9 @@ record Table<|T|>
   local at: T?                           -- the cursor's row
   local at_index: integer                -- its position (or the position it had, when it left)
   local pivot: T?                        -- the Shift anchor's row; nil: the cursor's row
-  local reveal: boolean                  -- code moved the cursor: the next grid scrolls it into view
-  local const mounts: {value: value}     -- ephemeron (Context -> {id: true}) of non-empty grid mounts
+  local reveal_gen: integer              -- monotonic code-driven cursor reveal generation
+  local reveal_active: boolean           -- true while code (not user input) placed the cursor
+  local const mounts: {value: value}     -- ephemeron (Context -> {scoped_id: ViewMount})
   local busy: integer
 end
 
@@ -34,8 +35,8 @@ end
 function Table.new(): Table<|T|>
   return { given = {}, order = {}, index = {}, marks = {}, frozen = nil,
            header = data.TableSort { column = 0, descending = false }, gcols = {}, tcols = {},
-           by = nil, descending = false, at = nil, at_index = 1, pivot = nil, reveal = false,
-           mounts = views_mounts(), busy = IDLE }
+           by = nil, descending = false, at = nil, at_index = 1, pivot = nil, reveal_gen = 0,
+           reveal_active = false, mounts = views_mounts(), busy = IDLE }
 end
 
 local function Table:idle(operation: string)
@@ -99,7 +100,7 @@ local function Table:commit(given: {T}, order: {T}, by: Column<|T|>?, descending
     if self.at_index < 1 then self.at_index = 1 end
     self.at = order[self.at_index]
   end
-  if self.at_index ~= was then self.reveal = true end
+  if self.at_index ~= was then self.reveal_gen, self.reveal_active = self.reveal_gen + 1, true end
   -- the Shift anchor stays with its row; when its row left, the anchor is the cursor
   const pivot? = self.pivot
   if pivot ~= nil and index[pivot] == nil then self.pivot = nil end
@@ -252,7 +253,7 @@ function Table:set_cursor(row: T)
   self:idle(op)
   self.at_index = self:position(row, op)
   self.at = row
-  self.reveal = true
+  self.reveal_gen, self.reveal_active = self.reveal_gen + 1, true
 end
 
 -- After the scope ended: a header click changed CUI's sort state, so sort by it. A raising `less`
@@ -391,13 +392,14 @@ function Table:grid(ui: cui.Context, id: string, columns: const? {Column<|T|>}, 
   -- CUI scrolls to a cursor it is given only when it already holds a different one. A grid it has not
   -- shown holds none, so a cursor code moved before this mount is primed with row 1 for one frame and
   -- given for real (and scrolled to) on the next.
+  const wid = ui:make_id(id)
+  const now = ui:frame_count()
+  const fresh = views_mount_fresh(self.mounts, ui, wid, now)
+  const needs_reveal = self.reveal_active and views_mount_needs_reveal(self.mounts, ui, wid, self.reveal_gen, now)
+  const real_cursor = cursor_in
   local priming = false
-  if self.reveal then
-    if cursor_in > 1 and not views_is_mounted(self.mounts, ui, id) then
-      priming, cursor_in = true, 1
-    else
-      self.reveal = false
-    end
+  if needs_reveal and cursor_in > 1 and not fresh then
+    priming, cursor_in = true, 1
   end
   local hit = 0
   self.busy = SHOWING
@@ -411,11 +413,12 @@ function Table:grid(ui: cui.Context, id: string, columns: const? {Column<|T|>}, 
         table_cells(ui, cols, order[r], true)
       end
     end }
-  if n > 0 then views_mark_mounted(self.mounts, ui, id) end
   if priming and cursor == 1 and hit == 0 then
+    if n > 0 then views_mount_record(self.mounts, ui, wid, now, 0) end
     ui:request_redraw()   -- nothing moved the primed cursor: the next frame gives the real one
   else
-    if priming then self.reveal = false end   -- the user interacted on the priming frame
+    if priming or cursor ~= real_cursor then self.reveal_active = false end
+    if n > 0 then views_mount_record(self.mounts, ui, wid, now, self.reveal_gen) end
     if cursor >= 1 and cursor <= n then self.at, self.at_index = order[cursor], cursor end
   end
   if anchor >= 1 and anchor <= n then self.pivot = order[anchor] end

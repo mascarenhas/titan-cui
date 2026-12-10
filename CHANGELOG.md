@@ -27,6 +27,12 @@ with full backwards compatibility for existing `0.1.0` callers.
   `data.tree_table_menu_with`, and `data.tree_table_row_clicked` backed by
   vendored `patches/0008-tree-table-row-clicked.patch`), preserving all 1,926
   pinned `0.1.0` declarations unchanged.
+- Scope safety guard in `src/cui/scope.titan`: opening a `data.data_grid` or
+  `data.tree_table` (pair or closure form, including `views.Table:grid` and
+  `views.Tree:show`) inside another open grid or tree table on the same
+  `Context` now raises `cui.Error` instead of silently overwriting the outer
+  build state (distinct `Context`s and plain `data.table` / `Table:show` stay
+  allowed).
 - New outside-consumer API contract and purity gate (`make api-contract`,
   `tools/api_contract.lua`, `tests/contract/{ok,bad}/`) checking qualifiers,
   owner generics, union payloads, and zero `foreign`/`ffi.`/source imports in

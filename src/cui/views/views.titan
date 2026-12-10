@@ -125,29 +125,78 @@ local function column_index<|T|>(columns: const? {Column<|T|>}, column: Column<|
   return 0
 end
 
--- Ephemeron-keyed per-(Context, widget key) mount tracker: remembers which presentations CUI has
--- already built with a non-empty cursor without retaining closed Contexts.
+local record ViewMount
+  local frame: integer
+  local seq: integer
+end
+
+local record ViewMountTable
+  local const entries: {integer: ViewMount}
+  local ids: {integer}
+end
+
+local const VIEWS_MOUNT_SWEEP_CAP: integer = 64
+
+-- Ephemeron-keyed per-(Context, scoped widget id) mount tracker: remembers which native CUI
+-- presentations ran on the preceding frame without retaining closed Contexts.
 local function views_mounts(): {value: value}
   const m: {value: value} = {}
   gc.ephemeron(m)
   return m
 end
 
-local function views_is_mounted(mounts: {value: value}, ui: cui.Context, key: string): boolean
+-- Whether `(ui, wid)` rendered with a non-empty cursor on the previous frame (or this frame),
+-- guaranteeing CUI's native widget state has not been retired without relying on a TTL constant.
+local function views_mount_fresh(mounts: {value: value}, ui: cui.Context, wid: integer, now: integer): boolean
   const raw? = mounts[ui]
   if raw == nil then return false end
-  const ids = raw as {string: boolean}
-  return ids[key] == true
+  const tbl = raw as ViewMountTable
+  const entry? = tbl.entries[wid]
+  return entry ~= nil and now - entry.frame <= 1
 end
 
-local function views_mark_mounted(mounts: {value: value}, ui: cui.Context, key: string)
+-- Whether `(ui, wid)` has not yet honored code-driven reveal `seq` while remaining live.
+local function views_mount_needs_reveal(mounts: {value: value}, ui: cui.Context, wid: integer, seq: integer,
+                                        now: integer): boolean
+  const raw? = mounts[ui]
+  if raw == nil then return true end
+  const tbl = raw as ViewMountTable
+  const entry? = tbl.entries[wid]
+  if entry == nil then return true end
+  return now - entry.frame > 1 or entry.seq ~= seq
+end
+
+-- Record `(ui, wid)` as mounted at `now` with honored reveal `seq`; sweeps stale entries on a
+-- live Context whenever distinct scoped ids exceed `VIEWS_MOUNT_SWEEP_CAP`.
+local function views_mount_record(mounts: {value: value}, ui: cui.Context, wid: integer, now: integer, seq: integer)
   const raw? = mounts[ui]
   if raw ~= nil then
-    const ids = raw as {string: boolean}
-    ids[key] = true
+    const tbl = raw as ViewMountTable
+    const entries = tbl.entries
+    const entry? = entries[wid]
+    if entry ~= nil then
+      entry.frame, entry.seq = now, seq
+      return
+    end
+    const ids = tbl.ids
+    if #ids >= VIEWS_MOUNT_SWEEP_CAP then
+      const kept: {integer} = {}
+      for i = 1, #ids do
+        const k = ids[i]
+        const v? = entries[k]
+        if v ~= nil and now - v.frame <= 2 then
+          kept[#kept + 1] = k
+        else
+          entries[k] = nil
+        end
+      end
+      tbl.ids = kept
+    end
+    entries[wid] = ViewMount { frame = now, seq = seq }
+    tbl.ids[#tbl.ids + 1] = wid
   else
-    const ids: {string: boolean} = { [key] = true }
-    mounts[ui] = ids
+    const entries: {integer: ViewMount} = { [wid] = ViewMount { frame = now, seq = seq } }
+    mounts[ui] = ViewMountTable { entries = entries, ids = { wid } }
   end
 end
 

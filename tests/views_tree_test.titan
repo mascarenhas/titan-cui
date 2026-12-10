@@ -1614,3 +1614,91 @@ function test_reveal_scrolls_after_empty_first_frame_and_on_dual_mounts(_: test.
   test.assert(saw_a and saw_b, "both mounts scroll row-65 into view after empty frame")
   test.assert(tree:cursor() == "row-65", "cursor stays on row-65")
 end
+
+function test_repack_remaps_when_menu_builder_raises_or_two_scoped_panes_share_id(_: test.Context)
+  for mode = 1, 2 do
+    const scoped = mode == 2
+    const ui = offscreen()
+    defer ui:close()
+    const tree = views.Tree<|integer|>()
+    for i = 1, 200 do tree:add(i) end
+    const col: {views.Column<|integer|>} = {
+      views.Column<|integer|> { title = "Name", text = function (n: integer): string return "" .. n end } }
+    local saw = 0
+    local explode = not scoped
+    local box = cui.Rect(0.0, 0.0, 0.0, 0.0)
+    const draw = function (u: cui.Context)
+      layout.column { ui = u, id = "box", width = cui.px(260.0), height = cui.px(300.0), body = function ()
+        u:id_scope("A", function ()
+          tree:show { ui = u, id = "files", columns = col, height = cui.FILL, menu = function (v: cui.Context, n: integer)
+            saw = n
+            if explode then raise "menu view failed" end
+            overlay.menu_item(v, "Rename " .. n)
+          end }
+        catch
+        end)
+      end }
+      box = u:rect_of(u:make_id("box"))
+      if scoped then
+        u:id_scope("B", function ()
+          tree:show { ui = u, id = "files", columns = col, height = cui.px(100.0) }
+        end)
+      end
+    end
+    for _ = 1, 3 do ui:frame(draw) end
+    ui:input_mouse_move(box.x + 110.0, box.y + 40.0 + 16.0 + 32.0 * 4.0)
+    ui:frame(draw)
+    ui:input_mouse_button(cui.MOUSE_RIGHT, true)
+    ui:frame(draw)
+    ui:input_mouse_button(cui.MOUSE_RIGHT, false)
+    ui:frame(draw)
+    test.assert(saw == 5, "menu opened for item 5 (mode " .. mode .. "): " .. saw)
+    for i = 1, 130 do
+      if i ~= 5 then tree:remove(i) end
+    end
+    explode = false
+    saw = 0
+    ui:frame(draw)
+    test.assert(saw == 0, "compaction remapped so the menu never fires on another item (mode " .. mode .. "): " .. saw)
+  end
+end
+
+function test_reveal_scrolls_second_scoped_pane_and_returning_tree_after_retirement(_: test.Context)
+  const ui = offscreen()
+  defer ui:close()
+  const tree = views.Tree<|string|>()
+  for i = 1, 80 do tree:add("row-" .. i) end
+  local saw_b = false
+  const col_b: {views.Column<|string|>} = { views.Column<|string|> { title = "Name", text = function (s: string): string
+    if s == "row-65" then saw_b = true end
+    return s
+  end } }
+  tree:reveal("row-65")
+  for _ = 1, 6 do
+    ui:frame(function (u: cui.Context)
+      u:id_scope("pane-a", function ()
+        tree:show { ui = u, id = "files", columns = STRINGS, height = cui.px(160.0) }
+      end)
+      u:id_scope("pane-b", function ()
+        tree:show { ui = u, id = "files", columns = col_b, height = cui.px(160.0) }
+      end)
+    end)
+  end
+  test.assert(saw_b, "second scoped pane sharing local id scrolls row-65 into view")
+  -- Omit pane-b long enough for CUI to retire its native state, then reveal a different far item
+  for _ = 1, 360 do ui:frame(function (_: cui.Context) end) end
+  local saw_ret = false
+  const col_ret: {views.Column<|string|>} = { views.Column<|string|> { title = "Name", text = function (s: string): string
+    if s == "row-70" then saw_ret = true end
+    return s
+  end } }
+  tree:reveal("row-70")
+  for _ = 1, 6 do
+    ui:frame(function (u: cui.Context)
+      u:id_scope("pane-b", function ()
+        tree:show { ui = u, id = "files", columns = col_ret, height = cui.px(160.0) }
+      end)
+    end)
+  end
+  test.assert(saw_ret and tree:cursor() == "row-70", "returning tree after CUI state retirement scrolls row-70 into view")
+end

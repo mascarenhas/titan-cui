@@ -811,3 +811,54 @@ function test_initial_cursor_reveal_works_on_dual_mounts_and_after_empty_frame(_
   test.assert(saw_a and saw_b, "both mounts scroll row 250 into view (no dual-mount priming loop)")
   test.assert(t:cursor() == target, "cursor stays on row 250")
 end
+
+function test_cursor_reveal_works_across_id_scopes_and_after_state_retirement(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const rows = services(300)
+  const target = rows[250]
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  local saw_scoped = false
+  const track_scoped: {views.Column<|Svc|>} = { views.Column<|Svc|> { title = "Name", cell = function (u: cui.Context, s: Svc)
+    if s == target then saw_scoped = true end
+    controls.text(u, s.name)
+  end } }
+  t:set_cursor(target)
+  for _ = 1, 6 do
+    ui:frame(function (u: cui.Context)
+      u:id_scope("A", function ()
+        t:grid { ui = u, id = "grid", columns = { NAME }, height = cui.px(180.0) }
+      end)
+      u:id_scope("B", function ()
+        t:grid { ui = u, id = "grid", columns = track_scoped, height = cui.px(180.0) }
+      end)
+    end)
+  end
+  test.assert(saw_scoped and t:cursor() == target, "second scoped grid sharing local id scrolls row 250 into view")
+  -- Omit grid A long enough for CUI to retire its native state, then set_cursor while offscreen
+  const ui2 = context()
+  defer ui2:close()
+  const t2 = views.Table<|Svc|>()
+  t2:set_rows(rows)
+  ui2:frame(function (u: cui.Context)
+    u:id_scope("A", function ()
+      t2:grid { ui = u, id = "grid", columns = { NAME }, height = cui.px(180.0) }
+    end)
+  end)
+  for _ = 1, 360 do ui2:frame(function (_: cui.Context) end) end
+  local saw_ret = false
+  const track_ret: {views.Column<|Svc|>} = { views.Column<|Svc|> { title = "Name", cell = function (u: cui.Context, s: Svc)
+    if s == target then saw_ret = true end
+    controls.text(u, s.name)
+  end } }
+  t2:set_cursor(target)
+  for _ = 1, 6 do
+    ui2:frame(function (u: cui.Context)
+      u:id_scope("A", function ()
+        t2:grid { ui = u, id = "grid", columns = track_ret, height = cui.px(180.0) }
+      end)
+    end)
+  end
+  test.assert(saw_ret and t2:cursor() == target, "returning grid after CUI state retirement scrolls row 250 into view")
+end
