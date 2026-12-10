@@ -18,6 +18,7 @@ Change `patches/` (and `patches/series`) and re-run the script instead.
 - `0006-catalog-implicit-int.patch` (sha256 `d6ad5f0830d5250c2ade604eda0d1603268a8f785a7f7fb3d93e02fc8a3b2585`)
 - `0007-contexts-share-no-scratch.patch` (sha256 `43cf59719f955d87dd099c2eb81b57d924b86ebecae6412e3e4a73922fa41cba`)
 - `0008-tree-table-row-clicked.patch` (sha256 `6298b224cbe6fea378e80ad2ca762ff0f7a20a22f955f6491d1f938b95a08767`)
+- `0009-render-gl-share.patch` (sha256 `1592038cde5216fc36480d0f1064c6784f6cec1d83763bb1e597b9b1e31bd1e6`)
 
 ## Removed from the upstream tree
 

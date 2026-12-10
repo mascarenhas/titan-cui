@@ -7838,6 +7838,30 @@
       ],
       "variadic": false
     },
+    "cui_gl_abandon": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui_render.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "r",
+          "type": "cui_gl_renderer *"
+        }
+      ],
+      "returns": "void",
+      "section": "OpenGL renderer",
+      "summary": "",
+      "symbols": [
+        "cui_gl_abandon"
+      ],
+      "variadic": false
+    },
     "cui_gl_create": {
       "block": false,
       "category": null,
@@ -7934,11 +7958,59 @@
       ],
       "variadic": false
     },
+    "cui_gl_loader_of": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui_render.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "r",
+          "type": "const cui_gl_renderer *"
+        }
+      ],
+      "returns": "cui_gl_loader",
+      "section": "OpenGL renderer",
+      "summary": "",
+      "symbols": [
+        "cui_gl_loader_of"
+      ],
+      "variadic": false
+    },
+    "cui_gl_of": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "Sharing the context with another renderer that draws in it too (a scene under the UI, a\nrender target shown in a panel):\n  cui_gl_of: the OpenGL renderer that makes ui's textures; NULL when another renderer does,\n    or once that renderer was abandoned.\n  cui_gl_loader_of: the loader it was created with (NULL once abandoned).\n  cui_gl_texture_name: the OpenGL name of a texture it made (cui_image_create); 0 for any\n    other id, a destroyed texture, or once abandoned. The texture stays the renderer's: the\n    other renderer may attach it to a framebuffer of its own and draw into it or sample it,\n    and never deletes it.\n  cui_gl_abandon: the context is gone, or not current and never will be again. From then on\n    the renderer makes no OpenGL call: its texture functions and cui_gl_render do nothing,\n    cui_gl_read_pixels leaves rgba as it was, and cui_gl_destroy only frees memory.",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui_render.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "cui_gl_renderer *",
+      "section": "OpenGL renderer",
+      "summary": "Sharing the context with another renderer that draws in it too (a scene under the UI, a render target shown in a panel): cui_gl_of: the OpenGL renderer that makes ui's textures; NULL when another renderer does, or once that renderer was abandoned. cui_gl_loader_of: the loader it was created with (NULL once abandoned). cui_gl_texture_name: the OpenGL name of a texture it made (cui_image_create); 0 for any other id, a destroyed texture, or once abandoned.",
+      "symbols": [
+        "cui_gl_of"
+      ],
+      "variadic": false
+    },
     "cui_gl_read_pixels": {
       "block": false,
       "category": null,
       "deprecated": false,
-      "doc": "Reads the bound framebuffer into a top-down RGBA buffer.",
+      "doc": "Reads the framebuffer bound for reading into a top-down RGBA buffer. It sets the pixel pack\nstate it relies on first (no pack buffer, alignment 1, no row length or skips), so a host's\nsettings cannot make it write outside rgba.",
       "end": null,
       "fixed": [],
       "header": "include/cui/cui_render.h",
@@ -7964,7 +8036,7 @@
       ],
       "returns": "void",
       "section": "OpenGL renderer",
-      "summary": "Reads the bound framebuffer into a top-down RGBA buffer.",
+      "summary": "Reads the framebuffer bound for reading into a top-down RGBA buffer.",
       "symbols": [
         "cui_gl_read_pixels"
       ],
@@ -8027,6 +8099,34 @@
       "summary": "The source of the renderer's shaders, for a renderer of the same draw data elsewhere (WebGL 2 through JavaScript, an engine of its own): stage is GL_VERTEX_SHADER (0x8B31) or GL_FRAGMENT_SHADER (0x8B30), es picks OpenGL ES 3 / WebGL 2 (\"#version 300 es\" with precision) over OpenGL 3.3 core.",
       "symbols": [
         "cui_gl_shader_source"
+      ],
+      "variadic": false
+    },
+    "cui_gl_texture_name": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui_render.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "r",
+          "type": "const cui_gl_renderer *"
+        },
+        {
+          "name": "tex",
+          "type": "cui_texture"
+        }
+      ],
+      "returns": "unsigned int",
+      "section": "OpenGL renderer",
+      "summary": "",
+      "symbols": [
+        "cui_gl_texture_name"
       ],
       "variadic": false
     },
@@ -33947,6 +34047,21 @@
       "summary": "",
       "variadic": false
     },
+    "cui_gl_abandon": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui_render.h",
+      "params": [
+        {
+          "name": "r",
+          "type": "cui_gl_renderer *"
+        }
+      ],
+      "returns": "void",
+      "section": "OpenGL renderer",
+      "summary": "",
+      "variadic": false
+    },
     "cui_gl_create": {
       "deprecated": false,
       "doc": "Create after the GL context is current. `loader` resolves GL functions\n(wglGetProcAddress, glXGetProcAddress, SDL_GL_GetProcAddress,\nglfwGetProcAddress, ...). Returns NULL if the context lacks GL 3.3 / ES 3.",
@@ -34007,9 +34122,39 @@
       "summary": "True when the OpenGL driver draws on the CPU (Mesa llvmpipe, SwiftShader and the like, as in virtual machines and remote sessions).",
       "variadic": false
     },
+    "cui_gl_loader_of": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui_render.h",
+      "params": [
+        {
+          "name": "r",
+          "type": "const cui_gl_renderer *"
+        }
+      ],
+      "returns": "cui_gl_loader",
+      "section": "OpenGL renderer",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_gl_of": {
+      "deprecated": false,
+      "doc": "Sharing the context with another renderer that draws in it too (a scene under the UI, a\nrender target shown in a panel):\n  cui_gl_of: the OpenGL renderer that makes ui's textures; NULL when another renderer does,\n    or once that renderer was abandoned.\n  cui_gl_loader_of: the loader it was created with (NULL once abandoned).\n  cui_gl_texture_name: the OpenGL name of a texture it made (cui_image_create); 0 for any\n    other id, a destroyed texture, or once abandoned. The texture stays the renderer's: the\n    other renderer may attach it to a framebuffer of its own and draw into it or sample it,\n    and never deletes it.\n  cui_gl_abandon: the context is gone, or not current and never will be again. From then on\n    the renderer makes no OpenGL call: its texture functions and cui_gl_render do nothing,\n    cui_gl_read_pixels leaves rgba as it was, and cui_gl_destroy only frees memory.",
+      "header": "include/cui/cui_render.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "cui_gl_renderer *",
+      "section": "OpenGL renderer",
+      "summary": "Sharing the context with another renderer that draws in it too (a scene under the UI, a render target shown in a panel): cui_gl_of: the OpenGL renderer that makes ui's textures; NULL when another renderer does, or once that renderer was abandoned. cui_gl_loader_of: the loader it was created with (NULL once abandoned). cui_gl_texture_name: the OpenGL name of a texture it made (cui_image_create); 0 for any other id, a destroyed texture, or once abandoned.",
+      "variadic": false
+    },
     "cui_gl_read_pixels": {
       "deprecated": false,
-      "doc": "Reads the bound framebuffer into a top-down RGBA buffer.",
+      "doc": "Reads the framebuffer bound for reading into a top-down RGBA buffer. It sets the pixel pack\nstate it relies on first (no pack buffer, alignment 1, no row length or skips), so a host's\nsettings cannot make it write outside rgba.",
       "header": "include/cui/cui_render.h",
       "params": [
         {
@@ -34031,7 +34176,7 @@
       ],
       "returns": "void",
       "section": "OpenGL renderer",
-      "summary": "Reads the bound framebuffer into a top-down RGBA buffer.",
+      "summary": "Reads the framebuffer bound for reading into a top-down RGBA buffer.",
       "variadic": false
     },
     "cui_gl_render": {
@@ -34074,6 +34219,25 @@
       "returns": "const char *",
       "section": "OpenGL renderer",
       "summary": "The source of the renderer's shaders, for a renderer of the same draw data elsewhere (WebGL 2 through JavaScript, an engine of its own): stage is GL_VERTEX_SHADER (0x8B31) or GL_FRAGMENT_SHADER (0x8B30), es picks OpenGL ES 3 / WebGL 2 (\"#version 300 es\" with precision) over OpenGL 3.3 core.",
+      "variadic": false
+    },
+    "cui_gl_texture_name": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui_render.h",
+      "params": [
+        {
+          "name": "r",
+          "type": "const cui_gl_renderer *"
+        },
+        {
+          "name": "tex",
+          "type": "cui_texture"
+        }
+      ],
+      "returns": "unsigned int",
+      "section": "OpenGL renderer",
+      "summary": "",
       "variadic": false
     },
     "cui_gpu_create": {

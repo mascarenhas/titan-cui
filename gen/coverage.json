@@ -277,7 +277,7 @@
       "bound:both": 544,
       "bound:browser_only_c": 2,
       "bound:native_only_c": 37,
-      "excluded": 30,
+      "excluded": 34,
       "private:both": 8,
       "private:browser_only_c": 3,
       "subsumed": 1
@@ -290,7 +290,7 @@
       "scalar": 2
     },
     "views": {
-      "excluded": 30,
+      "excluded": 34,
       "fixed_view": 3,
       "gen": 316,
       "hand": 152,
@@ -6009,6 +6009,10 @@
       "native": true,
       "status": "both"
     },
+    "cui_gl_abandon": {
+      "class": "excluded",
+      "reason": "renderer-internal: Hud:abandon and the Hud finalizer"
+    },
     "cui_gl_create": {
       "class": "excluded",
       "reason": "renderer-internal: cui.app owns the renderer"
@@ -6024,6 +6028,14 @@
     "cui_gl_is_software": {
       "class": "excluded",
       "reason": "renderer-internal: cui.app owns the renderer"
+    },
+    "cui_gl_loader_of": {
+      "class": "excluded",
+      "reason": "renderer-internal: shared as draw.gl_loader (native); the browser lends draw.gl_context"
+    },
+    "cui_gl_of": {
+      "class": "excluded",
+      "reason": "renderer-internal: shared through Context:gl_epoch and cui.draw (create_target, gl_loader, gl_texture_name)"
     },
     "cui_gl_read_pixels": {
       "class": "excluded",
@@ -6041,6 +6053,10 @@
       "module": "cui",
       "native": false,
       "status": "browser_only_c"
+    },
+    "cui_gl_texture_name": {
+      "class": "excluded",
+      "reason": "renderer-internal: shared as draw.gl_texture_name (native); the browser lends draw.gl_texture"
     },
     "cui_gpu_create": {
       "class": "excluded",
@@ -12239,6 +12255,10 @@
         "native": ["cui.theme.mode"]
       }
     },
+    "cui_gl_abandon": {
+      "class": "excluded",
+      "reason": "renderer-internal: Hud:abandon and the Hud finalizer"
+    },
     "cui_gl_create": {
       "class": "excluded",
       "reason": "renderer-internal: cui.app owns the renderer"
@@ -12255,6 +12275,14 @@
       "class": "excluded",
       "reason": "renderer-internal: cui.app owns the renderer"
     },
+    "cui_gl_loader_of": {
+      "class": "excluded",
+      "reason": "renderer-internal: shared as draw.gl_loader (native); the browser lends draw.gl_context"
+    },
+    "cui_gl_of": {
+      "class": "excluded",
+      "reason": "renderer-internal: shared through Context:gl_epoch and cui.draw (create_target, gl_loader, gl_texture_name)"
+    },
     "cui_gl_read_pixels": {
       "class": "excluded",
       "reason": "renderer-internal: cui.app owns the renderer"
@@ -12267,6 +12295,10 @@
       "class": "private",
       "kind": "private",
       "module": "cui"
+    },
+    "cui_gl_texture_name": {
+      "class": "excluded",
+      "reason": "renderer-internal: shared as draw.gl_texture_name (native); the browser lends draw.gl_texture"
     },
     "cui_gpu_create": {
       "class": "excluded",

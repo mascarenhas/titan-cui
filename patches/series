@@ -8,3 +8,4 @@
 0006-catalog-implicit-int.patch
 0007-contexts-share-no-scratch.patch
 0008-tree-table-row-clicked.patch
+0009-render-gl-share.patch
