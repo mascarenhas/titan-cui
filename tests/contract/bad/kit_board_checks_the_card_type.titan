@@ -1,0 +1,16 @@
+-- expect: types in argument 1 of call to method 'cui.kanban.Board:add' do not match, expected kit_board_checks_the_card_type.Card but found string
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- A string card.
+function f(b: kanban.Board<|Card|>, lane: kanban.Lane<|Card|>)
+  b:add("card", lane)
+end

@@ -1,0 +1,16 @@
+-- expect: trying to access invalid record function 'new'
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- A lane literal.
+function f(): kanban.Lane<|Card|>
+  return kanban.Lane<|Card|> { title = "Todo" }
+end

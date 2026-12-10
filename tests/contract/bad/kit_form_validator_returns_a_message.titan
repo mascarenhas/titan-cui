@@ -1,0 +1,16 @@
+-- expect: expected (function (string): string?)? but found function (string): boolean
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- A validator returning a boolean.
+function f(form: forms.Form)
+  form:text { label = "Name", validate = function (s: string): boolean return s ~= "" end }
+end

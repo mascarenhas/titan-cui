@@ -1,0 +1,100 @@
+--- Outside-consumer contract of cui.kanban, cui.forms and cui.commands: every documented
+-- parameter and result type spelled out, `const?` parameters given mutable, `const` and literal
+-- Arrays. Linted strictly against the built providers by tools/api_contract.lua.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- The board's whole surface.
+-- @param ui The frame's context.
+-- @return Values read back from it.
+function board(ui: cui.Context): (integer, boolean)
+  const b: kanban.Board<|Card|> = kanban.Board<|Card|>()
+  const empty: kanban.Board<|Card|> = kanban.Board<|Card|>()
+  const todo: kanban.Lane<|Card|> = b:add_lane("Todo", cui.COLOR_WARNING, 3)
+  const done: kanban.Lane<|Card|> = b:add_lane { title = "Done" }
+  const c: Card = Card("x")
+  b:add(c, todo, 1)
+  b:add(Card("y"), done)
+  const moved: boolean = b:move(c, done, 1)
+  const home: kanban.Lane<|Card|>? = b:lane_of(c)
+  const cards: const {Card} = done:cards()
+  const count: integer = done:count()
+  const lanes: const {kanban.Lane<|Card|>} = b:lanes()
+  const title: string, dot: cui.Color?, limit: integer? = todo.title, todo.dot, todo.limit
+  const ev: kanban.BoardEvents<|Card|> = b:show(ui, "b", function (u: cui.Context, card: Card)
+    controls.label(u, card.title)
+  end, 160.0)
+  const ev2: kanban.BoardEvents<|Card|> = empty:show { ui = ui, id = "e", card = function (_: cui.Context, _c: Card) end }
+  local n = #cards + count + #lanes + #title + (limit or 0) + (dot or 0)
+  const mv: kanban.Move<|Card|>? = ev.moved
+  if mv ~= nil then
+    const card: Card, from: kanban.Lane<|Card|>, to: kanban.Lane<|Card|>, index: integer = mv.card, mv.from, mv.to, mv.index
+    n = n + #card.title + from:count() + to:count() + index
+  end
+  const clicked: Card? = ev.clicked
+  const add: kanban.Lane<|Card|>? = ev2.add
+  if clicked ~= nil and add ~= nil then n = n + 1 end
+  const gone: boolean = b:remove(c)
+  return n, moved and gone and home ~= nil
+end
+
+--- The choices' and forms' whole surface.
+-- @param ui The frame's context.
+-- @param frozen A read-only Array.
+-- @param mutable A mutable Array.
+-- @return Values read back from it.
+function fields(ui: cui.Context, frozen: const {string}, mutable: {string}): (string, boolean)
+  const a: forms.Choice<|string|> = forms.Choice<|string|>(frozen, mutable, "x")
+  const b: forms.Choice<|boolean|> = forms.Choice<|boolean|>({ true, false }, { "On", "Off" }, false)
+  const cards: forms.Choice<|Card|> = forms.Choice<|Card|>({ Card("a") }, { "A" })
+  a:set("x")
+  const v: string = a:get()
+  const at: integer = a:index()
+  const labels: {string} = a:labels()
+  const picked: boolean = a:pick(true, 1)
+  const changed: boolean = a:segmented(ui, "a", cui.SIZE_SM, true, nil) or b:radio_group(ui, "b")
+    or cards:select { ui = ui, id = "c", label = "Card", searchable = true }
+  const f: forms.Form = forms.Form()
+  const text: cui.TextBuffer = f:text { label = "Name", required = true, validate = function (s: string): string?
+    if s == "" then return "empty" end
+    return nil
+  end }
+  const secret: cui.TextBuffer = f:text("Password", nil, "secret", false, true)
+  const on: cui.Bool = f:toggle("News", true, "Weekly")
+  const seats: cui.Double = f:number("Seats", 1.0, 9.0, 2.0, 1.0, 0)
+  const plan: forms.Choice<|string|> = f:choice("Plan", a)
+  f:row(function (u: cui.Context) controls.label(u, "row") end, function (): string? return nil end, function () end)
+  f:row { build = function (_: cui.Context) end }
+  const sent: boolean = f:show(ui, "f", "Save", 8.0)
+  const flags: integer = cui.SUBMITTED
+  const ok: boolean = forms.submitted(flags) or forms.changed(flags) or f:submit() or f:is_valid()
+  f:reset()
+  return v .. labels[1] .. text:text() .. secret:text() .. plan:get(),
+    ok and changed and sent and picked and on:get() and seats:get() > 0.0 and at > 0
+end
+
+--- The palette's whole surface.
+-- @param ui The frame's context.
+-- @return Whether a command ran.
+function palette(ui: cui.Context): boolean
+  const p: commands.Palette = commands.Palette()
+  local runs = 0
+  p:add("Run", function () runs = runs + 1 end, nil, "Group", "Ctrl+R")
+  p:add { title = "Other", run = function () end }
+  p:open()
+  const open: boolean = p:is_open()
+  p:close()
+  const ran: boolean = p:show(ui, "p", cui.MOD_PRIMARY, cui.KEY_K) or p:show(ui, "q")
+  p:clear()
+  return ran and open and runs > 0
+end

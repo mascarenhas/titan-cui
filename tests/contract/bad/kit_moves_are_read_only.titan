@@ -1,0 +1,16 @@
+-- expect: cannot assign to const field 'index'
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- Rewrite a move.
+function f(mv: kanban.Move<|Card|>)
+  mv.index = 1
+end

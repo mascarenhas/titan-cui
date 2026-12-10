@@ -1,0 +1,146 @@
+--- cui.commands: a palette whose commands carry their action, run after the palette closed.
+
+local cui = import "cui"
+local strings = import "string"
+local test = import "test"
+local commands = import "cui.commands"
+local off = import "support.offscreen"
+
+-- The `operation` of a cui.Error, or what else was raised.
+local function operation_of(err: value): string
+  if err is cui.Error then return (err as cui.Error).operation end
+  return "non-cui error: " .. strings.tostring(err)
+end
+
+local function frames(ui: cui.Context, palette: commands.Palette, n: integer)
+  off.frames(ui, n, function (u: cui.Context) palette:show(u, "palette", cui.MOD_PRIMARY, cui.KEY_K) end)
+end
+
+local function press(ui: cui.Context, palette: commands.Palette, k: cui.Key, mods: integer)
+  ui:input_key(k, true, mods)
+  frames(ui, palette, 1)
+  ui:input_key(k, false, 0)
+  frames(ui, palette, 2)
+end
+
+function test_the_shortcut_opens_and_enter_runs_the_first_command(_: test.Context)
+  const ui = off.context(800, 600)
+  defer ui:close()
+  const palette = commands.Palette()
+  local counted, reset = 0, 0
+  local open_during_run = true
+  palette:add("Count", function ()
+    counted = counted + 1
+    open_during_run = palette:is_open()
+  end)
+  palette:add { title = "Reset", run = function () reset = reset + 1 end, group = "Edit", shortcut = "Ctrl+R" }
+  frames(ui, palette, 2)
+  test.assert(not palette:is_open(), "closed until asked")
+  press(ui, palette, cui.KEY_K, cui.MOD_PRIMARY)
+  test.assert(palette:is_open(), "the shortcut opens it")
+  press(ui, palette, cui.KEY_ENTER, 0)
+  test.assert(counted == 1 and reset == 0, "Enter ran exactly the first command once")
+  test.assert(not open_during_run and not palette:is_open(), "the palette closed before the command ran")
+  frames(ui, palette, 3)
+  test.assert(counted == 1, "and only once")
+end
+
+function test_typing_filters_and_escape_closes(_: test.Context)
+  const ui = off.context(800, 600)
+  defer ui:close()
+  const palette = commands.Palette()
+  local which = ""
+  palette:add("Open file", function () which = "open" end)
+  palette:add("Reset layout", function () which = "reset" end)
+  palette:open()
+  frames(ui, palette, 3)
+  ui:input_text("reset")
+  frames(ui, palette, 2)
+  press(ui, palette, cui.KEY_ENTER, 0)
+  test.assert(which == "reset", "the typed query chose the second command, got " .. which)
+  palette:open()
+  frames(ui, palette, 3)
+  press(ui, palette, cui.KEY_ESCAPE, 0)
+  test.assert(not palette:is_open() and which == "reset", "Escape closes without running anything")
+  palette:open()
+  test.assert(palette:is_open(), "open")
+  palette:close()
+  frames(ui, palette, 2)
+  test.assert(not palette:is_open(), "close")
+end
+
+function test_a_command_may_change_and_reopen_its_palette_but_not_show_it(_: test.Context)
+  const ui = off.context(800, 600)
+  defer ui:close()
+  const palette = commands.Palette()
+  local nested = ""
+  local ran = 0
+  palette:add("First", function ()
+    ran = ran + 1
+    do
+      palette:show(ui, "palette")
+    catch
+      nested = operation_of(error)
+    end
+    palette:clear()
+    palette:add("Second", function () ran = ran + 10 end)
+    palette:open()
+  end)
+  palette:open()
+  frames(ui, palette, 3)
+  press(ui, palette, cui.KEY_ENTER, 0)
+  test.assert(ran == 1 and nested == "commands.Palette:show", "a command cannot show its palette: " .. nested)
+  test.assert(palette:is_open(), "a command may open its palette again")
+  frames(ui, palette, 2)
+  press(ui, palette, cui.KEY_ENTER, 0)
+  test.assert(ran == 11, "the commands the first one added run, got " .. ran)
+end
+
+function test_two_palettes_need_two_ids(_: test.Context)
+  const ui = off.context(800, 600)
+  defer ui:close()
+  const one = commands.Palette()
+  const other = commands.Palette()
+  local ran = ""
+  one:add("One", function () ran = ran .. "one;" end)
+  other:add("Other", function () ran = ran .. "other;" end)
+  other:open()
+  const body = function (u: cui.Context)
+    one:show(u, "one")
+    other:show(u, "other")
+  end
+  off.frames(ui, 3, body)
+  test.assert(other:is_open() and not one:is_open(), "two palettes, two states")
+  ui:input_key(cui.KEY_ENTER, true, 0)
+  ui:frame(body)
+  ui:input_key(cui.KEY_ENTER, false, 0)
+  off.frames(ui, 2, body)
+  test.assert(ran == "other;" and not other:is_open(), "only the open palette ran its command, got " .. ran)
+end
+
+function test_an_action_error_leaves_the_palette_usable(_: test.Context)
+  const ui = off.context(800, 600)
+  defer ui:close()
+  const palette = commands.Palette()
+  palette:add("Fail", function () raise "action failed" end)
+  palette:open()
+  frames(ui, palette, 3)
+  local caught = ""
+  ui:input_key(cui.KEY_ENTER, true, 0)
+  do
+    frames(ui, palette, 1)
+  catch
+    caught = strings.tostring(error)
+  end
+  ui:input_key(cui.KEY_ENTER, false, 0)
+  frames(ui, palette, 2)
+  test.assert(strings.find(caught, "action failed", 1, true) ~= nil, "the action's error leaves show, got " .. caught)
+  test.assert(not palette:is_open(), "the palette closed before the action ran")
+  palette:clear()
+  local ran = false
+  palette:add("Works", function () ran = true end)
+  palette:open()
+  frames(ui, palette, 3)
+  press(ui, palette, cui.KEY_ENTER, 0)
+  test.assert(ran, "the palette shows and runs commands after the error")
+end

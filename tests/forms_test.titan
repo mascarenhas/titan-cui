@@ -1,0 +1,335 @@
+--- cui.forms: input flag decoders, typed choices bound to index widgets, and forms whose fields are
+-- the cells and buffers of `cui`, with checks, messages, submit and reset.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local inputs = import "cui.inputs"
+local layout = import "cui.layout"
+local navigation = import "cui.navigation"
+local strings = import "string"
+local test = import "test"
+local forms = import "cui.forms"
+local off = import "support.offscreen"
+
+local record Plan
+  const name: string
+  const seats: integer
+end
+
+-- The `operation` of a cui.Error, or what else was raised.
+local function operation_of(err: value): string
+  if err is cui.Error then return (err as cui.Error).operation end
+  return "non-cui error: " .. strings.tostring(err)
+end
+
+local function refused(action: function ()): string
+  local caught = "<no error>"
+  do
+    action()
+  catch
+    caught = operation_of(error)
+  end
+  return caught
+end
+
+function test_input_flags(_: test.Context)
+  test.assert(forms.submitted(cui.SUBMITTED) and not forms.submitted(cui.CHANGED), "submitted")
+  test.assert(forms.changed(cui.CHANGED | cui.SUBMITTED) and not forms.changed(0), "changed")
+  const ui = off.context()
+  defer ui:close()
+  const buffer = cui.TextBuffer("")
+  local changes, submits = 0, 0
+  local area = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  const body = function (u: cui.Context)
+    const flags = inputs.input { ui = u, id = "name", buffer = buffer, width = cui.FILL }
+    area = u:last_rect()
+    if forms.changed(flags) then changes = changes + 1 end
+    if forms.submitted(flags) then submits = submits + 1 end
+  end
+  off.frames(ui, 2, body)
+  off.click_rect(ui, area, body)
+  ui:input_text("Ada")
+  ui:frame(body)
+  off.key(ui, cui.KEY_ENTER, body)
+  test.assert(buffer:text() == "Ada" and changes >= 1 and submits == 1,
+    "typing changes the text and Enter submits it, got " .. changes .. " changes, " .. submits .. " submits")
+end
+
+function test_choices_of_any_distinct_values(_: test.Context)
+  -- functions: a filter whose options are the predicates
+  const all = function (_: Plan): boolean return true end
+  const big = function (p: Plan): boolean return p.seats > 10 end
+  const filter = forms.Choice<|function (Plan): boolean|>({ all, big }, { "All", "Big" })
+  test.assert(filter:get()(Plan("free", 1)) and filter:index() == 1, "the first option is chosen")
+  filter:set(big)
+  test.assert(not filter:get()(Plan("free", 1)) and filter:index() == 2, "set by option")
+  -- records
+  const free, team = Plan("free", 1), Plan("team", 20)
+  const plan = forms.Choice<|Plan|>({ free, team }, { "Free", "Team" }, team)
+  test.assert(plan:get() == team, "selected at construction")
+  -- booleans: false is an option
+  const flag = forms.Choice<|boolean|>({ true, false }, { "On", "Off" }, false)
+  test.assert(flag:get() == false and flag:index() == 2, "false is an option")
+  -- inputs are copied, labels() is detached
+  const opts: {string} = { "editor", "diff" }
+  const labels: {string} = { "Editor", "Diff" }
+  const tab = forms.Choice<|string|>(opts, labels, "diff")
+  opts[1] = "changed"
+  labels[1] = "Changed"
+  tab:set("editor")
+  const shown = tab:labels()
+  shown[2] = "scribble"
+  test.assert(tab:get() == "editor" and tab:labels()[1] == "Editor" and tab:labels()[2] == "Diff",
+    "the choice keeps its own copies both ways")
+  test.assert(tab:labels() ~= tab:labels(), "labels() is a new Array per call")
+  const fixed: const {string} = { "a", "b" }
+  test.assert(forms.Choice<|string|>(fixed, fixed):get() == "a", "const Arrays are accepted")
+  -- pick
+  test.assert(not tab:pick(true, 7) and not tab:pick(true, 0), "an index outside the options is ignored")
+  test.assert(not tab:pick(false, 2) and tab:get() == "editor", "unchanged results are ignored")
+  test.assert(not tab:pick(true, 1), "the chosen index is no change")
+  test.assert(tab:pick(true, 2) and tab:get() == "diff", "a changed index chooses")
+  -- errors
+  test.assert(refused(function () forms.Choice<|string|>({}, {}) end) == "forms.Choice", "no option")
+  test.assert(refused(function () forms.Choice<|string|>({ "a" }, { "A", "B" }) end) == "forms.Choice",
+    "one label per option")
+  test.assert(refused(function () forms.Choice<|string|>({ "a", "a" }, { "A", "B" }) end) == "forms.Choice",
+    "options are distinct")
+  test.assert(refused(function () forms.Choice<|float|>({ 0.0 / 0.0 }, { "NaN" }) end) == "forms.Choice",
+    "NaN is not an option")
+  test.assert(refused(function () forms.Choice<|string|>({ "a" }, { "A" }, "z") end) == "forms.Choice:set",
+    "a selected value that is not an option")
+  test.assert(refused(function () tab:set("nowhere") end) == "forms.Choice:set" and tab:get() == "diff",
+    "set refuses other values and changes nothing")
+end
+
+function test_choice_widgets_change_by_real_clicks(_: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  const size = forms.Choice<|string|>({ "s", "l" }, { "Small", "Large" })
+  const mode = forms.Choice<|string|>({ "a", "b" }, { "Alpha", "Beta" })
+  const tab = forms.Choice<|string|>({ "edit", "diff" }, { "Editor", "Diff" })
+  const tabs = tab:labels()
+  local seg_rect = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  local radio_rect = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  local tabs_rect = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  local changes = 0
+  const body = function (u: cui.Context)
+    layout.column { ui = u, pad = 16.0, gap = 16.0, width = cui.FILL, body = function ()
+      if size:segmented(u, "size") then changes = changes + 1 end
+      seg_rect = u:last_rect()
+      if mode:radio_group(u, "mode") then changes = changes + 1 end
+      radio_rect = u:last_rect()
+      if tab:pick(navigation.tabs { ui = u, id = "tabs", items = tabs, index = tab:index() }) then changes = changes + 1 end
+      tabs_rect = u:last_rect()
+    end }
+  end
+  off.frames(ui, 2, body)
+  off.click(ui, seg_rect.x + seg_rect.w * 0.75, seg_rect.y + seg_rect.h / 2.0, body)
+  test.assert(size:get() == "l" and changes == 1, "a click on the second segment, got " .. size:get())
+  off.click(ui, radio_rect.x + 12.0, radio_rect.y + radio_rect.h * 0.75, body)
+  test.assert(mode:get() == "b" and changes == 2, "a click on the second radio button, got " .. mode:get())
+  off.click(ui, tabs_rect.x + tabs_rect.w * 0.25 + 60.0, tabs_rect.y + tabs_rect.h / 2.0, body)
+  test.assert(tab:get() == "diff" and changes == 3, "a click on the second tab through pick, got " .. tab:get())
+end
+
+function test_choice_select_changes_by_keys(_: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  const plan = forms.Choice<|string|>({ "free", "pro", "team" }, { "Free", "Pro", "Team" })
+  local area = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  local changes = 0
+  const body = function (u: cui.Context)
+    layout.column { ui = u, pad = 16.0, width = cui.FILL, body = function ()
+      if plan:select(u, "plan", "Plan", false, false, cui.px(200.0)) then changes = changes + 1 end
+      area = u:last_rect()
+    end }
+  end
+  off.frames(ui, 2, body)
+  off.click(ui, area.x + area.w / 2.0, area.y + area.h - 12.0, body)
+  off.key(ui, cui.KEY_DOWN, body)
+  off.key(ui, cui.KEY_ENTER, body)
+  off.frames(ui, 2, body)
+  test.assert(plan:get() == "pro" and changes == 1, "the select chose the next option, got " .. plan:get())
+end
+
+function test_form_fields_are_the_cui_state_objects(_: test.Context)
+  const form = forms.Form()
+  const name = form:text { label = "Name", value = "Ada", required = true }
+  const seats = form:number { label = "Seats", min = 1.0, max = 50.0 }
+  const news = form:toggle("Send me news", true)
+  const plan = forms.Choice<|string|>({ "free", "pro" }, { "Free", "Pro" })
+  test.assert(form:choice("Plan", plan) == plan, "choice returns the Choice it was given")
+  test.assert(name:text() == "Ada" and seats:get() == 1.0 and news:get() and plan:get() == "free", "first values")
+  name:set("Grace")
+  seats:set(3.0)
+  news:set(false)
+  plan:set("pro")
+  form:reset()
+  test.assert(name:text() == "Ada" and seats:get() == 1.0 and news:get() and plan:get() == "free",
+    "reset puts every field back through its own object")
+end
+
+function test_messages_appear_after_the_first_attempt(_: test.Context)
+  const ui = off.context(480, 600)
+  defer ui:close()
+  const form = forms.Form()
+  local validations, row_checks = 0, 0
+  const email = form:text { label = "Email", required = true, validate = function (t: string): string?
+    validations = validations + 1
+    if strings.find(t, "@", 1, true) == nil then return "Email needs an @" end
+    return nil
+  end }
+  local agreed = false
+  local row_resets = 0
+  form:row(function (u: cui.Context)
+    const _, on = controls.checkbox(u, "I agree", agreed)
+    agreed = on
+  end, function (): string?
+    row_checks = row_checks + 1
+    if not agreed then return "Please agree first" end
+    return nil
+  end, function ()
+    agreed = false
+    row_resets = row_resets + 1
+  end)
+  local sent = 0
+  const body = function (u: cui.Context)
+    layout.column { ui = u, pad = 16.0, width = cui.px(400.0), body = function ()
+      if form:show(u, "signup", "Create account") then sent = sent + 1 end
+    end }
+  end
+  off.frames(ui, 3, body)
+  test.assert(validations == 0 and row_checks == 0, "show runs no check before an attempt")
+  test.assert(not form:is_valid(), "an empty required field is not valid")
+  test.assert(validations == 0 and row_checks == 0, "a required empty field stops the checks; is_valid shows nothing")
+  off.frames(ui, 2, body)
+  test.assert(validations == 0 and row_checks == 0, "is_valid did not start the messages")
+  test.assert(not form:submit(), "an attempt from the application's own button fails")
+  off.frames(ui, 2, body)
+  test.assert(row_checks == 2, "after the attempt every check runs once per frame, got " .. row_checks)
+  email:set("ada")
+  validations, row_checks = 0, 0
+  ui:frame(body)
+  test.assert(validations == 1 and row_checks == 1, "the validator runs each frame once the text is not empty")
+  email:set("ada@example.com")
+  agreed = true
+  test.assert(form:is_valid(), "valid now")
+  form:reset()
+  test.assert(email:is_empty() and not agreed and row_resets == 1, "reset puts the text back and calls the row's reset")
+  validations, row_checks = 0, 0
+  off.frames(ui, 2, body)
+  test.assert(validations == 0 and row_checks == 0, "reset hides the messages until the next attempt")
+  test.assert(sent == 0, "nothing was submitted")
+end
+
+function test_the_button_and_enter_submit_a_valid_form(_: test.Context)
+  const ui = off.context(480, 600)
+  defer ui:close()
+  const form = forms.Form()
+  const name = form:text { label = "Name", required = true }
+  local sent = 0
+  local button = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  local field = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  const body = function (u: cui.Context)
+    layout.column { ui = u, pad = 16.0, width = cui.px(400.0), body = function ()
+      if form:show(u, "signup", "Create account") then sent = sent + 1 end
+      button = u:last_rect()
+    end }
+    u:id_scope("signup", function () field = u:rect_of(u:make_id("field-1")) end)
+  end
+  off.frames(ui, 3, body)
+  test.assert(field.w > 0.0, "the text field has a place")
+  -- the button of an invalid form: an attempt, not a submit
+  off.click(ui, button.x + button.w - 40.0, button.y + button.h - 16.0, body)
+  test.assert(sent == 0, "an invalid form does not submit")
+  off.click_rect(ui, field, body)
+  ui:input_text("Ada")
+  ui:frame(body)
+  off.key(ui, cui.KEY_ENTER, body)
+  test.assert(name:text() == "Ada" and sent == 1, "Enter in a text field submits the valid form, sent " .. sent)
+end
+
+function test_submit_from_a_row_builder(_: test.Context)
+  const ui = off.context(480, 600)
+  defer ui:close()
+  const form = forms.Form()
+  const name = form:text { label = "Name", value = "Ada", required = true }
+  local wanted, accepted = false, 0
+  form:row(function (_: cui.Context)
+    if wanted and form:submit() then accepted = accepted + 1 end
+  end)
+  ui:frame(function (u: cui.Context) form:show(u, "f") end)
+  wanted = true
+  ui:frame(function (u: cui.Context) form:show(u, "f") end)
+  test.assert(accepted == 1 and name:text() == "Ada", "a row may submit its form while it is shown")
+end
+
+function test_recursion_and_changes_while_shown_are_refused(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  -- a check cannot start another check of its form
+  const loop = forms.Form()
+  loop:row(function (_: cui.Context) end, function (): string?
+    loop:is_valid()
+    return nil
+  end)
+  test.assert(refused(function () loop:is_valid() end) == "forms.Form:is_valid", "a check checking its form")
+  test.assert(refused(function () loop:submit() end) == "forms.Form:is_valid", "also through submit")
+  loop:row(function (_: cui.Context) end)   -- the form is usable afterwards
+  -- a check cannot reset or show its form
+  const resets = forms.Form()
+  resets:row(function (_: cui.Context) end, function (): string?
+    resets:reset()
+    return nil
+  end)
+  test.assert(refused(function () resets:is_valid() end) == "forms.Form:reset", "a check resetting its form")
+  -- fields cannot be added while the form is shown, and a form is shown once at a time
+  const grows = forms.Form()
+  local attempt: function () = function () end
+  grows:row(function (_: cui.Context) attempt() end)
+  const attempts: {function ()} = {
+    function () grows:text("Late", nil, nil, false, false) end,
+    function () grows:toggle("Late", false) end,
+    function () grows:row(function (_: cui.Context) end) end,
+    function () grows:reset() end,
+    function () grows:show(ui, "again") end,
+  }
+  const expected = { "forms.Form:text", "forms.Form:toggle", "forms.Form:row", "forms.Form:reset", "forms.Form:show" }
+  for k = 1, #attempts do
+    attempt = attempts[k]
+    local caught = ""
+    do
+      ui:frame(function (u: cui.Context) grows:show(u, "grows") end)
+    catch
+      caught = operation_of(error)
+    end
+    test.assert(caught == expected[k], "refused while shown: " .. expected[k] .. ", got " .. caught)
+  end
+  attempt = function () end
+  ui:frame(function (u: cui.Context) grows:show(u, "grows") end)
+  grows:toggle("Now", true)   -- usable after the errors
+end
+
+function test_a_reset_hook_cannot_reset_its_form(_: test.Context)
+  const form = forms.Form()
+  const name = form:text { label = "Name", value = "Ada" }
+  local calls = 0
+  form:row(function (_: cui.Context) end, nil, function ()
+    calls = calls + 1
+    form:reset()
+  end)
+  name:set("Grace")
+  test.assert(refused(function () form:reset() end) == "forms.Form:reset", "a recursive reset is refused")
+  test.assert(calls == 1 and name:text() == "Ada", "the hook ran once; the fields before it were reset")
+  -- a hook that adds a field or checks its form is refused the same way, and the guard is released
+  const other = forms.Form()
+  local next_hook: function () = function () other:toggle("Late", false) end
+  other:row(function (_: cui.Context) end, nil, function () next_hook() end)
+  test.assert(refused(function () other:reset() end) == "forms.Form:toggle", "adding a field during reset")
+  next_hook = function () other:is_valid() end
+  test.assert(refused(function () other:reset() end) == "forms.Form:is_valid", "checking during reset")
+  next_hook = function () end
+  other:reset()
+  test.assert(other:is_valid(), "the form is usable after the refused hooks")
+end

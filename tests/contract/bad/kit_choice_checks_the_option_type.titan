@@ -1,0 +1,16 @@
+-- expect: types in argument 1 of call to method 'cui.forms.Choice:set' do not match, expected string but found integer
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- A number for a string choice.
+function f(c: forms.Choice<|string|>)
+  c:set(3)
+end

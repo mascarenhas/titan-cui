@@ -1,5 +1,256 @@
 --- A typed kanban board over `cui.planning`: the board owns its lanes and which card is in which.
+-- Cards are your own values (records, unions, strings); no card id or column index appears here.
 -- @module cui.kanban
 
 local cui = import "cui"
 local planning = import "cui.planning"
+
+-- The largest card id CUI takes (a C `int`).
+local const ID_MAX: integer = 2147483647
+
+--- One column of a board, made by `Board:add_lane`: its cards change only through the board.
+record Lane<|T|>
+  --- The lane's title.
+  const title: string
+  --- The color of the small dot before the title; nil for none.
+  const dot: cui.Color?
+  --- Work-in-progress limit: the count reads "3 / 5" and turns red above it; nil for none.
+  const limit: integer?
+  local const held: {T}
+  local frozen: (const {T})?
+  local const owner: Board<|T|>
+end
+
+--- A card the board moved this frame.
+record Move<|T|>
+  --- The card.
+  const card: T
+  --- The lane it left.
+  const from: Lane<|T|>
+  --- The lane it is in now (the same lane for a move within one lane).
+  const to: Lane<|T|>
+  --- Its position in `to` now (1-based).
+  const index: integer
+end
+
+--- What one `Board:show` reports.
+record BoardEvents<|T|>
+  --- A card dropped elsewhere this frame; the board has already moved it.
+  const moved: Move<|T|>?
+  --- A card clicked this frame.
+  const clicked: T?
+  --- The lane whose "+" button was clicked this frame.
+  const add: Lane<|T|>?
+end
+
+--- A kanban board: lanes in the order they were added, each with its cards in order. The board is
+-- the only owner of both; it cannot change while it is being shown.
+record Board<|T|>
+  local const columns: {Lane<|T|>}
+  local frozen: (const {Lane<|T|>})?
+  local const ids: {T: integer}
+  local const by_id: {integer: T}
+  local const home: {T: Lane<|T|>}
+  local next_id: integer
+  local showing: boolean
+end
+
+local function fail(operation: string, message: string)
+  raise cui.Error { operation = operation, message = message }
+end
+
+--- An empty board.
+-- @return A board with no lanes.
+function Board.new(): Board<|T|>
+  return { columns = {}, frozen = nil, ids = {}, by_id = {}, home = {}, next_id = 0, showing = false }
+end
+
+local function Board:idle(operation: string)
+  if self.showing then fail(operation, "the board cannot change while it is being shown") end
+end
+
+local function Board:own(lane: Lane<|T|>, operation: string)
+  if lane.owner ~= self then fail(operation, "the lane belongs to another board") end
+end
+
+--- Add a lane after the others.
+-- @param title The lane's title.
+-- @param dot The color of a small dot before the title; nil for none.
+-- @param limit Work-in-progress limit; nil for none.
+-- @return The new lane, for `add`, `move` and comparisons with `Move` and `BoardEvents` fields.
+function Board:add_lane(title: string, dot: cui.Color?, limit: integer?): Lane<|T|>
+  self:idle("kanban.Board:add_lane")
+  const lane: Lane<|T|> = { title = title, dot = dot, limit = limit, held = {}, frozen = nil, owner = self }
+  self.columns[#self.columns + 1] = lane
+  self.frozen = nil
+  return lane
+end
+
+--- The lanes in order.
+-- @return A read-only snapshot, the same Array until a lane is added.
+function Board:lanes(): const {Lane<|T|>}
+  const have? = self.frozen
+  if have ~= nil then return have end
+  const snapshot = self.columns as const {Lane<|T|>}
+  self.frozen = snapshot
+  return snapshot
+end
+
+--- The lane's cards, top first.
+-- @return A read-only snapshot, the same Array until the lane changes.
+function Lane:cards(): const {T}
+  const have? = self.frozen
+  if have ~= nil then return have end
+  const snapshot = self.held as const {T}
+  self.frozen = snapshot
+  return snapshot
+end
+
+--- The number of cards in the lane.
+-- @return The count.
+function Lane:count(): integer
+  return #self.held
+end
+
+-- Position `at` (clamped to 1..#held + 1) of `lane` gets `card`; returns the position.
+local function insert_card<|T|>(lane: Lane<|T|>, card: T, index: integer?): integer
+  const held = lane.held
+  local at = index or (#held + 1)
+  if at < 1 then
+    at = 1
+  elseif at > #held + 1 then
+    at = #held + 1
+  end
+  for k = #held, at, -1 do held[k + 1] = held[k] end
+  held[at] = card
+  lane.frozen = nil
+  return at
+end
+
+local function take_card<|T|>(lane: Lane<|T|>, card: T)
+  const held = lane.held
+  local pos = #held + 1
+  for i = 1, #held do
+    if held[i] == card then
+      pos = i
+      break
+    end
+  end
+  for k = pos, #held - 1 do held[k] = held[k + 1] end
+  held[#held] = nil
+  lane.frozen = nil
+end
+
+--- Put a new card at position `index` of `lane`.
+-- @param card The card; a card is on a board once.
+-- @param lane A lane of this board.
+-- @param index 1-based position, clamped; default the end.
+function Board:add(card: T, lane: Lane<|T|>, index: integer?)
+  const op = "kanban.Board:add"
+  self:idle(op)
+  self:own(lane, op)
+  if card ~= card then fail(op, "NaN cannot be a card") end
+  if self.home[card] ~= nil then fail(op, "the card is already on this board") end
+  -- ids are never reused while the board lives, so CUI never confuses a new card with a dragged one
+  const id = self.next_id
+  if id > ID_MAX then fail(op, "the board has given out every card id CUI can hold (" .. ID_MAX + 1 .. " cards added)") end
+  self.next_id = id + 1
+  insert_card(lane, card, index)
+  self.ids[card] = id
+  self.by_id[id] = card
+  self.home[card] = lane
+end
+
+--- Take a card off the board.
+-- @param card The card.
+-- @return False when the card is not on this board.
+function Board:remove(card: T): boolean
+  self:idle("kanban.Board:remove")
+  const lane? = self.home[card]
+  if lane == nil then return false end
+  take_card(lane, card)
+  const id? = self.ids[card]
+  if id ~= nil then self.by_id[id] = nil end
+  self.ids[card] = nil
+  self.home[card] = nil
+  return true
+end
+
+--- The lane holding a card.
+-- @param card The card.
+-- @return Its lane, or nil when it is not on this board.
+function Board:lane_of(card: T): Lane<|T|>?
+  return self.home[card]
+end
+
+-- Take the card out of `from`, then insert it into `to`: `index` counts `to` without the card.
+local function Board:relocate(card: T, from: Lane<|T|>, to: Lane<|T|>, index: integer?): integer
+  take_card(from, card)
+  self.home[card] = to
+  return insert_card(to, card, index)
+end
+
+--- Move a card to position `index` of a lane. The card is taken out first, so `index` counts the
+-- lane without it, also within one lane.
+-- @param card The card.
+-- @param to A lane of this board.
+-- @param index 1-based position, clamped; default the end.
+-- @return False when the card is not on this board.
+function Board:move(card: T, to: Lane<|T|>, index: integer?): boolean
+  const op = "kanban.Board:move"
+  self:idle(op)
+  self:own(to, op)
+  const from? = self.home[card]
+  if from == nil then return false end
+  self:relocate(card, from, to, index)
+  return true
+end
+
+--- Draw the board. A card dropped elsewhere is moved before this returns and reported in `moved`.
+-- The board cannot change during the call: note what a card builder wants to do and do it after.
+-- @param ui The frame's context.
+-- @param id The board's id.
+-- @param card Builds one card's content; it runs for every card, clicked or not.
+-- @param width Width of each lane in points; nil for the component's own.
+-- @return What happened this frame.
+function Board:show(ui: cui.Context, id: string, card: function (cui.Context, T), width: float?): BoardEvents<|T|>
+  if self.showing then fail("kanban.Board:show", "the board is already being shown") end
+  const lanes = self.columns
+  const ids = self.ids
+  local clicked: T? = nil
+  local add: Lane<|T|>? = nil
+  self.showing = true
+  defer self.showing = false
+  const dropped, mv = planning.kanban { ui = ui, id = id, body = function ()
+    for l = 1, #lanes do
+      const lane = lanes[l]
+      const held = lane.held
+      if planning.kanban_column { ui = ui, title = lane.title, card_count = #held, dot = lane.dot, limit = lane.limit,
+                                  width = width, body = function ()
+        for i = 1, #held do
+          const item = held[i]
+          if planning.kanban_card { ui = ui, card_id = ids[item] as integer, body = function () card(ui, item) end } then
+            clicked = item
+          end
+        end
+      end } then
+        add = lane
+      end
+    end
+  end }
+  local moved: Move<|T|>? = nil
+  if dropped then
+    -- the card by its id and the lane by its position, against the board as it is now: an id CUI
+    -- still holds for a card that has left the board names no card, and the drop is ignored
+    const item? = self.by_id[mv.card]
+    const to? = lanes[mv.to_column]
+    if item ~= nil and to ~= nil then
+      const from? = self.home[item]
+      if from ~= nil then
+        const index = self:relocate(item, from, to, mv.to_index)
+        moved = Move<|T|> { card = item, from = from, to = to, index = index }
+      end
+    end
+  end
+  return { moved = moved, clicked = clicked, add = add }
+end

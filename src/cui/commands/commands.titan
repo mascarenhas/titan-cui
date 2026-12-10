@@ -3,3 +3,81 @@
 
 local cui = import "cui"
 local overlay = import "cui.overlay"
+
+--- A command palette: a searchable list of commands, each with the function it runs.
+record Palette
+  local list: {overlay.Command}
+  local actions: {function ()}
+  local shown: boolean
+  local showing: boolean
+end
+
+--- An empty, closed palette.
+-- @return The palette.
+function Palette.new(): Palette
+  return { list = {}, actions = {}, shown = false, showing = false }
+end
+
+--- Add a command after the others. The palette keeps `run` until `clear`.
+-- @param title The command's title, which the search matches.
+-- @param run Called when the command is chosen, after the palette closed.
+-- @param icon An icon before the title; nil for none.
+-- @param group The group heading it is listed under; nil for none.
+-- @param shortcut Text shown at its right, such as "Ctrl+S"; nil for none.
+function Palette:add(title: string, run: function (), icon: string?, group: string?, shortcut: string?)
+  const n = #self.list + 1
+  self.list[n] = overlay.Command { title = title, icon = icon, group = group, shortcut = shortcut }
+  self.actions[n] = run
+end
+
+--- Remove every command.
+function Palette:clear()
+  self.list, self.actions = {}, {}
+end
+
+--- Open the palette: the next `show` draws it.
+function Palette:open()
+  self.shown = true
+end
+
+--- Close the palette.
+function Palette:close()
+  self.shown = false
+end
+
+--- Whether the palette is open.
+-- @return True while it is open.
+function Palette:is_open(): boolean
+  return self.shown
+end
+
+--- Open the palette when the shortcut `mods` + `key` is pressed (both given), and draw it while it
+-- is open, inside the id scope `id`: CUI keeps a palette's state under one name per id scope, so
+-- two palettes need two ids. When a command is chosen, the palette closes, then the command's
+-- `run` is called; `run` may change the palette or open it again, but not show it.
+-- @param ui The frame's context.
+-- @param id The palette's id scope.
+-- @param mods `cui.MOD_*` bits of the shortcut; nil for no shortcut.
+-- @param key The shortcut's key; nil for no shortcut.
+-- @return True when a command ran.
+function Palette:show(ui: cui.Context, id: string, mods: integer?, key: cui.Key?): boolean
+  if self.showing then
+    raise cui.Error { operation = "commands.Palette:show", message = "the palette is already being shown" }
+  end
+  self.showing = true
+  defer self.showing = false
+  if mods ~= nil and key ~= nil and ui:shortcut(mods, key) then self.shown = true end
+  if not self.shown then return false end
+  local chosen = 0
+  local open = false
+  const list = self.list
+  ui:id_scope(id, function ()
+    chosen, open = overlay.command_palette { ui = ui, commands = list, open = true }
+  end)
+  self.shown = open
+  if chosen == 0 then return false end
+  self.shown = false
+  const run = self.actions[chosen]
+  run()
+  return true
+end

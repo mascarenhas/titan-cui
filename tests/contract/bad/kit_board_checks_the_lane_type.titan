@@ -1,0 +1,16 @@
+-- expect: expected cui.kanban.Lane<|kit_board_checks_the_lane_type.Card|> but found cui.kanban.Lane<|string|>
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- A lane of another card type.
+function f(b: kanban.Board<|Card|>, lane: kanban.Lane<|string|>)
+  b:add(Card("x"), lane)
+end

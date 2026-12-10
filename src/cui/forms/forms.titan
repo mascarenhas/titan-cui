@@ -7,3 +7,351 @@ local cui = import "cui"
 local layout = import "cui.layout"
 local controls = import "cui.controls"
 local inputs = import "cui.inputs"
+
+local function fail(operation: string, message: string)
+  raise cui.Error { operation = operation, message = message }
+end
+
+--- Whether the result of `inputs.input`, `inputs.textarea` or `inputs.search` says Enter was pressed.
+-- @param flags The input's result.
+-- @return True on the frame the text was submitted.
+function submitted(flags: integer): boolean
+  return flags & cui.SUBMITTED ~= 0
+end
+
+--- Whether the result of `inputs.input`, `inputs.textarea` or `inputs.search` says the text changed.
+-- @param flags The input's result.
+-- @return True on a frame the text changed.
+function changed(flags: integer): boolean
+  return flags & cui.CHANGED ~= 0
+end
+
+--- One of a fixed set of options, each with a label. Exactly one option is always chosen. The
+-- options are any distinct values: strings, records, booleans, functions.
+record Choice<|T|>
+  local const options: {T}
+  local const names: {string}
+  local at: integer
+end
+
+--- A choice among copies of `options` and `labels`.
+-- @param options The options, distinct; a mutable Array, a `const` Array or a literal.
+-- @param labels One label per option, in the same order.
+-- @param selected The option chosen at first; default the first.
+-- @return The choice.
+function Choice.new(options: const? {T}, labels: const? {string}, selected: T?): Choice<|T|>
+  const op = "forms.Choice"
+  const n = #options
+  if n == 0 then fail(op, "a choice needs at least one option") end
+  if #labels ~= n then fail(op, "a choice needs one label per option (got " .. #labels .. " for " .. n .. ")") end
+  const own: {T} = {}
+  const names: {string} = {}
+  for i = 1, n do
+    const option? = options[i]
+    const label? = labels[i]
+    if option == nil or label == nil then
+      fail(op, "option " .. i .. " or its label is missing")
+    else
+      if option ~= option then fail(op, "option " .. i .. " is NaN") end
+      for k = 1, i - 1 do
+        if own[k] == option then fail(op, "option " .. i .. " repeats option " .. k) end
+      end
+      own[i] = option
+      names[i] = label
+    end
+  end
+  const c: Choice<|T|> = { options = own, names = names, at = 1 }
+  if selected ~= nil then c:set(selected) end
+  return c
+end
+
+--- The chosen option.
+-- @return The option.
+function Choice:get(): T
+  return self.options[self.at]
+end
+
+--- Choose an option.
+-- @param option One of the options; anything else raises `cui.Error`.
+function Choice:set(option: T)
+  for i = 1, #self.options do
+    if self.options[i] == option then
+      self.at = i
+      return
+    end
+  end
+  fail("forms.Choice:set", "the value is not one of the options")
+end
+
+--- The chosen option's position.
+-- @return 1-based position among the options.
+function Choice:index(): integer
+  return self.at
+end
+
+--- The labels, one per option, for widgets that take a `{string}` (keep the Array: the choice
+-- does not use it).
+-- @return A new Array on every call.
+function Choice:labels(): {string}
+  const out: {string} = {}
+  for i = 1, #self.names do out[i] = self.names[i] end
+  return out
+end
+
+--- Take the `(changed, index)` results of any index widget, such as `navigation.tabs`.
+-- @param changed Whether the widget changed.
+-- @param index Its 1-based index; an index outside the options is ignored.
+-- @return True when the choice changed.
+function Choice:pick(changed: boolean, index: integer): boolean
+  if not changed or index < 1 or index > #self.options or index == self.at then return false end
+  self.at = index
+  return true
+end
+
+--- A segmented control bound to the choice.
+-- @param ui The frame's context.
+-- @param id The control's id.
+-- @param size `cui.SIZE_*`; nil for the default.
+-- @param full_width Segments share the whole width.
+-- @param icons One icon per option; nil for none.
+-- @return True when the choice changed this frame.
+function Choice:segmented(ui: cui.Context, id: string, size: cui.ControlSize?, full_width: boolean,
+                          icons: {string}?): boolean
+  return self:pick(controls.segmented(ui, id, self.names, self.at, size, full_width, icons))
+end
+
+--- A radio group bound to the choice.
+-- @param ui The frame's context.
+-- @param id The group's id.
+-- @return True when the choice changed this frame.
+function Choice:radio_group(ui: cui.Context, id: string): boolean
+  return self:pick(controls.radio_group(ui, id, self.names, self.at))
+end
+
+--- A select bound to the choice.
+-- @param ui The frame's context.
+-- @param id The select's id.
+-- @param label A label above it; nil for none.
+-- @param searchable The open list has a search field.
+-- @param disabled Shown but not usable.
+-- @param width Its width; nil for the default.
+-- @return True when the choice changed this frame.
+function Choice:select(ui: cui.Context, id: string, label: string?, searchable: boolean, disabled: boolean,
+                       width: cui.Size?): boolean
+  return self:pick(inputs.select { ui = ui, id = id, items = self.names, index = self.at, label = label,
+                                   searchable = searchable, disabled = disabled, width = width })
+end
+
+-- One field: builds itself (true when Enter submitted it), checks itself, resets itself.
+local record Field
+  const build: function (cui.Context, integer, string?): boolean
+  const check: function (): string?
+  const reset: function ()
+end
+
+--- A form: fields in order, their checks, and a submit button. Each field method returns the
+-- `cui` state object that holds the field's value, which the form never copies.
+record Form
+  local const fields: {Field}
+  local tried: boolean
+  local showing: boolean
+  local checking: boolean
+  local resetting: boolean
+end
+
+--- An empty form.
+-- @return A form with no fields.
+function Form.new(): Form
+  return { fields = {}, tried = false, showing = false, checking = false, resetting = false }
+end
+
+-- Raises when the form is being shown, checked or reset.
+local function Form:idle(operation: string)
+  if self.showing then fail(operation, "the form cannot do this while it is being shown") end
+  if self.checking then fail(operation, "the form cannot do this while one of its checks runs") end
+  if self.resetting then fail(operation, "the form cannot do this while it is being reset") end
+end
+
+local function Form:append(operation: string, field: Field)
+  self:idle(operation)
+  self.fields[#self.fields + 1] = field
+end
+
+--- Add a text field.
+-- @param label Its label.
+-- @param value Its first text; default empty.
+-- @param placeholder Text shown while it is empty; nil for none.
+-- @param required An empty field fails with "<label> is required".
+-- @param password The text is masked.
+-- @param validate Returns what is wrong with the text, or nil when it is valid.
+-- @return The buffer that holds the field's text.
+function Form:text(label: string, value: string?, placeholder: string?, required: boolean, password: boolean,
+                   validate: (function (string): string?)?): cui.TextBuffer
+  const buffer = cui.TextBuffer(value)
+  self:append("forms.Form:text", Field {
+    build = function (ui: cui.Context, n: integer, error: string?): boolean
+      return submitted(inputs.input { ui = ui, id = "field-" .. n, buffer = buffer, label = label,
+                                      placeholder = placeholder, error = error, password = password, width = cui.FILL })
+    end,
+    check = function (): string?
+      const text = buffer:text()
+      if required and text == "" then return label .. " is required" end
+      if validate ~= nil then return validate(text) end
+      return nil
+    end,
+    reset = function () buffer:set(value or "") end,
+  })
+  return buffer
+end
+
+--- Add a switch.
+-- @param label Its label.
+-- @param value Its first value.
+-- @param description Text under the label; nil for none.
+-- @return The cell that holds the field's value.
+function Form:toggle(label: string, value: boolean, description: string?): cui.Bool
+  const cell = cui.Bool(value)
+  self:append("forms.Form:toggle", Field {
+    build = function (ui: cui.Context, _: integer, _error: string?): boolean
+      controls.switch { ui = ui, label = label, value_cell = cell, description = description }
+      return false
+    end,
+    check = function (): string? return nil end,
+    reset = function () cell:set(value) end,
+  })
+  return cell
+end
+
+--- Add a number field.
+-- @param label Its label.
+-- @param min The smallest value.
+-- @param max The largest value.
+-- @param value Its first value; default `min`.
+-- @param step The step of its buttons and arrow keys; nil for the default.
+-- @param decimals Digits shown after the point; nil for the default.
+-- @return The cell that holds the field's value.
+function Form:number(label: string, min: float, max: float, value: float?, step: float?, decimals: integer?): cui.Double
+  const first = value or min
+  const cell = cui.Double(first)
+  self:append("forms.Form:number", Field {
+    build = function (ui: cui.Context, n: integer, _: string?): boolean
+      inputs.number { ui = ui, id = "field-" .. n, min = min, max = max, value_cell = cell, label = label, step = step,
+                      decimals = decimals, width = cui.FILL }
+      return false
+    end,
+    check = function (): string? return nil end,
+    reset = function () cell:set(first) end,
+  })
+  return cell
+end
+
+--- Add a select over a choice, which holds the field's value.
+-- @param label Its label.
+-- @param choice The choice; `reset` chooses again what it holds now.
+-- @return `choice`.
+function Form:choice<|T|>(label: string, choice: Choice<|T|>): Choice<|T|>
+  const first = choice:get()
+  self:append("forms.Form:choice", Field {
+    build = function (ui: cui.Context, n: integer, _: string?): boolean
+      choice:select(ui, "field-" .. n, label, false, false, cui.FILL)
+      return false
+    end,
+    check = function (): string? return nil end,
+    reset = function () choice:set(first) end,
+  })
+  return choice
+end
+
+--- Add a row of your own components.
+-- @param build Builds the row.
+-- @param check Returns what is wrong, shown under the row after the first submit attempt, or nil.
+-- @param reset Called by `Form:reset`.
+function Form:row(build: function (cui.Context), check: (function (): string?)?, reset: (function ())?)
+  self:append("forms.Form:row", Field {
+    build = function (ui: cui.Context, _: integer, error: string?): boolean
+      build(ui)
+      if error ~= nil then controls.text { ui = ui, text = error, size = 12.0, color = cui.COLOR_DANGER } end
+      return false
+    end,
+    check = function (): string?
+      if check ~= nil then return check() end
+      return nil
+    end,
+    reset = function ()
+      if reset ~= nil then reset() end
+    end,
+  })
+end
+
+-- One field's check, with the form marked as checking.
+local function Form:check_of(field: Field): string?
+  self.checking = true
+  defer self.checking = false
+  return field.check()
+end
+
+-- Whether every check passes, in field order, stopping at the first failure.
+local function Form:passes(operation: string): boolean
+  if self.checking then fail(operation, "a check of this form is already running") end
+  if self.resetting then fail(operation, "the form is being reset") end
+  for i = 1, #self.fields do
+    if self:check_of(self.fields[i]) ~= nil then return false end
+  end
+  return true
+end
+
+--- Whether every field passes its checks. Shows no message.
+-- @return True when every check passes.
+function Form:is_valid(): boolean
+  return self:passes("forms.Form:is_valid")
+end
+
+--- A submit attempt from your own button (`if controls.button(ui, "Save") and form:submit() then`);
+-- it may be called from a row's builder. Messages are shown from now on.
+-- @return True when every check passes.
+function Form:submit(): boolean
+  const ok = self:passes("forms.Form:submit")
+  self.tried = true
+  return ok
+end
+
+--- Put every field back to the value it was added with, call each row's `reset`, and hide the
+-- messages. Fields are reset in order; a field that raises (a buffer lent to a CUI call raises
+-- `text_buffer.leased`) leaves the fields before it reset.
+function Form:reset()
+  self:idle("forms.Form:reset")
+  self.resetting = true
+  defer self.resetting = false
+  for i = 1, #self.fields do self.fields[i].reset() end
+  self.tried = false
+end
+
+--- Show the fields in a column, inside the id scope `id`, and, when `submit` is given, a primary
+-- button with that label.
+-- @param ui The frame's context.
+-- @param id The form's id scope.
+-- @param submit The submit button's label; nil for no button.
+-- @param gap Points between fields; default 12.
+-- @return True on the frame the form is submitted (the button, or Enter in a text field) and
+-- every check passes.
+function Form:show(ui: cui.Context, id: string, submit: string?, gap: float?): boolean
+  self:idle("forms.Form:show")
+  const fields = self.fields
+  local go = false
+  self.showing = true
+  defer self.showing = false
+  layout.column { ui = ui, gap = gap or 12.0, width = cui.FILL, body = function ()
+    ui:id_scope(id, function ()
+      for i = 1, #fields do
+        const field = fields[i]
+        local error: string? = nil
+        if self.tried then error = self:check_of(field) end
+        if field.build(ui, i, error) then go = true end
+      end
+      if submit ~= nil and controls.button { ui = ui, label = submit, variant = cui.BUTTON_PRIMARY } then go = true end
+    end)
+  end }
+  if not go then return false end
+  self.tried = true
+  return self:passes("forms.Form:show")
+end

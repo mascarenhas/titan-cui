@@ -1,0 +1,16 @@
+-- expect: field 'held' not found in record 'cui.kanban.Lane'
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- Private cards.
+function f(lane: kanban.Lane<|Card|>): integer
+  return #lane.held
+end

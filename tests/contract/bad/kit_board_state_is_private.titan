@@ -1,0 +1,16 @@
+-- expect: field 'home' not found in record 'cui.kanban.Board'
+local cui = import "cui"
+local kanban = import "cui.kanban"
+local forms = import "cui.forms"
+local commands = import "cui.commands"
+
+--- A card.
+record Card
+  --- Its title.
+  const title: string
+end
+
+--- Private homes.
+function f(b: kanban.Board<|Card|>, c: Card): boolean
+  return b.home[c] ~= nil
+end
