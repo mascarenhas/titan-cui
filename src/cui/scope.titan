@@ -107,6 +107,14 @@ local function scope_reserve(ui: Context, family: string, op: string, unwind: fu
     fail("scope.depth", op .. ": more than " .. MAX_SCOPE_DEPTH .. " scopes are open")
   end
   const entries = ui.scope_entries
+  if family == "data_grid" or family == "tree_table" then
+    for d = 1, depth do
+      const open = entries[d].family
+      if open == "data_grid" or open == "tree_table" then
+        fail(op, "cannot nest " .. family .. " inside an open " .. open .. " on the same Context")
+      end
+    end
+  end
   const found? = entries[depth + 1]
   local e: ScopeEntry
   if found == nil then
