@@ -465,7 +465,7 @@ local function frames(ui: cui.Context): string
   const board = kanban.Board<|string|>()
   const todo_lane = board:add_lane("Todo")
   board:add("ship", todo_lane)
-  const choice = forms.Choice<|string|>({ "a", "b" }, { "A", "B" }, "b")
+  const mode = forms.Choice<|string|>({ "a", "b" }, { "A", "B" }, "b")
   const form = forms.Form()
   const name_buf = form:text { label = "Name", required = true }
   name_buf:set("titan")
@@ -497,14 +497,14 @@ local function frames(ui: cui.Context): string
           return strings.format("%.0f", x)
         end, into = result }
       instruments.event_track { ui = ui, id = "track", times = times, capacity = 8, min = 0.0, max = 24.0 }
-      tree:show { ui = ui, id = "smoke-tree", columns = tree_cols, height = 64.0 }
+      tree:show { ui = ui, id = "smoke-tree", columns = tree_cols, height = cui.px(64.0) }
       tbl:show { ui = ui, id = "smoke-tbl", columns = tbl_cols }
-      tbl:grid { ui = ui, id = "smoke-grid", columns = tbl_cols, height = 60.0 }
+      tbl:grid { ui = ui, id = "smoke-grid", columns = tbl_cols, height = cui.px(60.0) }
       list:show { ui = ui, id = "smoke-list", row = function(u: cui.Context, item: string) controls.text(u, item) end }
       list:show { ui = ui, id = "smoke-rlist", reorderable = true,
         row = function(u: cui.Context, item: string) controls.text(u, item) end }
       board:show(ui, "smoke-board", function(u: cui.Context, card: string) controls.text(u, card) end)
-      choice:segmented(ui, "smoke-choice")
+      mode:segmented(ui, "smoke-choice")
       form:show(ui, "smoke-form")
       palette:show(ui, "smoke-palette", cui.MOD_PRIMARY, cui.KEY_K)
     end }
@@ -515,7 +515,7 @@ local function frames(ui: cui.Context): string
   if page ~= 3 then return "pagination page " .. page end
   if #times ~= 2 or times[1] ~= 9.0 or times[2] ~= 13.5 then return "event_track changed its times" end
   if tree:count() ~= 2 or tbl:rows()[1] ~= "alpha" or list:count() ~= 2 then return "views model state mismatch" end
-  if todo_lane:count() ~= 1 or choice:get() ~= "b" or not form:is_valid() or palette:is_open() then
+  if todo_lane:count() ~= 1 or mode:get() ~= "b" or not form:is_valid() or palette:is_open() then
     return "high-level model state mismatch"
   end
   return ""
