@@ -43,7 +43,7 @@ record Choice<|T|>
 end
 ```
 
-A single-selection model over a fixed set of distinct values (`T`, compared with `==`), each paired with a display label. Exactly one option is always selected. Options may be strings, records, unions, booleans, or functions (never `nil`, `NaN`, or interface values).
+A single-selection model over a fixed set of distinct values (`T`, compared with `==`), each paired with a display label. Exactly one option is always selected. Options may be strings, records, unions, booleans (`false` is valid), numbers (`0` is valid), or functions; `nil` and `NaN` are rejected with `cui.Error` before mutating, and interface values must not be used.
 
 ### `Choice.new`
 
@@ -59,7 +59,7 @@ Create a choice holding copies of `options` and `labels`.
 
 Returns: A `Choice<|T|>`.
 
-Raises `cui.Error` (`forms.Choice`, `forms.Choice:set`) if `options` is empty, `#labels ~= #options`, either Array has a hole, an option is `NaN` or duplicated, or `selected` is not in `options`.
+Raises `cui.Error` (`forms.Choice`, `forms.Choice:set`) before mutating if `options` is empty, `#labels ~= #options`, either Array has a hole, an option is `nil`, `NaN`, or duplicated, or `selected` is not in `options`.
 
 ### `Choice:get`
 
@@ -173,7 +173,7 @@ record Form
 end
 ```
 
-A vertical collection of fields with validation checks and optional submit button. Every field builder returns the live `cui` state object (`cui.TextBuffer`, `cui.Bool`, `cui.Double`, or `Choice<|T|>`) that stores the value directly—the form never copies values out. Validation messages stay hidden until the first submit attempt (`Form:show` submission or `Form:submit`), then update live until `Form:reset`.
+A vertical collection of fields with validation checks and optional submit button. Every field builder returns the live `cui` state object (`cui.TextBuffer`, `cui.Bool`, `cui.Double`, or `Choice<|T|>`) that stores the value directly—the form never copies values out. Each registered field and custom `row` is built inside its own private id scope, so fields with identical labels (for example, two `"Enabled"` switches with different descriptions) or custom rows sharing child widget ids stay independent. Validation messages stay hidden until the first submit attempt (`Form:show` submission or `Form:submit`), then update live until `Form:reset`.
 
 While `Form:show`, a validation check, or `Form:reset` runs, adding fields or calling `reset` raises `cui.Error`. Calling `Form:is_valid` or `Form:submit` from inside a check or a `reset` hook raises `cui.Error`; calling `Form:submit` from a custom row's `build` callback is allowed.
 

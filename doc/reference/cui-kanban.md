@@ -76,7 +76,7 @@ end
 
 Events reported by one `Board:show` call for the current frame.
 
-- `moved`: Card dropped elsewhere this frame. The board has already relocated the card before `Board:show` returns.
+- `moved`: Card dropped this frame, including within its own lane. The board has already relocated the card before `Board:show` returns.
 - `clicked`: Card clicked this frame.
 - `add`: Lane whose `+` button was clicked this frame.
 
@@ -133,11 +133,11 @@ function Board:add(card: T, lane: Lane<|T|>, index: integer?)
 
 Insert a new card into `lane` at 1-based position `index` (default at the end; values clamp to `1..lane:count() + 1`). Card ids are never reused over a board's lifetime, so a card added later can never inherit an in-flight drag from a removed card; `add` raises `cui.Error` before exceeding CUI's 32-bit signed id range (`2,147,483,648` total cards added to one board). Complexity: O(cards in lane).
 
-- `card`: Distinct value not already on this board (and not `NaN`).
+- `card`: Distinct value not already on this board (not `nil` or `NaN`; `false` and `0` are valid).
 - `lane`: Lane belonging to this board.
 - `index`: Optional 1-based position.
 
-Raises `cui.Error` (`kanban.Board:add`) if showing, if `lane` belongs to another board, if `card` is `NaN` or already on the board, or when the board's card id space is exhausted.
+Raises `cui.Error` (`kanban.Board:add`) before mutating if showing, if `lane` belongs to another board, if `card` is `nil`, `NaN`, or already on the board, or when the board's card id space is exhausted.
 
 ### `Board:remove`
 

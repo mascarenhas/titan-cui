@@ -62,7 +62,7 @@ Clicking a sortable column header updates the table order automatically after `T
 
 ## Switch to a virtualized grid for large datasets
 
-When a table holds hundreds or thousands of rows, call `Table:grid` instead of `Table:show` on the same `views.Table<|T|>` and `views.Column<|T|>` descriptors. Only the rows currently scrolled into view run their `text`/`cell` callbacks, while selection, keyboard cursor, and Shift-click anchor follow each row value across sorts and `set_rows`:
+When a table holds hundreds or thousands of rows, call `Table:grid` instead of `Table:show` on the same `views.Table<|T|>` and `views.Column<|T|>` descriptors. Only the rows currently scrolled into view run their `text`/`cell` callbacks, while selection, keyboard cursor, and Shift-click anchor follow each row value across sorts and `set_rows` (reuse the same row record values across refreshes if you want selection and cursor to persist; `Table:set_cursor` scrolls into view even before the first `Table:grid`):
 
 ```titan module
 local cui = import "cui"
@@ -86,6 +86,39 @@ function draw_grid(ui: cui.Context, tbl: views.Table<|MetricRow|>, cols: const? 
     checkboxes = true,
   }
   return tbl:selection()
+end
+```
+
+Inside a `Column.cell` callback of `Table:grid`, the grid has already opened the current cell with `data.data_grid_cell`. To make a cell editable inline, call `data.data_grid_edit(ui, buffer)`—not `data.data_grid_cell_edit`, which opens a new cell and shifts later columns—and avoid calling `set_rows` or `sort_by` while an edit is in progress:
+
+```titan module
+local cui = import "cui"
+local data = import "cui.data"
+local views = import "cui.views"
+
+record ParamRow
+  const key: string
+  const note: cui.TextBuffer
+end
+
+local const EDIT_COLS: {views.Column<|ParamRow|>} = {
+  views.Column<|ParamRow|> {
+    title = "Parameter",
+    width = 160.0,
+    text = function (r: ParamRow): string return r.key end,
+  },
+  views.Column<|ParamRow|> {
+    title = "Note",
+    width = 240.0,
+    cell = function (ui: cui.Context, r: ParamRow)
+      const _ = data.data_grid_edit(ui, r.note)
+    end,
+  },
+}
+
+--- Render a two-column virtualized grid with inline editing in the second cell.
+function draw_editable_grid(ui: cui.Context, tbl: views.Table<|ParamRow|>): ParamRow?
+  return tbl:grid { ui = ui, id = "params-grid", columns = EDIT_COLS, height = cui.FILL }
 end
 ```
 

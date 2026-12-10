@@ -89,7 +89,7 @@ layout.column { ui = ui, pad = 24.0, body = function () controls.label(ui, "Insi
 
 The closure's returns are scope-specific (and may include values produced at `end_*`), and it skips the body when a conditional scope is closed. Prefer the pair with `defer` in hot loops (the pair avoids allocating the caller's closure, though the scope may grow internal storage) and whenever you need `break` or an outer `return`.
 
-A few CUI scopes whose begin and end calls do not share a plain `begin_x`/`x` wrapper expose a managed `*_with` closure form instead—such as `data.data_grid_with` and `data.tree_table_menu_with`. Like other closure scopes, they run `body` between CUI's begin and end calls, close the scope automatically on normal return or error, reject manual `end_*` calls inside `body` (`scope.mismatch`), and return the scope's results after closing.
+A few CUI scopes whose C begin function returns values needed inside the body (such as `first` and `last` for `data.data_grid_with`, or the target `node` for `data.tree_table_menu_with`) provide a managed `*_with` closure form alongside their pair and plain closure forms. Like other closure scopes, they pass those begin outputs to `body`, close the scope automatically on normal return or error, reject manual `end_*` calls inside `body` (`scope.mismatch`), and return the scope's results after closing.
 
 ## Strings and arrays
 

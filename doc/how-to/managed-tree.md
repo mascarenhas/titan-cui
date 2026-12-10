@@ -113,7 +113,7 @@ function show_tree(ui: cui.Context, tree: views.Tree<|Node|>, cols: const? {view
 end
 ```
 
-`ev.clicked` fires even when the user clicks the row that already holds the keyboard cursor, while `ev.cursor_moved` fires only when user input moves the cursor to a different item. Drops already update the tree and open the destination branch before `Tree:show` returns.
+`ev.clicked` fires even when the user clicks the row that already holds the keyboard cursor, while `ev.cursor_moved` fires only when user input moves the cursor to a different item (programmatic `set_open` and `set_cursor` never emit `cursor_moved`, and `reveal` scrolls the target into view even before the first `show`). Drops already update the tree and open the destination branch before `Tree:show` returns.
 
 ## Load branches lazily
 

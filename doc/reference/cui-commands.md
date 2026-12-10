@@ -66,7 +66,7 @@ Mark the palette open so the next `Palette:show` draws it.
 function Palette:close()
 ```
 
-Mark the palette closed.
+Mark the palette closed and reset its search query and highlight for the next `Palette:open`.
 
 ### `Palette:is_open`
 
@@ -84,7 +84,7 @@ Returns: `true` while open.
 function Palette:show(ui: cui.Context, id: string, mods: integer?, key: cui.Key?): boolean
 ```
 
-Open the palette when the shortcut `mods` + `key` is pressed (when both are provided), and draw it via `overlay.command_palette` inside `ui:id_scope(id, ...)` while open. Because CUI stores palette state under a fixed internal name within the active id scope, two distinct palettes must pass distinct `id` strings.
+Open the palette when the shortcut `mods` + `key` is pressed (when both are provided), and draw it via `overlay.command_palette` inside `ui:id_scope(id, ...)` while open. Because CUI stores palette state under a fixed internal name within the active id scope, two distinct palettes must pass distinct `id` strings. Closing the palette programmatically via `Palette:close` resets its search query and highlight before the next session opens.
 
 When the user chooses a command, `Palette:show` closes the palette first and then calls the command's `run` closure. Inside `run`, calling `add`, `clear`, `open`, or `close` is allowed (for example, to reopen a sub-menu palette on the next frame), while calling `show` recursively raises `cui.Error`.
 
