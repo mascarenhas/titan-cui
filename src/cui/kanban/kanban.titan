@@ -1,0 +1,5 @@
+--- A typed kanban board over `cui.planning`: the board owns its lanes and which card is in which.
+-- @module cui.kanban
+
+local cui = import "cui"
+local planning = import "cui.planning"

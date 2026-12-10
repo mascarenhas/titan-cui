@@ -1,0 +1,5 @@
+--- A command palette over `cui.overlay` whose commands carry their action.
+-- @module cui.commands
+
+local cui = import "cui"
+local overlay = import "cui.overlay"

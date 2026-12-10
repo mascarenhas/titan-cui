@@ -44,7 +44,7 @@ local KNOWN_OVERRIDE_KEYS = {
   -- marshalling (§4)
   helper = true, callbacks = true, callback_ops = true, extent = true, index = true, format_kind = true,
   state_types = true, nullable = true, nonnull = true, suppress_opts = true, rename = true, nil_on_false = true,
-  retention = true, names = true, docs = true, doc_names = true, scope_bounds = true,
+  retention = true, names = true, docs = true, doc_names = true, scope_bounds = true, closure_results = true,
 }
 
 -- Per-unit keys whose every entry must change something (§3.2).

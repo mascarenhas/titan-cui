@@ -1,0 +1,125 @@
+--- Typed models over `cui.data`: a managed tree, tables and grids with typed columns, and lists.
+-- Items are your own values; no node index, bit mask or parallel array appears in this module.
+-- @module cui.views
+
+local cui = import "cui"
+local data = import "cui.data"
+
+--- A column of a `Table`, a grid or a `Tree`.
+record Column<|T|>
+  --- Header text.
+  const title: string
+  --- The cell's text; for the first column of a `Tree`, the item's name.
+  const text: (function (T): string)?
+  --- Builds the cell's components instead of `text`.
+  const cell: (function (cui.Context, T))?
+  --- The name cell's icon in a `Tree` (`""` for none).
+  const icon: (function (T): string)?
+  --- Whether the first row sorts before the second, ascending; makes the header sortable.
+  const less: (function (T, T): boolean)?
+  --- Width in points (`Table:show`: fixed, default fill; grid and tree: initial, default 150).
+  const width: float?
+  --- One of `cui.TEXT_*`.
+  const align: cui.TextAlign?
+  --- Not resizable (grid and tree).
+  const fixed: boolean
+  --- Hide order when the grid or tree is too narrow; nil or 0 always shown.
+  const priority: integer?
+  --- The first header click sorts high to low.
+  const descending_first: boolean
+end
+
+-- What a model is doing: mutators check it.
+local const IDLE: integer = 0
+local const READING: integer = 1    -- a walk or a sort is calling application code
+local const SHOWING: integer = 2    -- between the start and the return of a show
+
+local function fail(operation: string, message: string)
+  raise cui.Error { operation = operation, message = message }
+end
+
+-- A private mutable copy of `items`; a hole raises.
+local function copy_of<|T|>(items: const? {T}, operation: string): {T}
+  const out: {T} = {}
+  for i = 1, #items do
+    const item? = items[i]
+    if item == nil then
+      fail(operation, "the Array has a hole at position " .. i)
+    else
+      out[i] = item
+    end
+  end
+  return out
+end
+
+-- Stable merge sort of `order` in place; `before(a, b)` says that a must come before b.
+-- `scratch` is working storage of any length. When `before` raises, `order` is unspecified:
+-- callers sort a staged copy.
+local function sort_order(order: {integer}, scratch: {integer}, before: function (integer, integer): boolean)
+  const n = #order
+  local src, dst = order, scratch
+  local flipped = false
+  local width = 1
+  while width < n do
+    local lo = 1
+    while lo <= n do
+      local mid = lo + width
+      local hi = lo + 2 * width
+      if mid > n + 1 then mid = n + 1 end
+      if hi > n + 1 then hi = n + 1 end
+      local i, j, k = lo, mid, lo
+      while i < mid and j < hi do
+        if before(src[j], src[i]) then
+          dst[k] = src[j]
+          j = j + 1
+        else
+          dst[k] = src[i]
+          i = i + 1
+        end
+        k = k + 1
+      end
+      while i < mid do
+        dst[k] = src[i]
+        i = i + 1
+        k = k + 1
+      end
+      while j < hi do
+        dst[k] = src[j]
+        j = j + 1
+        k = k + 1
+      end
+      lo = hi
+    end
+    src, dst = dst, src
+    flipped = not flipped
+    width = width * 2
+  end
+  if flipped then
+    for i = 1, n do order[i] = scratch[i] end
+  end
+end
+
+-- CUI's grid column descriptors for `columns`, reusing the records of `cols`.
+local function sync_grid_columns<|T|>(cols: {data.GridColumn}, columns: const? {Column<|T|>})
+  for c = #cols, #columns + 1, -1 do cols[c] = nil end
+  for c = 1, #columns do
+    const col = columns[c]
+    const have? = cols[c]
+    if have ~= nil then
+      have.title, have.width, have.align, have.sortable = col.title, col.width, col.align, col.less ~= nil
+      have.fixed, have.priority, have.descending_first = col.fixed, col.priority, col.descending_first
+    else
+      cols[c] = data.GridColumn { title = col.title, width = col.width, align = col.align, sortable = col.less ~= nil,
+                                  fixed = col.fixed, priority = col.priority, descending_first = col.descending_first }
+    end
+  end
+end
+
+-- The position of `column` in `columns`, or 0.
+local function column_index<|T|>(columns: const? {Column<|T|>}, column: Column<|T|>?): integer
+  if column == nil then return 0 end
+  for c = 1, #columns do
+    if columns[c] == column then return c end
+  end
+  return 0
+end

@@ -246,7 +246,7 @@
       "gen:ai": 17,
       "gen:charts": 17,
       "gen:controls": 65,
-      "gen:data": 90,
+      "gen:data": 91,
       "gen:devtools": 33,
       "gen:inputs": 43,
       "gen:instruments": 19,
@@ -274,7 +274,7 @@
       "excluded": 1
     },
     "symbols": {
-      "bound:both": 543,
+      "bound:both": 544,
       "bound:browser_only_c": 2,
       "bound:native_only_c": 37,
       "excluded": 30,
@@ -292,7 +292,7 @@
     "views": {
       "excluded": 30,
       "fixed_view": 3,
-      "gen": 315,
+      "gen": 316,
       "hand": 152,
       "private": 11,
       "scope": 58,
@@ -5073,7 +5073,11 @@
     "cui_data_grid_begin_ex": {
       "browser": true,
       "class": "bound",
-      "edges": ["shared: cui.data.begin_data_grid -> ffi", "shared: cui.data.data_grid -> ffi"],
+      "edges": [
+        "shared: cui.data.begin_data_grid -> ffi",
+        "shared: cui.data.data_grid -> ffi",
+        "shared: cui.data.data_grid_with -> ffi"
+      ],
       "kind": "gen",
       "module": "data",
       "native": true,
@@ -5120,6 +5124,7 @@
       "class": "bound",
       "edges": [
         "shared: cui.data.data_grid -> ffi",
+        "shared: cui.data.data_grid_with -> ffi",
         "shared: cui.data.end_data_grid -> ffi",
         "shared: cui.data.unwind_data_grid_end -> ffi"
       ],
@@ -9256,7 +9261,11 @@
     "cui_tree_table_menu_begin": {
       "browser": true,
       "class": "bound",
-      "edges": ["shared: cui.data.begin_tree_table_menu -> ffi", "shared: cui.data.tree_table_menu -> ffi"],
+      "edges": [
+        "shared: cui.data.begin_tree_table_menu -> ffi",
+        "shared: cui.data.tree_table_menu -> ffi",
+        "shared: cui.data.tree_table_menu_with -> ffi"
+      ],
       "kind": "gen",
       "module": "data",
       "native": true,
@@ -9268,6 +9277,7 @@
       "edges": [
         "shared: cui.data.end_tree_table_menu -> ffi",
         "shared: cui.data.tree_table_menu -> ffi",
+        "shared: cui.data.tree_table_menu_with -> ffi",
         "shared: cui.data.unwind_tree_table_menu_end -> ffi"
       ],
       "kind": "gen",
@@ -9288,6 +9298,15 @@
       "browser": true,
       "class": "bound",
       "edges": ["shared: cui.data.tree_table_row -> ffi"],
+      "kind": "gen",
+      "module": "data",
+      "native": true,
+      "status": "both"
+    },
+    "cui_tree_table_row_clicked": {
+      "browser": true,
+      "class": "bound",
+      "edges": ["shared: cui.data.tree_table_row_clicked -> ffi"],
       "kind": "gen",
       "module": "data",
       "native": true,
@@ -11191,10 +11210,10 @@
       "kind": "gen",
       "module": "cui.data",
       "paths": {
-        "browser": ["cui.data.begin_data_grid", "cui.data.data_grid"],
-        "native": ["cui.data.begin_data_grid", "cui.data.data_grid"]
+        "browser": ["cui.data.begin_data_grid", "cui.data.data_grid", "cui.data.data_grid_with"],
+        "native": ["cui.data.begin_data_grid", "cui.data.data_grid", "cui.data.data_grid_with"]
       },
-      "titan": ["cui.data.begin_data_grid", "cui.data.end_data_grid", "cui.data.data_grid"]
+      "titan": ["cui.data.begin_data_grid", "cui.data.end_data_grid", "cui.data.data_grid", "cui.data.data_grid_with"]
     },
     "cui_data_grid_cell": {
       "category": "data",
@@ -16368,10 +16387,25 @@
       "kind": "gen",
       "module": "cui.data",
       "paths": {
-        "browser": ["cui.data.begin_tree_table_menu", "cui.data.end_tree_table_menu", "cui.data.tree_table_menu"],
-        "native": ["cui.data.begin_tree_table_menu", "cui.data.end_tree_table_menu", "cui.data.tree_table_menu"]
+        "browser": [
+          "cui.data.begin_tree_table_menu",
+          "cui.data.end_tree_table_menu",
+          "cui.data.tree_table_menu",
+          "cui.data.tree_table_menu_with"
+        ],
+        "native": [
+          "cui.data.begin_tree_table_menu",
+          "cui.data.end_tree_table_menu",
+          "cui.data.tree_table_menu",
+          "cui.data.tree_table_menu_with"
+        ]
       },
-      "titan": ["cui.data.begin_tree_table_menu", "cui.data.end_tree_table_menu", "cui.data.tree_table_menu"]
+      "titan": [
+        "cui.data.begin_tree_table_menu",
+        "cui.data.end_tree_table_menu",
+        "cui.data.tree_table_menu",
+        "cui.data.tree_table_menu_with"
+      ]
     },
     "cui_tree_table_menu_begin": {
       "category": "data",
@@ -16407,6 +16441,16 @@
         "native": ["cui.data.tree_table_row"]
       },
       "titan": ["cui.data.tree_table_row"]
+    },
+    "cui_tree_table_row_clicked": {
+      "class": "gen",
+      "kind": "gen",
+      "module": "cui.data",
+      "paths": {
+        "browser": ["cui.data.tree_table_row_clicked"],
+        "native": ["cui.data.tree_table_row_clicked"]
+      },
+      "titan": ["cui.data.tree_table_row_clicked"]
     },
     "cui_treemap": {
       "category": "charts",

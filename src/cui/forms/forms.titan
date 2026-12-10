@@ -1,0 +1,9 @@
+--- Typed choices and forms over `cui.controls` and `cui.inputs`: one of a set of your own values
+-- behind a segmented control, radio group or select, and fields with labels, checks and a submit
+-- button over the cells and buffers of `cui`.
+-- @module cui.forms
+
+local cui = import "cui"
+local layout = import "cui.layout"
+local controls = import "cui.controls"
+local inputs = import "cui.inputs"

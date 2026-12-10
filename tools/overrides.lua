@@ -900,6 +900,12 @@ return {
     ["cui_data_grid_row.row"] = { family = "data_grid", bound = "row_count",
       cite = "cui_grid.c:304-335 (b->o.selected[row] and the cursor written for the row)" },
   },
+  -- 0.2.0, additive: families with a second closure form, `<name>_with`, whose body receives the
+  -- begin's results (everything `begin_<name>` returns after its admission)
+  closure_results = {
+    data_grid = { cite = "include/cui/cui.h:1549 (begin returns the visible range the body must build)" },
+    tree_table_menu = { cite = "src/cui_treetable.c:829 (*node = st->menu_node in begin)" },
+  },
   nullable = {
     ["cui_code_editor_find.query"] = true,   -- cui.h:1945 NULL closes the find bar
   },

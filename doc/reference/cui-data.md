@@ -747,6 +747,32 @@ Returns: `first` (1-based, `0` for none); `last`; `cursor` after the scope's end
 
 C: `cui_data_grid_begin_ex` (`cui.h`). Wrapper result allocations: none.
 
+### `data_grid_with`
+
+Returns a visible range for the current row count, even after the grid shrinks. The closure form of `begin_data_grid`/`end_data_grid`: `body` runs only when the scope opens. `body` receives what `begin_data_grid` returns after its admission, so a body can use them inside the managed scope.
+
+```titan signature
+function data_grid_with(ui: cui.Context, id: string, columns: {GridColumn}, row_count: integer,
+                        body: function(integer, integer), width: cui.Size?, height: cui.Size?, row_height: float?,
+                        selected: {boolean}?, sort: TableSort?, striped: boolean, cursor: integer?,
+                        hide_checkboxes: boolean, anchor: integer?): (boolean, integer, integer, integer, integer)
+```
+
+- `body`: builds the scope's content; it receives `first` (1-based, `0` for none), then `last`
+- `width`: default fill
+- `height`: default fill
+- `row_height`: default 40
+- `selected`: one bool per row; adds a checkbox column; edited in place
+- `sort`: optional; a click on a sortable header updates it and the header shows its arrow. Sort the rows yourself; updated in place
+- `striped`: Shades every other row.
+- `cursor`: the keyboard row, optional; setting it scrolls that row into view; 1-based, `0` for none
+- `hide_checkboxes`: with selected: rows still select (click, Shift, Ctrl) but no checkbox column
+- `anchor`: the row Shift ranges start from, optional (in and out like cursor); 1-based, `0` for none
+
+Returns: `first` (1-based, `0` for none); `last`; `cursor` after the scope's end (1-based, `0` for none); `0` when `cursor` is omitted; `anchor` after the scope's end (1-based, `0` for none); `0` when `anchor` is omitted.
+
+C: `cui_data_grid_begin_ex` (`cui.h`). Wrapper result allocations: none.
+
 ### `data_grid_cell`
 
 next cell; put components inside
@@ -1956,6 +1982,22 @@ Returns: the updated `node` (1-based, `0` for none).
 
 C: `cui_tree_table_menu_begin` (`cui.h`). Wrapper result allocations: none.
 
+### `tree_table_menu_with`
+
+The context menu of table `id` (after data.end_tree_table): true while it is open, with the node it was opened for in `node`; fill it with overlay.menu_item and friends, then call data.end_tree_table_menu. The closure form of `begin_tree_table_menu`/`end_tree_table_menu`: `body` runs only when the scope opens. `body` receives what `begin_tree_table_menu` returns after its admission, so a body can use them inside the managed scope.
+
+```titan signature
+function tree_table_menu_with(ui: cui.Context, id: string, body: function(integer),
+                              node: integer?): (boolean, integer)
+```
+
+- `body`: builds the scope's content; it receives the updated `node` (1-based, `0` for none)
+- `node`: 1-based, `0` for none
+
+Returns: the updated `node` (1-based, `0` for none).
+
+C: `cui_tree_table_menu_begin` (`cui.h`). Wrapper result allocations: none.
+
 ### `tree_table_name`
 
 The first cell: indentation, guides, the chevron, an icon and the name (cut short with a tooltip of the whole name when it does not fit).
@@ -1977,3 +2019,13 @@ function tree_table_row(ui: cui.Context): integer
 Returns: the node of the next row in view (1-based), or `0` when there are no more.
 
 C: `cui_tree_table_row` (`cui.h`). Wrapper result allocations: none.
+
+### `tree_table_row_clicked`
+
+the current row was clicked this frame, with or without modifier keys
+
+```titan signature
+function tree_table_row_clicked(ui: cui.Context): boolean
+```
+
+C: `cui_tree_table_row_clicked` (`cui.h`). Wrapper result allocations: none.
