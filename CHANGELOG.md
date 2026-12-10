@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-10)
 
 Sharing the GPU context with another renderer, and CUI overlays over host
 OpenGL contexts natively. Strictly additive: every `0.2.0` declaration is kept.
