@@ -1509,7 +1509,8 @@ function emit.plain_function(ctx, p, here)
   body[#body + 1] = call_line(b)
   append(body, b.post)
   if b.adapter then
-    if b.helper then body[#body + 1] = "  cui.helper_rethrow(op)" else body[#body + 1] = "  cui.rethrow(ui)" end
+    -- the last step after copy-back: an abandoned Hud's context may be freed in it
+    if b.helper then body[#body + 1] = "  cui.helper_rethrow(op)" else body[#body + 1] = "  cui.host_end(ui)" end
   end
   local rl = return_line(rets)
   if ctx.ov.nil_on_false and ctx.ov.nil_on_false[p.sym] then
@@ -1914,10 +1915,19 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   out[#out + 1] = ind .. ecall:gsub("^const re = ", "re = ")
   out[#out + 1] = ind .. "cui.scope_ended(ui, ended)"
   append(out, end_body("ended", ind, true))
+  -- scope_finish comes last: an abandoned Hud's context may be freed in it, so the end payload
+  -- (which may read C's frame memory through `re`) is built first. A scope that may not open
+  -- builds it after, from C's scalar result or its zero value: no C memory.
+  if not if_true then
+    for _, l in ipairs(be.post) do out[#out + 1] = rename(l) end
+  elseif #be.post > 0 and ctx.m.structs[ret_t] then
+    ctx.errs.add("cui.%s.%s: an if_true scope's end payload cannot read a C struct after scope_finish", here, cname)
+  end
   out[#out + 1] = ind .. "cui.scope_finish(ui, ended, op)"
-  if if_true then out[#out + 1] = "  end" end
-  -- the end payload reads only C's result (`re`), released or not
-  for _, l in ipairs(be.post) do out[#out + 1] = rename(l) end
+  if if_true then
+    out[#out + 1] = "  end"
+    for _, l in ipairs(be.post) do out[#out + 1] = rename(l) end
+  end
   local exprs = {}
   for _, r in ipairs(brets) do exprs[#exprs + 1] = r.expr end
   for _, r in ipairs(erets) do exprs[#exprs + 1] = rename(r.expr) end

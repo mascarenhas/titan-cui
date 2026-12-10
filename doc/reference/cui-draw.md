@@ -74,6 +74,8 @@ function Image:close()
 
 Release the texture (idempotent). It is destroyed once no frame can draw it any more: an image closed during a frame is still drawn by that frame's paint functions, and destroyed when the next frame begins (or the context closes).
 
+`close` itself only queues the texture and makes no GPU call, so it is also legal while another renderer holds the context (`ui:gl_acquire`): the texture is never deleted under the holder, because it is deleted when the next frame begins and a frame does not begin while the context is held (`gl.busy`).
+
 ### `create_target`
 
 ```titan signature
@@ -94,7 +96,7 @@ function gl_loader(ui: cui.Context): foreign function (const *char): *void
 
 Native only. The loader `ui`'s OpenGL renderer resolved its functions with (`loader("glClear")`, NULL for an unknown name): what another renderer resolves its own OpenGL functions with. A raw, borrowed capability that knows nothing of epochs or tickets: call what it resolves only on the Task that builds `ui`'s frames, only while holding a ticket of `ui:gl_acquire`, and only while `ui:gl_epoch()` is the epoch you saw.
 
-Raises: `gl.unavailable` under the software renderer or after close.
+Raises: `context.closed` after the Context was closed; `gl.unavailable` under the software renderer or once the context has nothing to share (`ui:gl_epoch()` is 0, such as after `Hud:abandon`).
 
 ### `gl_texture_name`
 
@@ -124,7 +126,7 @@ function gl_context(ui: cui.Context): value
 
 Browser only. The `WebGL2RenderingContext` `ui` draws with, a borrowed `browser.BrowserHandle` typed `value`: never close it. Like `gl_loader`, a raw capability that knows nothing of epochs or tickets. Its calls are whatever the page granted for the context: CUI's own grants (`cui-webgl.bindings.mjs`) cover only CUI's calls, so a renderer composes the grants for its own (titan-gpu ships them).
 
-Raises: `gl.unavailable` under the Canvas 2D presenter or after close.
+Raises: `context.closed` after the Context was closed; `gl.unavailable` under the Canvas 2D presenter.
 
 ### `CanvasResult`
 

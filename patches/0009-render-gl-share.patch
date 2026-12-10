@@ -1,4 +1,4 @@
-From 2976234b3cb34fcd001d0fcf44b13524bbe84599 Mon Sep 17 00:00:00 2001
+From 57adacc04e79f1772571c14091f16a23a4f7eb66 Mon Sep 17 00:00:00 2001
 From: titan-cui <titan-cui@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 12:00:00 -0500
 Subject: [PATCH 9/9] OpenGL renderer: share the context, abandon it, clean
@@ -10,12 +10,16 @@ textures (NULL for another renderer), cui_gl_loader_of the loader it was
 created with, and cui_gl_texture_name the OpenGL name of a texture it made,
 which the host attaches to a framebuffer of its own. The id is compared as
 an id before it is narrowed to a slot, so no id outside the table reaches
-it; the render loop and the texture functions use the same check.
+it; the render loop and the texture functions use the same check. An id
+names a slot, which a later texture reuses once its own was destroyed, so
+the host asks only for a texture it has not destroyed.
 
 cui_gl_abandon is for a context that is gone or will never be current again:
 from then on the renderer makes no OpenGL call, cui_destroy and
 cui_gl_destroy only free memory, and the three functions above return NULL
-and 0.
+and 0. A cui_app abandons its own renderer when its window system
+connection is lost, so neither cui_app_destroy nor a renderer sharing the
+context makes an OpenGL call on a context that went with the connection.
 
 Texture uploads now unbind the pixel unpack buffer and reset the unpack
 skips and alignment, cui_gl_read_pixels unbinds the pack buffer and resets
@@ -29,25 +33,26 @@ dirty pixel store, and no call at all once abandoned.
 ---
  CHANGELOG.md               |   1 +
  docs/integration.md        |  14 +++
- include/cui/cui_render.h   |  20 +++-
+ include/cui/cui_render.h   |  23 ++++-
+ src/platform/cui_app.c     |   3 +
  src/render/cui_render_gl.c |  85 ++++++++++++----
  tests/test_main.c          | 199 +++++++++++++++++++++++++++++++++++++
- 5 files changed, 301 insertions(+), 18 deletions(-)
+ 6 files changed, 307 insertions(+), 18 deletions(-)
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index c636a42..713f210 100644
+index c636a42..04d8b1e 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -6,6 +6,7 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
  
  ### Added
  
-+- **Sharing the OpenGL context with another renderer**: `cui_gl_of(ui)` is the OpenGL renderer that makes a context's textures, `cui_gl_loader_of` the loader it was created with, and `cui_gl_texture_name` the OpenGL name of a texture it made, so a renderer of your own can draw into an image CUI shows (attach it to your framebuffer) without copying pixels. `cui_gl_abandon` is for a context that is gone: from then on the renderer makes no OpenGL call and `cui_gl_destroy` only frees memory. Texture uploads and `cui_gl_read_pixels` now set the pixel store state they rely on first (no pixel buffer bound, no row length or skips, byte alignment), and a clear is no longer clipped by a scissor the host left on. See [Integration](docs/integration.md#opengl).
++- **Sharing the OpenGL context with another renderer**: `cui_gl_of(ui)` is the OpenGL renderer that makes a context's textures, `cui_gl_loader_of` the loader it was created with, and `cui_gl_texture_name` the OpenGL name of a texture it made, so a renderer of your own can draw into an image CUI shows (attach it to your framebuffer) without copying pixels. `cui_gl_abandon` is for a context that is gone: from then on the renderer makes no OpenGL call and `cui_gl_destroy` only frees memory; a `cui_app` abandons its own when its window system connection is lost. Texture uploads and `cui_gl_read_pixels` now set the pixel store state they rely on first (no pixel buffer bound, no row length or skips, byte alignment), and a clear is no longer clipped by a scissor the host left on. See [Integration](docs/integration.md#opengl).
  - `cui_tree_table_row_clicked` says whether the row `cui_tree_table_row` just returned was clicked this frame, with or without modifier keys, also when that row already has the cursor, which a click then leaves unchanged. See [Tree table](docs/components-more.md#tree-table-and-path-bar).
  - `cui_gl_shader_source(stage, es)` hands out the OpenGL renderer's shader sources, each the whole text `cui_gl_create` compiles in one static string, with the OpenGL ES 3 / WebGL 2 or OpenGL 3.3 lines once at the top, for a renderer of the same draw data in another place (WebGL 2 through JavaScript, an engine of its own). See [cui_render.h](include/cui/cui_render.h).
  - **The window backend chosen at run time**: `-DCUI_PLATFORM=linux` (Linux and the BSDs) builds the Wayland, X11 and headless backends into one library; `cui_app_desc.backend` or `CUI_BACKEND` names one, else the app takes the first that opens a window of Wayland, X11 and headless and says on stderr why it passed one over. The window systems' libraries are opened with `dlopen` when a backend is tried, never linked, so one program runs with or without them and links only `libdl`, `libm` and the thread library. A backend whose window cannot open leaves nothing behind for the next, and `follow_system_theme` asks the system again once the backend is known. See [Platforms](docs/platform.md).
 diff --git a/docs/integration.md b/docs/integration.md
-index 73d0169..8220d97 100644
+index 73d0169..0a44b57 100644
 --- a/docs/integration.md
 +++ b/docs/integration.md
 @@ -142,6 +142,20 @@ The SDL2 and GLFW backends are complete `cui_app` implementations (`-DCUI_PLATFO
@@ -56,7 +61,7 @@ index 73d0169..8220d97 100644
  
 +Uploads and `cui_gl_read_pixels` set the pixel store state they rely on (no pixel unpack or pack buffer bound, alignment 1, no row length, no skipped rows or pixels) before they move pixels, whatever your renderer left set.
 +
-+**Sharing the context with a renderer of your own.** `cui_gl_of(ui)` returns the OpenGL renderer that makes `ui`'s textures (NULL when another renderer does), and `cui_gl_loader_of` the loader it was created with. `cui_gl_texture_name(gl, tex)` is the OpenGL name of a texture it made with `cui_image_create` (create one with `rgba = NULL` for a render target): attach it to a framebuffer of yours, draw into it, and show it with `cui_image` like any other image. It stays the renderer's: never delete it; `cui_image_destroy` does. A framebuffer's first row is the bottom of the picture, so show it with the image's v coordinates flipped.
++**Sharing the context with a renderer of your own.** `cui_gl_of(ui)` returns the OpenGL renderer that makes `ui`'s textures (NULL when another renderer does), and `cui_gl_loader_of` the loader it was created with. `cui_gl_texture_name(gl, tex)` is the OpenGL name of a texture it made with `cui_image_create` (create one with `rgba = NULL` for a render target): attach it to a framebuffer of yours, draw into it, and show it with `cui_image` like any other image. It stays the renderer's: never delete it; `cui_image_destroy` does. Ask only for a texture you have not destroyed: a later `cui_image_create` may reuse a destroyed texture's id, which then names the new texture. A framebuffer's first row is the bottom of the picture, so show it with the image's v coordinates flipped.
 +
 +```c
 +cui_texture target = cui_image_create(ui, w, h, NULL);
@@ -66,13 +71,13 @@ index 73d0169..8220d97 100644
 +/* ... draw the scene, bind framebuffer 0 again ... */
 +```
 +
-+When the context is gone before the UI (the window closed, or it will never be current again), call `cui_gl_abandon(gl)` first: the renderer then makes no OpenGL call at all, `cui_destroy` and `cui_gl_destroy` only free memory, and `cui_gl_of`, `cui_gl_loader_of` and `cui_gl_texture_name` return NULL and 0.
++When the context is gone before the UI (the window closed, or it will never be current again), call `cui_gl_abandon(gl)` first: the renderer then makes no OpenGL call at all, `cui_destroy` and `cui_gl_destroy` only free memory, and `cui_gl_of`, `cui_gl_loader_of` and `cui_gl_texture_name` return NULL and 0. A `cui_app` does this itself when its window system connection is lost.
 +
  ### Software
  
  ```c
 diff --git a/include/cui/cui_render.h b/include/cui/cui_render.h
-index 9f38ed5..cf533b7 100644
+index 9f38ed5..e85db5f 100644
 --- a/include/cui/cui_render.h
 +++ b/include/cui/cui_render.h
 @@ -66,7 +66,9 @@ CUI_API cui_renderer_iface cui_gl_iface(cui_gl_renderer *r);
@@ -86,7 +91,7 @@ index 9f38ed5..cf533b7 100644
  CUI_API void cui_gl_read_pixels(cui_gl_renderer *r, int width, int height, void *rgba);
  /* True when the OpenGL driver draws on the CPU (Mesa llvmpipe, SwiftShader and the
   * like, as in virtual machines and remote sessions). CUI's own software renderer,
-@@ -80,6 +82,22 @@ CUI_API bool cui_gl_is_software(const cui_gl_renderer *r);
+@@ -80,6 +82,25 @@ CUI_API bool cui_gl_is_software(const cui_gl_renderer *r);
   * a_uv, a_local, a_half, a_radii, a_params, a_color, a_bcolor (the fields of cui_vertex), and
   * the uniforms are u_viewport (pixels) and u_tex (texture unit 0). */
  CUI_API const char *cui_gl_shader_source(int stage, bool es);
@@ -95,19 +100,36 @@ index 9f38ed5..cf533b7 100644
 + *   cui_gl_of: the OpenGL renderer that makes ui's textures; NULL when another renderer does,
 + *     or once that renderer was abandoned.
 + *   cui_gl_loader_of: the loader it was created with (NULL once abandoned).
-+ *   cui_gl_texture_name: the OpenGL name of a texture it made (cui_image_create); 0 for any
-+ *     other id, a destroyed texture, or once abandoned. The texture stays the renderer's: the
-+ *     other renderer may attach it to a framebuffer of its own and draw into it or sample it,
-+ *     and never deletes it.
++ *   cui_gl_texture_name: the OpenGL name of a live texture it made (cui_image_create); 0 for
++ *     an id outside its table, an empty slot, or once abandoned. Ask only for an image you
++ *     have not destroyed: an id names a slot, and a texture made after cui_image_destroy may
++ *     reuse it, so a destroyed id gives 0 only until then and the new texture's name after.
++ *     The texture stays the renderer's: the other renderer may attach it to a framebuffer of
++ *     its own and draw into it or sample it, and never deletes it.
 + *   cui_gl_abandon: the context is gone, or not current and never will be again. From then on
 + *     the renderer makes no OpenGL call: its texture functions and cui_gl_render do nothing,
-+ *     cui_gl_read_pixels leaves rgba as it was, and cui_gl_destroy only frees memory. */
++ *     cui_gl_read_pixels leaves rgba as it was, and cui_gl_destroy only frees memory. A
++ *     cui_app abandons its own renderer when its window system connection is lost. */
 +CUI_API cui_gl_renderer *cui_gl_of(cui_ctx *ui);
 +CUI_API cui_gl_loader cui_gl_loader_of(const cui_gl_renderer *r);
 +CUI_API unsigned int cui_gl_texture_name(const cui_gl_renderer *r, cui_texture tex);
 +CUI_API void cui_gl_abandon(cui_gl_renderer *r);
  
  /* ---- Direct3D 12, Vulkan and Metal (built with CUI_D3D12, CUI_VULKAN, CUI_METAL) ---- */
+ 
+diff --git a/src/platform/cui_app.c b/src/platform/cui_app.c
+index c5ecc23..595a1d2 100644
+--- a/src/platform/cui_app.c
++++ b/src/platform/cui_app.c
+@@ -40,6 +40,9 @@ int cui__app_lost(cui_app *app, const char *why) {
+     if (!app->lost) cui__app_set_error("%s: %s", cui__plat_name(), why);
+     app->lost = true;
+     app->running = false;
++    /* the OpenGL context went with the connection: from here on the renderer makes no OpenGL
++     * call (cui_app_destroy only frees its memory) and cui_gl_of(ui) is NULL */
++    if (app->gl) cui_gl_abandon(app->gl);
+     return -1;
+ }
  
 diff --git a/src/render/cui_render_gl.c b/src/render/cui_render_gl.c
 index d92aca6..6972db1 100644

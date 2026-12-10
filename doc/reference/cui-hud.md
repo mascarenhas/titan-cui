@@ -103,6 +103,8 @@ function Hud:render()
 
 Draw the last ended frame into the whole framebuffer bound for drawing: the viewport is (0, 0, `render_size()`), with its origin at the framebuffer's bottom-left corner. One pass, no clear. Repeat it after every host redraw until the next `begin_frame`. To put the overlay in a part of a window, give it a framebuffer of that size and composite it yourself.
 
+If the host presents a framebuffer other than 0 and another renderer sharing the context (such as titan-gpu) has run an offscreen pass, a factory or a readback since the host bound it, bind the host's framebuffer again before `render`: those calls leave framebuffer 0 bound (titan-gpu's ownership and state guide lists what its calls leave behind).
+
 Raises: `frame.none` before the first `end_frame` or while a frame is open; `gl.busy`; `callback.reentry`; `hud.closed`.
 
 ### `Hud:close`
@@ -121,7 +123,7 @@ Raises: `frame.scope` inside a closure scope body; `gl.busy`; `callback.reentry`
 function Hud:abandon()
 ```
 
-Close the Hud (idempotent) when its context is gone or will never be current again (the window was destroyed, the context was lost). It makes **no OpenGL call**, because the context's objects went or go with the context, and it frees all of the Hud's memory. It is legal in any state, with a frame open, inside the Hud's own callbacks and while another renderer holds the context. In those cases it stops every OpenGL call at once (`h:ui():gl_epoch()` becomes 0) and frees the memory when the callback, frame or holder is done. A Hud dropped without `close` is freed the same way, also without an OpenGL call.
+Close the Hud (idempotent) when its context is gone or will never be current again (the window was destroyed, the context was lost). It makes **no OpenGL call**, because the context's objects went or go with the context, and it frees all of the Hud's memory. It is legal in any state, with a frame open, inside the Hud's own callbacks, inside a scope body and while another renderer holds the context. In those cases it stops every OpenGL call at once (`h:ui():gl_epoch()` becomes 0) and frees the memory, closing `h:ui()`, as soon as the last of them is done: when the call that ran the callback returns, when the outermost scope ends (a box returns, or its body's error unwinds it), or at `gl_release`. A Hud dropped without `close` is freed the same way, also without an OpenGL call.
 
 ### `Hud:is_closed`
 

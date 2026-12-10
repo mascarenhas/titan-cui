@@ -106,6 +106,13 @@ local function teardown_safe(ui: Context): boolean
     and ui.scope_depth == 0 and not gl_held(ui)
 end
 
+-- The last step of a host operation that published `ui`, after its last use of the native
+-- context: a pending teardown (glshare.*.titan), then `rethrow`.
+local function host_end(ui: Context)
+  settle_teardown(ui)
+  rethrow(ui)
+end
+
 --- Mark `kind` running on `ui`; returns the previous kind for `leave_callback`.
 local function enter_callback(ui: Context, kind: integer): integer
   const prev = ui.callback

@@ -35,8 +35,9 @@
 #   make doc-check               every titan code block in the docs and the skill type-checks
 #   make size-report [RECORD=1]  provider and example sizes against tools/size_budget.lua (after
 #                                build and examples; missing baselines fail, RECORD=1 writes them);
-#                                size-report-browser: the browser provider's cui.a (production: gzip
-#                                -9 ceiling) and every example program's .wasm (after browser-examples)
+#                                size-report-browser: the browser provider's cui.a (production: the
+#                                release's gzip -9 budget, 12,012,233 bytes for 0.3.0, under the 12
+#                                MiB ceiling) and every example program's .wasm (after browser-examples)
 #   make self-test               build script, package-smoke preflight, JavaScript bindings and
 #                                component generator (golden) checks (no SDK needed)
 #

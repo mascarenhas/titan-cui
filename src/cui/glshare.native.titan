@@ -1,12 +1,48 @@
--- Contributor of `cui` (native): the epoch of the OpenGL context a Context shares with another
--- renderer (`Context:gl_acquire`, `gl_release` and `gl_owns_errors` are in context.titan).
+-- Contributor of `cui` (native): the state of a Context's GPU context sharing and the epoch of
+-- the OpenGL context it shares with another renderer (`Context:gl_acquire`, `gl_release` and
+-- `gl_owns_errors` are in context.titan), and the deferred free of an abandoned Hud (cui.hud).
+
+local record GlShare
+  ticket: integer          -- 0: free
+  holder: string
+  bound: boolean           -- an App's: acquire only on `task`; owns its GL errors
+  task: value              -- the coroutine building the App's frames
+  after: (function())?     -- an abandoned Hud's free, once nothing is under way
+end
+
+local function share_of(ui: Context): GlShare
+  const s = ui.gl
+  if s ~= nil then return s as GlShare end
+  const made = GlShare { ticket = 0, holder = "", bound = false, task = nil, after = nil }
+  ui.gl = made
+  return made
+end
 
 --- The generation of the GPU context's objects; 0 when there is none to share now.
 function Context:gl_epoch(): integer
   const raw = self.raw
   if raw == nil or ffi.cui_gl_of(raw) == nil then return 0 end
-  -- A native context never loses its objects while it lives: the Context's own serial, which
-  -- no other Context, presenter generation or ticket ever had, names the one generation.
+  -- A native context keeps its objects until it closes, or its display connection is lost
+  -- (then the renderer is abandoned and cui_gl_of is NULL for good): the Context's own serial,
+  -- which no other Context, presenter generation or ticket ever had, names the one generation.
   const serial: integer = self.dispatch.serial
   return serial
+end
+
+-- Run `after` (it must not raise) once nothing is under way on `ui`: see settle_teardown.
+local function defer_teardown(ui: Context, after: function())
+  share_of(ui).after = after
+end
+
+-- Runs the pending teardown once `teardown_safe`. Called where the last thing under way can
+-- end, after the caller's last use of the native context: `gl_release`, the outermost
+-- `scope_finish`, a closure body that raised, `host_end`. Never raises.
+local function settle_teardown(ui: Context)
+  const v = ui.gl
+  if v == nil then return end
+  const s = v as GlShare
+  const after? = s.after
+  if after == nil or not teardown_safe(ui) then return end
+  s.after = nil
+  do after() catch end
 end

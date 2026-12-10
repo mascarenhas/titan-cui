@@ -6,6 +6,7 @@
 local cui = import "cui"
 local hud = import "cui.hud"
 local draw = import "cui.draw"
+local layout = import "cui.layout"
 local gc = import "gc"
 local os = import "os"
 local strings = import "string"
@@ -83,16 +84,25 @@ local function guards(gles: boolean)
   const h = hud_with_frame()
   defer h:close()
   const ui = h:ui()
+  const img = draw.create_image(ui, 2, 2, strings.rep("\255\255\255\255", 4))
+  const name = draw.gl_texture_name(img)
   -- Another renderer holds the context: the Hud keeps off it.
   const _, ticket = ui:gl_acquire("scene")
   off.expect_error("gl.busy", function () h:render() end)
   off.expect_error("gl.busy", function () h:begin_frame(W * 1.0, H * 1.0, 1.0, 0.0) end)
   off.expect_error("gl.busy", function () h:close() end)
+  -- Closing an Image only queues its texture: no OpenGL call while held, nor at the release.
+  const before: integer = ffi.gl_host_calls()
+  img:close()
+  test.assert(img:is_closed() and ffi.gl_host_calls() == before, "Image:close while held makes no OpenGL call")
   ui:gl_release(ticket)
+  test.assert(ffi.gl_host_calls() == before, "nor does the release")
+  test.assert(ffi.gl_test_is_texture(ffi.gl_host_proc, name) == 1, "the texture waits for the next frame")
   h:render()
   -- Never from inside its own callbacks.
   local render_inside, close_inside = "<not run>", "<not run>"
   h:begin_frame(W * 1.0, H * 1.0, 1.0, 1.0 / 60.0)
+  test.assert(ffi.gl_test_is_texture(ffi.gl_host_proc, name) == 0, "the next begin_frame deletes the closed Image")
   draw.canvas(ui, "reentry", cui.px(20.0), cui.px(20.0), function (_d: draw.DrawList, _w: float, _h: float)
     render_inside = operation_of(function () h:render() end)
     close_inside = operation_of(function () h:close() end)
@@ -157,6 +167,51 @@ local function teardowns(gles: boolean)
   test.assert(ffi.gl_host_take_error() == 0, "no GL error")
 end
 
+-- abandon while a scope, a body that raises or an input hook is under way: disarmed at once
+-- and freed, without an OpenGL call, as soon as the last of them ends.
+local function abandon_under_way(gles: boolean)
+  -- Nested boxes: the inner one returns into the open outer one, which frees on return.
+  const boxed = hud_with_frame()
+  const bui = boxed:ui()
+  boxed:begin_frame(W * 1.0, H * 1.0, 1.0, 1.0 / 60.0)
+  local before: integer = ffi.gl_host_calls()
+  local waited = false
+  layout.box(bui, function ()
+    layout.box(bui, function () boxed:abandon() end)
+    waited = boxed:is_closed() and bui:gl_epoch() == 0 and not bui:is_closed()
+  end)
+  test.assert(waited, "disarmed in the inner box, the Context waits for the outer one")
+  test.assert(boxed:is_closed() and bui:gl_epoch() == 0 and bui:is_closed(), "freed when the outer box returned")
+  test.assert(ffi.gl_host_calls() == before, "abandon in a box makes no OpenGL call")
+  off.expect_error("hud.closed", function () boxed:end_frame() end)
+  -- A body that raises after abandon: freed while its error propagates.
+  const raising = hud_with_frame()
+  const rui = raising:ui()
+  raising:begin_frame(W * 1.0, H * 1.0, 1.0, 1.0 / 60.0)
+  before = ffi.gl_host_calls()
+  const raised = operation_of(function ()
+    layout.box(rui, function ()
+      raising:abandon()
+      raise "after abandon"
+    end)
+  end)
+  test.assert(raised == "after abandon", "the body's error propagates (got " .. raised .. ")")
+  test.assert(rui:is_closed(), "freed when the box unwound")
+  test.assert(ffi.gl_host_calls() == before, "abandon in a raising box makes no OpenGL call")
+  -- An input hook: freed when the input call returns.
+  const hooked = hud_with_frame()
+  const iui = hooked:ui()
+  iui:set_input_hook(function (_: cui.InputEvent): boolean
+    hooked:abandon()
+    return false
+  end)
+  before = ffi.gl_host_calls()
+  iui:input_mouse_move(1.0, 1.0)
+  test.assert(hooked:is_closed() and iui:is_closed(), "freed when the input call returned")
+  test.assert(ffi.gl_host_calls() == before, "abandon in an input hook makes no OpenGL call")
+  test.assert(ffi.gl_host_take_error() == 0, "no GL error")
+end
+
 local function drop(probe: {value: value})
   probe["hud"] = hud_with_frame()
 end
@@ -178,6 +233,7 @@ local function suite(gles: boolean)
   render_and_errors(gles)
   guards(gles)
   teardowns(gles)
+  abandon_under_way(gles)
   dropped(gles)
 end
 

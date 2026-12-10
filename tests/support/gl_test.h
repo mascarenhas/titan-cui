@@ -28,6 +28,7 @@ typedef void (*gl_test_v_iiii)(int, int, int, int);
 typedef void (*gl_test_v_ffff)(float, float, float, float);
 typedef void (*gl_test_v_eeeui)(unsigned, unsigned, unsigned, unsigned, int);
 typedef unsigned (*gl_test_u_e)(unsigned);
+typedef unsigned char (*gl_test_b_u)(unsigned);
 
 #define GL_TEST_FN(type, name) type name = (type)loader("gl" #name)
 
@@ -98,6 +99,12 @@ static inline void gl_test_clean(gl_test_loader loader, unsigned buf) {
     BindBuffer(0x88EB, 0);
     BindBuffer(0x88EC, 0);
     DeleteBuffers(1, &buf);
+}
+
+/* 1 while `tex` names a texture (glIsTexture), 0 once it was deleted. */
+static inline int gl_test_is_texture(gl_test_loader loader, unsigned tex) {
+    GL_TEST_FN(gl_test_b_u, IsTexture);
+    return IsTexture(tex) ? 1 : 0;
 }
 
 /* ---- a host-owned context (surfaceless EGL) ---- */

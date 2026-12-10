@@ -161,7 +161,7 @@ function dot_chart(ui: cui.Context, id: string, series: {DotSeries}, count: inte
   else
     res = dot_chart_result_of_c(r)
   end
-  cui.rethrow(ui)
+  cui.host_end(ui)
   return res
 end
 
@@ -231,6 +231,6 @@ function event_track(ui: cui.Context, id: string, times: {float}, capacity: inte
   else
     res = event_track_result_of_c(r)
   end
-  cui.rethrow(ui)
+  cui.host_end(ui)
   return res, selected_r
 end

@@ -2353,7 +2353,7 @@ function file_browser(ui: cui.Context, id: string, path: cui.TextBuffer, width: 
   else
     res = file_browser_result_of_c(r)
   end
-  cui.rethrow(ui)
+  cui.host_end(ui)
   return res
 end
 
@@ -2403,7 +2403,7 @@ function file_picker(ui: cui.Context, id: string, out: cui.TextBuffer, open: boo
   const r = cui.call_cui_file_picker_ex(ui, raw, cui.cstr(raw, op, id), open_p, out_p, out:c_cap(), o)
   const open_r: boolean = open_p[0]
   out:after_lease()
-  cui.rethrow(ui)
+  cui.host_end(ui)
   return r, open_r
 end
 
@@ -4006,7 +4006,6 @@ function tree_table(ui: cui.Context, id: string, columns: {GridColumn}, nodes: {
   const keep = ended.targets[1] as TreeTableKeep
   if cui.scope_borrowed(ended, 1) ~= nil then for k = 1, #keep.nodes do fill_tree_node(keep.nodes[k], keep.nodes_c[k - 1]) end end
   if keep.cursor_p ~= nil then cursor_r = keep.cursor_p[0] + 1 end
-  cui.scope_finish(ui, ended, op)
   local res: TreeTableEvents
   if into ~= nil then
     fill_tree_table_events(into, re)
@@ -4014,6 +4013,7 @@ function tree_table(ui: cui.Context, id: string, columns: {GridColumn}, nodes: {
   else
     res = tree_table_events_of_c(re)
   end
+  cui.scope_finish(ui, ended, op)
   return res, cursor_r
 end
 

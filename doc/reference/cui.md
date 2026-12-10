@@ -826,7 +826,7 @@ Ask for a frame within `seconds` even without input. On a window's context it ma
 function Context:gl_epoch(): integer
 ```
 
-The generation of the GPU context the Context draws with, for another renderer that shares it (titan-gpu, your own OpenGL or WebGL2 code; see [sharing the GPU context](cui-draw.md#sharing-the-gpu-context)). It is positive while there is a context to share: a window's OpenGL context (`app:ui()`), the browser App's WebGL2 context, a Hud's host context. It is 0 when there is none: the software renderer, the Canvas 2D presenter, an offscreen context, a lost WebGL2 context, an abandoned Hud, a closed App or Hud.
+The generation of the GPU context the Context draws with, for another renderer that shares it (titan-gpu, your own OpenGL or WebGL2 code; see [sharing the GPU context](cui-draw.md#sharing-the-gpu-context)). It is positive while there is a context to share: a window's OpenGL context (`app:ui()`), the browser App's WebGL2 context, a Hud's host context. It is 0 when there is none: the software renderer, the Canvas 2D presenter, an offscreen context, a lost WebGL2 context, a native window whose display connection was lost (its OpenGL context went with it, and CUI makes no OpenGL call from then on), an abandoned Hud, a closed App or Hud.
 
 A sharer remembers the epoch it saw and compares it before every use: any other number means the objects it made in the context are gone (the App closed, the WebGL2 context was lost and restored). Epochs are never reused, by any Context.
 

@@ -307,8 +307,10 @@ jobs:
 
       # This job builds with the validation profile: its browser cui.a (raw, gzip -9, the
       # largest members) and every example program's .wasm against the validation baselines
-      # in tools/size_budget.lua (missing baselines fail; 10% growth fails). The 12 MiB gzip
-      # ceiling is the production provider's, checked where it is built (T2, release).
+      # in tools/size_budget.lua (missing baselines fail; 10% growth fails). The production
+      # provider's gzip -9 limits (the release budget, 12,012,233 bytes for 0.3.0, under the
+      # 12 MiB ceiling) are checked where it is built: TITAN_BUILD_PROFILE=production make
+      # browser browser-examples size-report-browser (T2, release).
       - name: Browser size report
         if: matrix.browser
         run: make size-report-browser

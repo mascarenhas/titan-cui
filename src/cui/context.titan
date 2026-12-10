@@ -176,22 +176,8 @@ local function detach(ui: Context)
   ui.gl = nil
 end
 
--- GPU context sharing (`ContextOwner`); gl_epoch: glshare.*.titan.
-local record GlShare
-  ticket: integer          -- 0: free
-  holder: string
-  bound: boolean           -- an App's: acquire only on `task`; owns its GL errors
-  task: value              -- the coroutine building the App's frames
-  after: (function())?     -- on release (a Hud abandoned meanwhile)
-end
-
-local function share_of(ui: Context): GlShare
-  const s = ui.gl
-  if s ~= nil then return s as GlShare end
-  const made = GlShare { ticket = 0, holder = "", bound = false, task = nil, after = nil }
-  ui.gl = made
-  return made
-end
+-- GPU context sharing (`ContextOwner`); the GlShare record, share_of and gl_epoch are in
+-- glshare.*.titan.
 
 --- An App's context: `gl_acquire` only on the coroutine running now; owns its GL errors.
 local function bind_gl(ui: Context)
@@ -210,10 +196,6 @@ end
 local function gl_held(ui: Context): boolean
   const v = ui.gl
   return v ~= nil and (v as GlShare).ticket ~= 0
-end
-
-local function after_gl_release(ui: Context, after: function())
-  share_of(ui).after = after
 end
 
 --- Take the GPU context for exclusive use: (epoch, ticket).
@@ -237,11 +219,7 @@ function Context:gl_release(ticket: integer)
   if s.ticket ~= ticket then return end
   s.ticket = 0
   s.holder = ""
-  const after? = s.after
-  if after ~= nil then
-    s.after = nil
-    do after() catch end
-  end
+  settle_teardown(self)
 end
 
 --- Whether the context's GL error flag is the Context's own (an App's).
@@ -486,7 +464,7 @@ local function Context:inject(operation: string, kind: integer, x: float, y: flo
   raw_live(self)
   host_begin(self)
   input_published(self, kind, x, y, code, mods, down, text)
-  rethrow(self)
+  host_end(self)
 end
 
 --- Feed a pointer move (window points).
@@ -592,7 +570,7 @@ function Context:dispatch_input(ev: InputEvent, route: function(InputEvent): boo
   if text ~= nil then e.text = cstr(raw, "Context:dispatch_input", text) end
   host_begin(self)
   route_published(self, raw, e, route)
-  rethrow(self)
+  host_end(self)
 end
 
 -- Queries and requests.

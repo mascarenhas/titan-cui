@@ -23,13 +23,16 @@ OpenGL contexts natively. Strictly additive: every `0.2.0` declaration is kept.
   `gl_texture_name(image)` return the raw loader and texture name. In the
   browser, `gl_context(ui)` and `gl_texture(image)` return borrowed
   `browser.BrowserHandle` values typed `value`, so that `cui.draw` does not
-  carry the browser interface.
+  carry the browser interface. `Image:close()` makes no GPU call, so it is
+  legal while another renderer holds the context; the texture is deleted when
+  the next frame begins, which waits for the release.
 - `cui.hud` (native only) draws a CUI overlay into an OpenGL 3.3 core or
   OpenGL ES 3 context the host owns (GLFW, SDL with `SDL_GL_*`, EGL):
   `attach(loader)`, `begin_frame`/`end_frame`, `render()` (the whole bound
   framebuffer), `close()`, and `abandon()`. `abandon()` makes no OpenGL call
-  and is safe inside callbacks and while another renderer holds the context; a
-  dropped Hud is freed the same way.
+  and is safe inside callbacks, inside scope bodies and while another renderer
+  holds the context; the Hud's Context is freed (and closed) as soon as the
+  last of them ends. A dropped Hud is freed the same way.
 - The browser WebGL2 presenter keeps a generation serial of its own (renewed at
   every restore) for `gl_epoch`. No new WebGL grants.
 - Vendored `patches/0009-render-gl-share.patch` (upstream `git format-patch`,
@@ -39,7 +42,9 @@ OpenGL contexts natively. Strictly additive: every `0.2.0` declaration is kept.
   - range-checks texture ids before narrowing;
   - resets the pixel pack state and pack buffer before readback, and the
     unpack skips and unpack buffer before uploads;
-  - stops a host scissor from clipping CUI's clear.
+  - stops a host scissor from clipping CUI's clear;
+  - abandons an App's OpenGL renderer when its display connection is lost, so
+    `gl_epoch()` becomes 0 and no OpenGL call reaches the dead context.
 
 ## 0.2.0 (2026-12-10)
 

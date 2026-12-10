@@ -48,7 +48,7 @@ local const HUD_IDLE: integer = 0
 local const HUD_OPEN: integer = 1
 local const HUD_CLOSED: integer = 2
 -- `abandon` ran while a call was under way on the context: no OpenGL call any more, memory
--- freed once nothing is under way (`settle`).
+-- freed as soon as nothing is under way (`settle`).
 local const HUD_ABANDONED: integer = 3
 
 --- A CUI context drawing into a host OpenGL context.
@@ -98,14 +98,15 @@ local function free_hud(hud: Hud)
 end
 
 -- An abandoned Hud frees its memory as soon as nothing is under way on its context: no CUI
--- callback, C call or scope, and no other renderer holding the GPU context (then it waits for
--- the release).
+-- callback, C call or scope, and no other renderer holding the GPU context. Otherwise the
+-- Context runs `settle` again when the last of them ends (the outermost scope end, the end of
+-- the call that ran the callback, `gl_release`), or a later Hud call or the finalizer frees it.
 local function settle(hud: Hud)
   if hud.state ~= HUD_ABANDONED then return end
   if cui.teardown_safe(hud.ctx) then
     free_hud(hud)
   else
-    cui.after_gl_release(hud.ctx, function() settle(hud) end)
+    cui.defer_teardown(hud.ctx, function() settle(hud) end)
   end
 end
 

@@ -87,13 +87,16 @@ CUI_API const char *cui_gl_shader_source(int stage, bool es);
  *   cui_gl_of: the OpenGL renderer that makes ui's textures; NULL when another renderer does,
  *     or once that renderer was abandoned.
  *   cui_gl_loader_of: the loader it was created with (NULL once abandoned).
- *   cui_gl_texture_name: the OpenGL name of a texture it made (cui_image_create); 0 for any
- *     other id, a destroyed texture, or once abandoned. The texture stays the renderer's: the
- *     other renderer may attach it to a framebuffer of its own and draw into it or sample it,
- *     and never deletes it.
+ *   cui_gl_texture_name: the OpenGL name of a live texture it made (cui_image_create); 0 for
+ *     an id outside its table, an empty slot, or once abandoned. Ask only for an image you
+ *     have not destroyed: an id names a slot, and a texture made after cui_image_destroy may
+ *     reuse it, so a destroyed id gives 0 only until then and the new texture's name after.
+ *     The texture stays the renderer's: the other renderer may attach it to a framebuffer of
+ *     its own and draw into it or sample it, and never deletes it.
  *   cui_gl_abandon: the context is gone, or not current and never will be again. From then on
  *     the renderer makes no OpenGL call: its texture functions and cui_gl_render do nothing,
- *     cui_gl_read_pixels leaves rgba as it was, and cui_gl_destroy only frees memory. */
+ *     cui_gl_read_pixels leaves rgba as it was, and cui_gl_destroy only frees memory. A
+ *     cui_app abandons its own renderer when its window system connection is lost. */
 CUI_API cui_gl_renderer *cui_gl_of(cui_ctx *ui);
 CUI_API cui_gl_loader cui_gl_loader_of(const cui_gl_renderer *r);
 CUI_API unsigned int cui_gl_texture_name(const cui_gl_renderer *r, cui_texture tex);

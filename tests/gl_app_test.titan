@@ -178,6 +178,34 @@ function test_tickets(_: test.Context)
   frames(window, 2, function (_: cui.Context) end)
 end
 
+-- Closing an Image while another renderer holds the context is a CPU-only queue operation: no
+-- OpenGL call, so the texture lives on through the hold and a refused frame, and the next frame
+-- that begins after the release deletes it.
+function test_close_while_held(_: test.Context)
+  const window = gl_app("gl close held")
+  defer window:close()
+  const ui = window:ui()
+  frames(window, 1, function (_: cui.Context) end)
+  const img = draw.create_target(ui, 8, 8)
+  const name = draw.gl_texture_name(img)
+  const loader = draw.gl_loader(ui)
+  const _, ticket = ui:gl_acquire("test renderer")
+  defer ui:gl_release(ticket)
+  img:close()
+  test.assert(img:is_closed(), "closed at once")
+  off.expect_error("image.closed", function () draw.gl_texture_name(img) end)
+  test.assert(ffi.gl_test_is_texture(loader, name) == 1, "the texture is not deleted while held")
+  off.expect_error("gl.busy", function () window:frame() end)
+  test.assert(ffi.gl_test_is_texture(loader, name) == 1, "nor by a refused frame")
+  ui:gl_release(ticket)
+  test.assert(ffi.gl_test_is_texture(loader, name) == 1, "nor by the release")
+  frames(window, 1, function (_: cui.Context) end)
+  const _, check = ui:gl_acquire("test renderer")
+  const live = ffi.gl_test_is_texture(loader, name)
+  ui:gl_release(check)
+  test.assert(live == 0, "the next frame deleted it")
+end
+
 -- Another renderer leaves pixel pack and unpack buffers bound, row lengths, skips and
 -- alignments that point outside CUI's memory, and the scissor test on: screenshots and
 -- uploads are still exact.

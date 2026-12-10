@@ -1,5 +1,21 @@
--- Contributor of `cui` (browser): the epoch of the WebGL2 context a Context shares with another
--- renderer (`Context:gl_acquire`, `gl_release` and `gl_owns_errors` are in context.titan).
+-- Contributor of `cui` (browser): the state of a Context's GPU context sharing and the epoch of
+-- the WebGL2 context it shares with another renderer (`Context:gl_acquire`, `gl_release` and
+-- `gl_owns_errors` are in context.titan).
+
+local record GlShare
+  ticket: integer          -- 0: free
+  holder: string
+  bound: boolean           -- an App's: acquire only on `task`; owns its GL errors
+  task: value              -- the coroutine building the App's frames
+end
+
+local function share_of(ui: Context): GlShare
+  const s = ui.gl
+  if s ~= nil then return s as GlShare end
+  const made = GlShare { ticket = 0, holder = "", bound = false, task = nil }
+  ui.gl = made
+  return made
+end
 
 --- The generation of the GPU context's objects; 0 when there is none to share now.
 function Context:gl_epoch(): integer
@@ -8,4 +24,8 @@ function Context:gl_epoch(): integer
   if p == nil then return 0 end
   -- The presenter's generation: a new serial at creation and after every restore, 0 while lost.
   return p:epoch()
+end
+
+-- No Hud is abandoned in the browser (cui.web.Hud has no `abandon`): no teardown waits.
+local function settle_teardown(_ui: Context)
 end

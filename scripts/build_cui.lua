@@ -22,8 +22,9 @@
 --                      (images, examples/web/<example>/*, cui/*.bindings.mjs)
 --   size-report        provider and example sizes against tools/size_budget.lua (missing
 --                      baselines fail; an example program 10% over its baseline fails;
---                      --target browser, production: cui.a gzip -9 at most 12 MiB); --record
---                      writes them as the baselines of this profile and platform
+--                      --target browser, production: cui.a gzip -9 within the release's
+--                      budget and at most 12 MiB); --record writes them as the baselines of
+--                      this profile and platform
 --   c-test             the C tests of tests/c against libcui (CUI_ASAN=1: with ASan and UBSan);
 --                      on linux, also choosing the backend in each environment (design §6.5)
 --   vendor-test        CUI's own test suite on the patched sources (maintainers: needs CMake)
@@ -2088,6 +2089,10 @@ end
 
 local SIZE_BUDGET = ROOT .. "/tools/size_budget.lua"
 local BROWSER_GZIP_CEILING = 12 * 1024 * 1024   -- the browser provider's cui.a, gzip -9
+-- This release's budget under that ceiling, for the same file: 0.2.0's 11,912,233 bytes plus
+-- 100,000 for the GPU seam of 0.3.0 (Context:gl_*, cui.draw targets). Raise it only with the
+-- release that needs it, saying what for.
+local BROWSER_GZIP_BUDGET, BUDGET_RELEASE = 12012233, "0.3.0"
 local EXAMPLE_GROWTH = 1.10                      -- an example image may grow 10% over its baseline
 
 local function file_size(path)
@@ -2125,8 +2130,9 @@ local BUDGET_HEADER = [[
 -- Every example program (each entry: orbital-hud-hud too) needs a baseline and fails the
 -- report more than 10% over it; a --static program is checked when it has one. The
 -- provider's files are reported against theirs, and the production browser cui.a must
--- stay under 12 MiB gzip -9 (CI checks the validation profile it builds against its own
--- baselines).
+-- stay within the release's gzip -9 budget (0.3.0: 12,012,233 bytes, BROWSER_GZIP_BUDGET in
+-- scripts/build_cui.lua) and under 12 MiB gzip -9 (CI checks the validation profile it
+-- builds against its own baselines).
 ]]
 
 -- --target browser: the provider's cui.a (raw, gzip -9, its largest members) and each
@@ -2147,8 +2153,16 @@ local function cmd_size_report(o)
       table.sort(members, function(a, b) return a.size > b.size or (a.size == b.size and a.name < b.name) end)
       io.write(("size-report: %s/cui.a, %d members; the largest:\n"):format(o.provider, #members))
       for i = 1, math.min(12, #members) do io.write(("  %-40s %12d\n"):format(members[i].name, members[i].size)) end
-      if o.profile == "production" and sizes.files["cui.a gzip -9"] > BROWSER_GZIP_CEILING then
-         problems[#problems + 1] = ("cui.a is %d bytes gzip -9, over the %d-byte ceiling"):format(sizes.files["cui.a gzip -9"], BROWSER_GZIP_CEILING)
+      local gz = sizes.files["cui.a gzip -9"]
+      if o.profile == "production" then
+         io.write(("size-report: cui.a gzip -9 is %d bytes; the %s budget is %d, the ceiling %d\n")
+            :format(gz, BUDGET_RELEASE, BROWSER_GZIP_BUDGET, BROWSER_GZIP_CEILING))
+         if gz > BROWSER_GZIP_CEILING then
+            problems[#problems + 1] = ("cui.a is %d bytes gzip -9, over the %d-byte ceiling"):format(gz, BROWSER_GZIP_CEILING)
+         elseif gz > BROWSER_GZIP_BUDGET then
+            problems[#problems + 1] = ("cui.a is %d bytes gzip -9, over the %s budget of %d bytes (0.2.0 plus 100,000)")
+               :format(gz, BUDGET_RELEASE, BROWSER_GZIP_BUDGET)
+         end
       end
       for _, ex in ipairs(examples()) do
          for _, e in ipairs(example_entries(ex, o)) do
