@@ -30,6 +30,8 @@ function place_name(to: views.Drop<|Item|>): string
   when after(sibling) then
     const s: Item = sibling
     return "after " .. s.name
+  else
+    return ""
   end
 end
 

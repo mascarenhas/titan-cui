@@ -1,4 +1,4 @@
--- expect: record function 'cui.views.Load.new' is local to module 'cui.views'
+-- expect: trying to access invalid record function 'new'
 local cui = import "cui"
 local views = import "cui.views"
 
