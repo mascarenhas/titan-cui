@@ -1,0 +1,592 @@
+--- Tests of `cui.views` tables and grids (`views.Table`) against the real widgets, offscreen.
+local cui = import "cui"
+local data = import "cui.data"
+local layout = import "cui.layout"
+local controls = import "cui.controls"
+local theme = import "cui.theme"
+local test = import "test"
+local views = import "cui.views"
+
+local record Svc
+  const name: string
+  const rps: integer
+end
+
+local const NAME: views.Column<|Svc|> = views.Column<|Svc|> { title = "Service", width = 200.0,
+  text = function (s: Svc): string return s.name end,
+  less = function (a: Svc, b: Svc): boolean return a.name < b.name end }
+local const RPS: views.Column<|Svc|> = views.Column<|Svc|> { title = "Requests/s", width = 200.0,
+  align = cui.TEXT_RIGHT, descending_first = true,
+  text = function (s: Svc): string return "" .. s.rps end,
+  less = function (a: Svc, b: Svc): boolean return a.rps < b.rps end }
+
+local const DT: float = 1.0 / 60.0
+
+local function context(): cui.Context
+  const ui = cui.Context.offscreen(800, 600, 1.0, cui.THEME_DARK, cui.ACCENT_GREEN)
+  theme.set_reduced_motion(ui, true)
+  return ui
+end
+
+local function names(rows: const? {Svc}): string
+  local out = ""
+  for i = 1, #rows do out = out .. rows[i].name .. ";" end
+  return out
+end
+
+local function message(err: value): string
+  if err is cui.Error then return (err as cui.Error).operation end
+  return err as string
+end
+
+local function services(n: integer): {Svc}
+  const out: {Svc} = {}
+  for i = 1, n do out[i] = Svc("svc-" .. i, i) end
+  return out
+end
+
+local function frames(ui: cui.Context, n: integer, body: function (cui.Context))
+  for _ = 1, n do ui:frame(body, DT) end
+end
+
+local function click(ui: cui.Context, x: float, y: float, body: function (cui.Context))
+  ui:input_mouse_move(x, y)
+  ui:frame(body, DT)
+  ui:input_mouse_button(cui.MOUSE_LEFT, true)
+  ui:frame(body, DT)
+  ui:input_mouse_button(cui.MOUSE_LEFT, false)
+  ui:frame(body, DT)
+  ui:frame(body, DT)
+end
+
+local function shift_click(ui: cui.Context, x: float, y: float, body: function (cui.Context))
+  ui:input_key(cui.KEY_F9, true, cui.MOD_SHIFT)
+  click(ui, x, y, body)
+  ui:input_key(cui.KEY_F9, false, 0)
+  ui:frame(body, DT)
+end
+
+local function key(ui: cui.Context, k: cui.Key, body: function (cui.Context))
+  ui:input_key(k, true, 0)
+  ui:frame(body, DT)
+  ui:input_key(k, false, 0)
+  ui:frame(body, DT)
+end
+
+-- A column whose cell is a button labelled with the row's name: its rectangle tells where the row is.
+local function probe_column(rects: {Svc: cui.Rect}): views.Column<|Svc|>
+  return views.Column<|Svc|> { title = "Probe", width = 160.0, cell = function (u: cui.Context, s: Svc)
+    controls.button { ui = u, label = s.name, size = cui.SIZE_SM }
+    rects[s] = u:last_rect()
+  end }
+end
+
+function test_set_rows_copies_and_refuses_duplicates(_: test.Context)
+  const t = views.Table<|Svc|>()
+  test.assert(t:count() == 0 and t:cursor() == nil and t:selected() == nil and #t:rows() == 0, "a new table is empty")
+  const api, web, db = Svc("api", 30), Svc("web", 10), Svc("db", 20)
+  const mine: {Svc} = { api, web, db }
+  t:set_rows(mine)
+  mine[1] = db
+  mine[4] = api
+  test.assert(names(t:rows()) == "api;web;db;" and t:count() == 3, "the rows were copied: " .. names(t:rows()))
+  const first? = t:cursor()
+  test.assert(first ~= nil and first == api, "a table with rows has a cursor: its first row")
+  const fixed: const {Svc} = { web, db }
+  t:set_rows(fixed)
+  test.assert(names(t:rows()) == "web;db;", "a const Array is accepted")
+  t:set_rows({ db, api, web })
+  test.assert(names(t:rows()) == "db;api;web;", "and a literal")
+  local caught = ""
+  do t:set_rows({ api, web, api }) catch caught = message(error) end
+  test.assert(caught == "views.Table:set_rows" and names(t:rows()) == "db;api;web;",
+              "a row given twice is refused and changes nothing: " .. caught)
+  const numbers = views.Table<|float|>()
+  caught = ""
+  const nan = 0.0 / 0.0
+  do numbers:set_rows({ 1.0, nan }) catch caught = message(error) end
+  test.assert(caught == "views.Table:set_rows" and numbers:count() == 0, "NaN cannot be a row: " .. caught)
+end
+
+function test_rows_is_one_snapshot_per_change(_: test.Context)
+  const rows = services(5)
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  const first = t:rows()
+  test.assert(t:rows() == first, "the same snapshot until something changes")
+  t:select(rows[2], true)
+  t:set_cursor(rows[3])
+  test.assert(t:rows() == first, "selection and cursor do not change the rows")
+  t:sort_by(RPS, true)
+  const second = t:rows()
+  test.assert(second ~= first and names(first) == "svc-1;svc-2;svc-3;svc-4;svc-5;",
+              "a sort makes a new snapshot and leaves the old one alone: " .. names(first))
+  test.assert(names(second) == "svc-5;svc-4;svc-3;svc-2;svc-1;", "sorted: " .. names(second))
+end
+
+function test_sorts_are_stable_and_nil_restores_the_given_order(_: test.Context)
+  const a, b, c, d, e = Svc("a", 2), Svc("b", 1), Svc("c", 2), Svc("d", 1), Svc("e", 3)
+  const t = views.Table<|Svc|>()
+  t:set_rows({ a, b, c, d, e })
+  t:sort_by(RPS, false)
+  test.assert(names(t:rows()) == "b;d;a;c;e;", "low to high, ties in the given order: " .. names(t:rows()))
+  t:sort_by(RPS, true)
+  test.assert(names(t:rows()) == "e;a;c;b;d;", "high to low, ties still in the given order: " .. names(t:rows()))
+  local by?, down = t:sorted_by()
+  test.assert(by == RPS and down, "sorted_by answers with the column itself")
+  t:set_rows({ e, d, c, b, a })
+  test.assert(names(t:rows()) == "e;c;a;d;b;", "set_rows sorts by the current sort: " .. names(t:rows()))
+  t:sort_by(nil, true)
+  test.assert(names(t:rows()) == "e;d;c;b;a;", "nil restores the order set_rows received: " .. names(t:rows()))
+  by, down = t:sorted_by()
+  test.assert(by == nil and not down, "and the table is unsorted")
+  const plain = views.Column<|Svc|> { title = "No order", text = function (s: Svc): string return s.name end }
+  local caught = ""
+  do t:sort_by(plain, false) catch caught = message(error) end
+  by = t:sorted_by()
+  test.assert(caught == "views.Table:sort_by" and by == nil, "a column without `less` cannot sort: " .. caught)
+end
+
+function test_a_raising_comparator_changes_nothing(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const rows: {Svc} = {}
+  for i = 1, 9 do rows[i] = Svc("s" .. (10 - i), i) end
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  t:sort_by(RPS, true)
+  t:select(rows[4], true)
+  t:select(rows[7], true)
+  t:set_cursor(rows[6])
+  const before = names(t:rows())
+  const unchanged = function (what: string)
+    test.assert(names(t:rows()) == before and t:count() == 9, what .. ": same rows, same order: " .. names(t:rows()))
+    const by?, down = t:sorted_by()
+    test.assert(by == RPS and down, what .. ": same sort")
+    const sel = t:selection()
+    test.assert(#sel == 2 and sel[1] == rows[7] and sel[2] == rows[4], what .. ": same selection")
+    const cur? = t:cursor()
+    test.assert(cur ~= nil and cur == rows[6], what .. ": same cursor")
+  end
+  local calls = 0
+  local armed = false
+  const flaky = views.Column<|Svc|> { title = "Flaky", width = 200.0,
+    text = function (s: Svc): string return s.name end,
+    less = function (x: Svc, y: Svc): boolean
+      if armed then
+        calls = calls + 1
+        if calls == 7 then raise "comparator failed" end
+      end
+      return x.name < y.name
+    end }
+  -- an explicit sort
+  armed = true
+  local caught = ""
+  do t:sort_by(flaky, false) catch caught = message(error) end
+  test.assert(caught == "comparator failed" and calls == 7, "sort_by raised the comparator's error: " .. caught)
+  unchanged("sort_by")
+  -- a flaky comparator does not disturb a sort that succeeds
+  armed = false
+  t:sort_by(flaky, false)
+  t:sort_by(RPS, true)
+  unchanged("a successful sort and back")
+  -- set_rows sorting by a column whose comparator fails: sort a single row (no comparison), then
+  -- give it four rows to sort
+  local sneaky_calls = 0
+  const sneaky = views.Column<|Svc|> { title = "Sneaky", less = function (x: Svc, y: Svc): boolean
+    sneaky_calls = sneaky_calls + 1
+    if sneaky_calls == 3 then raise "comparator failed" end
+    return x.rps < y.rps
+  end }
+  const few = views.Table<|Svc|>()
+  few:set_rows({ rows[1] })
+  few:sort_by(sneaky, false)
+  few:select(rows[1], true)
+  caught = ""
+  do few:set_rows({ rows[1], rows[2], rows[3], rows[4] }) catch caught = message(error) end
+  const few_by? = few:sorted_by()
+  test.assert(caught == "comparator failed" and names(few:rows()) == "s9;" and few:is_selected(rows[1])
+              and few_by == sneaky, "set_rows: nothing installed: " .. names(few:rows()))
+  -- a header click whose comparator fails
+  armed, calls = true, 0
+  local failure = ""
+  const cols: {views.Column<|Svc|>} = { NAME, flaky }
+  const frame = function (u: cui.Context)
+    t:show { ui = u, id = "services", columns = cols }
+  catch
+    failure = message(error)
+  end
+  frames(ui, 2, frame)
+  click(ui, 9.0 + 200.0 + 100.0, 20.0, frame)
+  test.assert(failure == "comparator failed", "the header click's sort raised from show: " .. failure)
+  unchanged("header click")
+  failure = ""
+  armed = false
+  frames(ui, 2, frame)
+  test.assert(failure == "" and not ui:is_closed(), "the table shows again")
+  unchanged("the next frames")
+end
+
+function test_a_comparator_cannot_change_the_table(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const rows = services(6)
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  local attempt = 0
+  const meddling = views.Column<|Svc|> { title = "Meddling", less = function (x: Svc, y: Svc): boolean
+    if attempt == 1 then t:set_rows({}) end
+    if attempt == 2 then t:select(rows[1], true) end
+    if attempt == 3 then t:sort_by(NAME, false) end
+    if attempt == 4 then t:set_cursor(rows[2]) end
+    if attempt == 5 then t:clear_selection() end
+    if attempt == 6 then t:show(ui, "nested", { NAME }) end
+    return x.rps > y.rps
+  end }
+  const refused = { "views.Table:set_rows", "views.Table:select", "views.Table:sort_by", "views.Table:set_cursor",
+                    "views.Table:clear_selection", "views.Table:show" }
+  for i = 1, #refused do
+    attempt = i
+    local caught = ""
+    do t:sort_by(meddling, false) catch caught = message(error) end
+    test.assert(caught == refused[i] and names(t:rows()) == names(rows), "refused while sorting: " .. caught)
+  end
+  attempt = 0
+  t:sort_by(meddling, false)
+  test.assert(t:rows()[1] == rows[6] and not t:is_selected(rows[1]), "the table is not left locked")
+end
+
+function test_header_clicks_sort_and_report_through_sorted_by(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const api, web, db = Svc("api", 30), Svc("web", 10), Svc("db", 20)
+  const t = views.Table<|Svc|>()
+  t:set_rows({ api, web, db })
+  local cols: {views.Column<|Svc|>} = { NAME, RPS }
+  const frame = function (u: cui.Context)
+    t:show { ui = u, id = "services", columns = cols, striped = true }
+  end
+  frames(ui, 2, frame)
+  click(ui, 9.0 + 200.0 + 100.0, 20.0, frame)
+  local by?, down = t:sorted_by()
+  test.assert(by == RPS and down and names(t:rows()) == "api;db;web;",
+              "a column with descending_first sorts high to low first: " .. names(t:rows()))
+  click(ui, 9.0 + 200.0 + 100.0, 20.0, frame)
+  by, down = t:sorted_by()
+  test.assert(by == RPS and not down and names(t:rows()) == "web;db;api;", "a second click reverses: " .. names(t:rows()))
+  click(ui, 100.0, 20.0, frame)
+  by, down = t:sorted_by()
+  test.assert(by == NAME and not down and names(t:rows()) == "api;db;web;", "another header: " .. names(t:rows()))
+  -- shown without its sort column, the table stays sorted
+  t:sort_by(RPS, true)
+  cols = { NAME }
+  frames(ui, 2, frame)
+  by, down = t:sorted_by()
+  test.assert(by == RPS and down and names(t:rows()) == "api;db;web;", "a show without the sort column keeps the sort")
+end
+
+function test_show_returns_the_clicked_row_and_selects_it(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const rows = services(4)
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  const rects: {Svc: cui.Rect} = {}
+  const cols: {views.Column<|Svc|>} = { NAME, probe_column(rects) }
+  local selectable = true
+  local hit: Svc? = nil
+  const frame = function (u: cui.Context)
+    const row? = t:show { ui = u, id = "services", columns = cols, selectable = selectable }
+    if row ~= nil then hit = row end
+  end
+  frames(ui, 2, frame)
+  click(ui, 100.0, rects[rows[2]].y + rects[rows[2]].h / 2.0, frame)
+  local got? = hit
+  test.assert(got ~= nil and got == rows[2], "the clicked row: " .. (got ~= nil and got.name or "none"))
+  const sel = t:selection()
+  test.assert(#sel == 1 and sel[1] == rows[2] and t:selected() == rows[2], "selectable: the click selected it")
+  const cur? = t:cursor()
+  test.assert(cur ~= nil and cur == rows[2], "and put the cursor on it")
+  t:select(rows[4], true)
+  hit = nil
+  click(ui, 100.0, rects[rows[3]].y + rects[rows[3]].h / 2.0, frame)
+  got = hit
+  test.assert(got ~= nil and got == rows[3] and #t:selection() == 1 and t:is_selected(rows[3]),
+              "a click selects exactly its row")
+  selectable = false
+  t:clear_selection()
+  hit = nil
+  click(ui, 100.0, rects[rows[1]].y + rects[rows[1]].h / 2.0, frame)
+  got = hit
+  test.assert(got ~= nil and got == rows[1] and #t:selection() == 0, "not selectable: reported, not selected")
+end
+
+function test_selection_cursor_and_anchor_follow_their_rows(_: test.Context)
+  const rows = services(6)
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  t:select(rows[2], true)
+  t:select(rows[5], true)
+  t:set_cursor(rows[3])
+  t:sort_by(RPS, true)
+  local sel = t:selection()
+  test.assert(#sel == 2 and sel[1] == rows[5] and sel[2] == rows[2], "the selection stays with its rows, in shown order")
+  local cur? = t:cursor()
+  test.assert(cur ~= nil and cur == rows[3], "the cursor stays with its row through a sort")
+  -- the cursor's row leaves: the row now at its position (4 of 6 when sorted high to low) has the cursor
+  t:set_rows({ rows[1], rows[2], rows[4], rows[5], rows[6] })
+  cur = t:cursor()
+  test.assert(cur ~= nil and cur == rows[2], "the successor by position: " .. (cur ~= nil and cur.name or "none"))
+  -- a selected row leaves and takes its selection with it
+  t:set_rows({ rows[1], rows[2], rows[4], rows[6] })
+  sel = t:selection()
+  test.assert(#sel == 1 and sel[1] == rows[2], "a row that left lost its selection")
+  -- the cursor at the end, whose row leaves: the last row has it
+  t:set_cursor(rows[1])
+  t:set_rows({ rows[2], rows[4], rows[6] })
+  cur = t:cursor()
+  test.assert(cur ~= nil and cur == rows[2], "past the end: the last row")
+  t:set_rows({})
+  test.assert(t:cursor() == nil and t:selected() == nil, "no rows, no cursor")
+  t:set_rows({ rows[3], rows[1] })
+  cur = t:cursor()
+  test.assert(cur ~= nil and cur == rows[3], "refilled: the first row as shown")
+  local caught = ""
+  do t:select(rows[6], true) catch caught = message(error) end
+  test.assert(caught == "views.Table:select", "a row that is not in the table: " .. caught)
+  caught = ""
+  do t:set_cursor(rows[6]) catch caught = message(error) end
+  test.assert(caught == "views.Table:set_cursor", caught)
+  caught = ""
+  do t:is_selected(rows[6]) catch caught = message(error) end
+  test.assert(caught == "views.Table:is_selected", caught)
+end
+
+function test_grid_builds_rows_in_view_and_selects_like_a_spreadsheet(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const rows = services(500)
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  const rects: {Svc: cui.Rect} = {}
+  local built = 0
+  const cols: {views.Column<|Svc|>} = { NAME, RPS, views.Column<|Svc|> { title = "Probe", width = 160.0,
+    cell = function (u: cui.Context, s: Svc)
+      built = built + 1
+      controls.button { ui = u, label = s.name, size = cui.SIZE_SM }
+      rects[s] = u:last_rect()
+    end } }
+  local hit: Svc? = nil
+  const frame = function (u: cui.Context)
+    layout.column { ui = u, width = cui.FILL, height = cui.FILL, body = function ()
+      const row? = t:grid { ui = u, id = "grid", columns = cols, height = cui.FILL, selectable = true }
+      if row ~= nil then hit = row end
+    end }
+  end
+  frames(ui, 2, frame)
+  built = 0
+  ui:frame(frame, DT)
+  test.assert(built > 0 and built < 40, "only the rows in view are built: " .. built)
+  const centre = function (s: Svc): float return rects[s].y + rects[s].h / 2.0 end
+  click(ui, 100.0, centre(rows[3]), frame)
+  const got? = hit
+  test.assert(got ~= nil and got == rows[3], "the clicked row: " .. (got ~= nil and got.name or "none"))
+  local cur? = t:cursor()
+  test.assert(cur ~= nil and cur == rows[3] and names(t:selection()) == "svc-3;", "cursor and selection follow the click")
+  key(ui, cui.KEY_DOWN, frame)
+  cur = t:cursor()
+  test.assert(cur ~= nil and cur == rows[4], "an arrow key moves the cursor: " .. (cur ~= nil and cur.name or "none"))
+  shift_click(ui, 100.0, centre(rows[6]), frame)
+  test.assert(names(t:selection()) == "svc-4;svc-5;svc-6;", "Shift extends from the anchor: " .. names(t:selection()))
+  -- sort: the anchor's row (svc-4) moves to position 497, the cursor's (svc-6) to 495, and the grid
+  -- scrolls the cursor into view
+  rects[rows[8]] = nil
+  t:sort_by(RPS, true)
+  frames(ui, 30, frame)
+  cur = t:cursor()
+  test.assert(cur ~= nil and cur == rows[6], "the cursor stays with its row")
+  test.assert(names(t:selection()) == "svc-6;svc-5;svc-4;", "and the selection: " .. names(t:selection()))
+  test.assert(rects[rows[8]] ~= nil, "the cursor's row is in view")
+  shift_click(ui, 100.0, centre(rows[8]), frame)
+  test.assert(names(t:selection()) == "svc-8;svc-7;svc-6;svc-5;svc-4;",
+              "Shift extends from the anchor's row where it is now: " .. names(t:selection()))
+  -- the anchor's row leaves: the anchor is the cursor
+  const fewer: {Svc} = {}
+  for i = 1, 500 do
+    if i ~= 4 then fewer[#fewer + 1] = rows[i] end
+  end
+  t:set_rows(fewer)
+  frames(ui, 2, frame)
+  shift_click(ui, 100.0, centre(rows[10]), frame)
+  test.assert(names(t:selection()) == "svc-10;svc-9;svc-8;", "from the cursor's row: " .. names(t:selection()))
+end
+
+function test_cell_errors_leave_no_scope_open(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const rows = services(30)
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  local boom = false
+  const cols: {views.Column<|Svc|>} = { NAME, views.Column<|Svc|> { title = "Cell", cell = function (u: cui.Context, s: Svc)
+    layout.begin_row { ui = u }
+    if boom and s.rps == 3 then raise "cell failed" end
+    controls.text(u, "" .. s.rps)
+    layout.end_row(u)
+  end } }
+  for grid = 0, 1 do
+    const show = function (u: cui.Context)
+      if grid == 1 then
+        t:grid { ui = u, id = "grid", columns = cols, height = cui.px(400.0), selectable = true }
+      else
+        t:show { ui = u, id = "table", columns = cols, height = cui.px(400.0), selectable = true }
+      end
+    end
+    frames(ui, 2, show)
+    -- a hand-written frame catching the error: the leaked pair scope was ended with the layer's scope
+    boom = true
+    local caught = ""
+    ui:begin_frame(DT)
+    do show(ui) catch caught = message(error) end
+    local closed = ""
+    do ui:end_frame() catch closed = message(error) end
+    test.assert(caught == "cell failed" and closed == "", "manual frame: the cell's error, then a clean end_frame: "
+                .. caught .. " / " .. closed)
+    -- the same inside a closure scope
+    caught = ""
+    ui:frame(function (u: cui.Context)
+      layout.column { ui = u, width = cui.FILL, body = function ()
+        show(u)
+      catch
+        caught = message(error)
+      end }
+    end, DT)
+    test.assert(caught == "cell failed", "inside a closure scope: " .. caught)
+    boom = false
+    frames(ui, 2, show)
+    test.assert(not ui:is_closed(), "the context still frames")
+    t:select(rows[1], true)
+    test.assert(t:is_selected(rows[1]), "and the table is not left locked")
+  end
+end
+
+function test_a_cell_cannot_leak_or_end_the_layers_scope(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const t = views.Table<|Svc|>()
+  t:set_rows(services(5))
+  local mode = 0
+  const cols: {views.Column<|Svc|>} = { views.Column<|Svc|> { title = "Cell", cell = function (u: cui.Context, s: Svc)
+    controls.text(u, s.name)
+    if mode == 1 and s.rps == 5 then layout.begin_row { ui = u } end   -- left open by the last row
+    if s.rps ~= 2 then return end
+    if mode == 2 then data.end_data_grid(u) end
+    if mode == 3 then data.end_table(u) end
+    if mode == 4 then layout.begin_row { ui = u } end                  -- left open before more rows
+  end } }
+  local grid = true
+  const show = function (u: cui.Context)
+    if grid then
+      t:grid { ui = u, id = "grid", columns = cols, height = cui.px(300.0) }
+    else
+      t:show { ui = u, id = "table", columns = cols }
+    end
+  end
+  const attempt = function (m: integer): string
+    mode = m
+    local caught = ""
+    ui:begin_frame(DT)
+    do show(ui) catch caught = message(error) end
+    ui:end_frame()
+    mode = 0
+    return caught
+  end
+  local got = attempt(1)
+  test.assert(got == "scope.unbalanced", "grid: a pair scope left open is ended and reported: " .. got)
+  got = attempt(2)
+  test.assert(got == "scope.mismatch", "grid: a pair end cannot end the layer's managed scope: " .. got)
+  got = attempt(4)
+  test.assert(got == "scope.mismatch", "grid: the next row refuses to start inside a row's leaked scope: " .. got)
+  grid = false
+  got = attempt(1)
+  test.assert(got == "scope.unbalanced", "table: a pair scope left open is ended and reported: " .. got)
+  got = attempt(3)
+  test.assert(got == "scope.mismatch", "table: a pair end cannot end the layer's managed scope: " .. got)
+  frames(ui, 2, show)
+  test.assert(not ui:is_closed() and t:count() == 5, "the context and the table carry on")
+end
+
+function test_cells_and_texts_in_both_presentations(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const rows = services(3)
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  const texts: {string: integer} = {}
+  const cells: {string: integer} = {}
+  const cols: {views.Column<|Svc|>} = {
+    views.Column<|Svc|> { title = "Text", text = function (s: Svc): string
+      texts[s.name] = (texts[s.name] or 0) + 1
+      return s.name
+    end },
+    views.Column<|Svc|> { title = "Cell", cell = function (u: cui.Context, s: Svc)
+      cells[s.name] = (cells[s.name] or 0) + 1
+      controls.text(u, "#" .. s.rps)
+    end },
+    views.Column<|Svc|> { title = "Neither" } }
+  ui:frame(function (u: cui.Context) t:show { ui = u, id = "table", columns = cols } end, DT)
+  for i = 1, 3 do
+    const n = rows[i].name
+    test.assert(texts[n] == 1 and cells[n] == 1, "show: one text and one cell per row: " .. n)
+  end
+  ui:frame(function (u: cui.Context) t:grid { ui = u, id = "grid", columns = cols, height = cui.px(300.0) } end, DT)
+  for i = 1, 3 do
+    const n = rows[i].name
+    test.assert(texts[n] == 2 and cells[n] == 2, "grid: one more of each: " .. n)
+  end
+end
+
+function test_the_table_is_locked_while_shown(_: test.Context)
+  const ui = context()
+  defer ui:close()
+  const rows = services(4)
+  const t = views.Table<|Svc|>()
+  t:set_rows(rows)
+  local attempt = 0
+  local seen = 0
+  const cols: {views.Column<|Svc|>} = { views.Column<|Svc|> { title = "Cell", cell = function (u: cui.Context, s: Svc)
+    controls.text(u, s.name)
+    if s ~= rows[2] then return end
+    -- queries work
+    seen = #t:rows() + #t:selection() + t:count()
+    if attempt == 1 then t:set_rows({}) end
+    if attempt == 2 then t:select(rows[1], true) end
+    if attempt == 3 then t:sort_by(NAME, false) end
+    if attempt == 4 then t:set_cursor(rows[1]) end
+    if attempt == 5 then t:clear_selection() end
+    if attempt == 6 then t:show(u, "nested", { NAME }) end
+    if attempt == 7 then t:grid(u, "nested", { NAME }) end
+  end } }
+  const refused = { "views.Table:set_rows", "views.Table:select", "views.Table:sort_by", "views.Table:set_cursor",
+                    "views.Table:clear_selection", "views.Table:show", "views.Table:grid" }
+  for grid = 0, 1 do
+    for i = 1, #refused do
+      attempt = i
+      local caught = ""
+      ui:frame(function (u: cui.Context)
+        if grid == 1 then
+          t:grid { ui = u, id = "grid", columns = cols, height = cui.px(300.0) }
+        else
+          t:show { ui = u, id = "table", columns = cols }
+        end
+      catch
+        caught = message(error)
+      end, DT)
+      test.assert(caught == refused[i], "refused while shown: " .. caught .. " (wanted " .. refused[i] .. ")")
+    end
+  end
+  test.assert(seen == 8, "queries answered inside a cell: " .. seen)
+  attempt = 0
+  t:select(rows[1], true)
+  test.assert(t:is_selected(rows[1]) and t:count() == 4, "not left locked")
+end

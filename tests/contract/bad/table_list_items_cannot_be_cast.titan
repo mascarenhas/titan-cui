@@ -1,0 +1,9 @@
+-- expect: cannot cast 'const { integer }' to '{ integer }'
+local views = import "cui.views"
+
+--- A list's snapshot cast to a mutable Array.
+-- @param l A list.
+-- @return Its items.
+function f(l: views.List<|integer|>): {integer}
+  return l:items() as {integer}
+end

@@ -1,0 +1,9 @@
+-- expect: field 'ids' not found in record 'cui.views.List'
+local views = import "cui.views"
+
+--- An item's private id.
+-- @param l A list.
+-- @return The id.
+function f(l: views.List<|string|>): integer
+  return l.ids["a"] or 0
+end

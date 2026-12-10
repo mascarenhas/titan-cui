@@ -1,0 +1,16 @@
+-- expect: expected { table_list_rows_are_read_only.Row } but found const { table_list_rows_are_read_only.Row }
+local views = import "cui.views"
+
+--- A row.
+record Row
+  --- Its name.
+  const name: string
+end
+
+--- A snapshot taken as a mutable Array.
+-- @param t A table.
+-- @return Its rows.
+function f(t: views.Table<|Row|>): {Row}
+  const rows: {Row} = t:rows()
+  return rows
+end

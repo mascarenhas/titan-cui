@@ -1,0 +1,15 @@
+-- expect: types in argument 1 of call to method 'cui.views.Table:sort_by' do not match, expected cui.views.Column<|table_list_columns_match_the_rows.Row|>? but found cui.views.Column<|string|>
+local views = import "cui.views"
+
+--- A row.
+record Row
+  --- Its name.
+  const name: string
+end
+
+--- A column of strings for a table of rows.
+-- @param t A table.
+function f(t: views.Table<|Row|>)
+  const col = views.Column<|string|> { title = "S", text = function (s: string): string return s end }
+  t:sort_by(col, false)
+end

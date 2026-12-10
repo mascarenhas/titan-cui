@@ -1,0 +1,416 @@
+-- Tables and grids: a contributor of `cui.views` (see views.titan for the shared helpers).
+
+--- Rows with a sort, a selection and a cursor, shown as a plain table (`Table:show`) or as a virtualized
+-- data grid (`Table:grid`).
+--
+-- Rows are your own values, compared with `==`: the rows of a table are distinct. The table keeps a copy
+-- of the rows it was given, the rows in the order shown, and the selection, cursor and Shift anchor by
+-- row, so they follow their rows through sorts and `set_rows`. Columns are `Column` values: a column is
+-- named by the value itself, never by an index.
+--
+-- While a `show` or a `grid` is running, or while a comparator is sorting the rows, every method that
+-- changes the table raises `cui.Error`; note what to do in a local and do it after the call returns.
+record Table<|T|>
+  local given: {T}                       -- the rows as `set_rows` received them
+  local order: {T}                       -- the rows as shown
+  local index: {T: integer}              -- each row's position in `order`
+  local marks: {boolean}                 -- selected, by position in `order`
+  local frozen: (const {T})?             -- the snapshot `rows` returns until the next change
+  local const header: data.TableSort     -- the sort state CUI's header reads and writes
+  local const gcols: {data.GridColumn}   -- grid column descriptors, reused
+  local const tcols: {data.TableColumn}  -- table column descriptors, reused
+  local const shown: {Column<|T|>}       -- the columns of the show in progress, reused
+  local by: Column<|T|>?
+  local descending: boolean
+  local at: T?                           -- the cursor's row
+  local at_index: integer                -- its position (or the position it had, when it left)
+  local pivot: T?                        -- the Shift anchor's row; nil: the cursor's row
+  local busy: integer
+end
+
+--- An empty table, unsorted, with nothing selected.
+-- @return the table
+function Table.new(): Table<|T|>
+  return { given = {}, order = {}, index = {}, marks = {}, frozen = nil,
+           header = data.TableSort { column = 0, descending = false }, gcols = {}, tcols = {}, shown = {},
+           by = nil, descending = false, at = nil, at_index = 1, pivot = nil, busy = IDLE }
+end
+
+local function Table:idle(operation: string)
+  if self.busy == SHOWING then
+    fail(operation, "the table cannot change while it is being shown")
+  elseif self.busy == READING then
+    fail(operation, "the table cannot change while its rows are being sorted")
+  end
+end
+
+-- `given` in the order `by` asks for, as a new Array. Calls `less`, which may raise; nothing is
+-- installed here, so a raise leaves the table as it was.
+local function table_arrange<|T|>(given: {T}, by: Column<|T|>?, descending: boolean): {T}
+  const n = #given
+  const out: {T} = {}
+  local less: (function (T, T): boolean)? = nil
+  if by ~= nil then less = by.less end
+  if less == nil then
+    for i = 1, n do out[i] = given[i] end
+    return out
+  end
+  const cmp = less
+  const perm: {integer} = {}
+  for i = 1, n do perm[i] = i end
+  if descending then
+    sort_order(perm, {}, function (a: integer, b: integer): boolean return cmp(given[b], given[a]) end)
+  else
+    sort_order(perm, {}, function (a: integer, b: integer): boolean return cmp(given[a], given[b]) end)
+  end
+  for i = 1, n do out[i] = given[perm[i]] end
+  return out
+end
+
+-- Install a complete arrangement. Nothing here calls application code, so it cannot fail halfway.
+local function Table:commit(given: {T}, order: {T}, by: Column<|T|>?, descending: boolean)
+  const chosen: {T: boolean} = {}
+  const old, old_marks = self.order, self.marks
+  for i = 1, #old do
+    if old_marks[i] then chosen[old[i]] = true end
+  end
+  const index: {T: integer} = {}
+  const marks: {boolean} = {}
+  for i = 1, #order do
+    const row = order[i]
+    index[row] = i
+    marks[i] = chosen[row] == true
+  end
+  self.given, self.order, self.index, self.marks, self.frozen = given, order, index, marks, nil
+  self.by, self.descending = by, descending
+  -- the cursor stays with its row; when its row left, the row now at its position has it
+  local pos: integer? = nil
+  const at? = self.at
+  if at ~= nil then pos = index[at] end
+  if pos ~= nil then
+    self.at_index = pos
+  elseif #order == 0 then
+    self.at, self.at_index = nil, 1
+  else
+    if self.at_index > #order then self.at_index = #order end
+    if self.at_index < 1 then self.at_index = 1 end
+    self.at = order[self.at_index]
+  end
+  -- the Shift anchor stays with its row; when its row left, the anchor is the cursor
+  const pivot? = self.pivot
+  if pivot ~= nil and index[pivot] == nil then self.pivot = nil end
+end
+
+--- Replace the rows with a copy of `rows`, sorted by the current sort.
+--
+-- Rows that stay keep their selection; the cursor and the Shift anchor stay with their rows. When the
+-- cursor's row leaves, the row now at its position has the cursor; when the anchor's row leaves, the
+-- anchor is the cursor. When the sort's `less` raises, the table is unchanged and the error propagates.
+-- Call it when the data changes, not every frame: it costs O(n) Map and Array work plus O(n log n)
+-- calls of `less` when the table is sorted.
+-- @param rows The new rows: distinct values, no hole. Later changes to this Array do not reach the table.
+-- @raise cui.Error for a hole or a row given twice, and while the table is shown or sorted
+function Table:set_rows(rows: const? {T})
+  const op = "views.Table:set_rows"
+  self:idle(op)
+  const given = copy_of(rows, op)
+  const seen: {T: integer} = {}
+  for i = 1, #given do
+    const row = given[i]
+    if row ~= row then fail(op, "the row at position " .. i .. " is NaN, which is not equal to itself") end
+    const first? = seen[row]
+    if first ~= nil then fail(op, "a row appears twice (positions " .. first .. " and " .. i .. ")") end
+    seen[row] = i
+  end
+  self.busy = READING
+  defer self.busy = IDLE
+  self:commit(given, table_arrange(given, self.by, self.descending), self.by, self.descending)
+end
+
+--- The rows in the order shown, as a read-only snapshot.
+--
+-- The same Array is returned until the rows or the sort change, so calling it every frame allocates
+-- nothing; it cannot be cast back to a mutable Array.
+-- @return the rows
+function Table:rows(): const {T}
+  const have? = self.frozen
+  if have ~= nil then return have end
+  const snapshot = self.order as const {T}
+  self.frozen = snapshot
+  return snapshot
+end
+
+--- The number of rows.
+-- @return the count
+function Table:count(): integer
+  return #self.order
+end
+
+--- Sort the rows by `column`, stable; nil restores exactly the order the last `set_rows` received.
+--
+-- When `less` raises, the table keeps its rows, its order, its selection and its sort, and the error
+-- propagates. A comparator cannot change the table it is sorting (`cui.Error`).
+-- @param column A column with `less`, or nil for the given order.
+-- @param descending High to low (ignored without a column).
+-- @raise cui.Error when `column` has no `less`, and while the table is shown or sorted
+function Table:sort_by(column: Column<|T|>?, descending: boolean)
+  const op = "views.Table:sort_by"
+  self:idle(op)
+  if column ~= nil and column.less == nil then fail(op, "the column `" .. column.title .. "` has no `less`") end
+  const down = column ~= nil and descending
+  self.busy = READING
+  defer self.busy = IDLE
+  self:commit(self.given, table_arrange(self.given, column, down), column, down)
+end
+
+--- The sort: the column the rows are sorted by (nil: the given order) and the direction.
+--
+-- A click on a sortable header sorts the table as `sort_by` does, so this is how code learns of it. If
+-- a show is given columns that do not include the sort column, the rows stay sorted and no header shows
+-- an indicator.
+-- @return the column
+-- @return true for high to low
+function Table:sorted_by(): (Column<|T|>?, boolean)
+  return self.by, self.descending
+end
+
+local function Table:position(row: T, operation: string): integer
+  const i? = self.index[row]
+  if i == nil then
+    fail(operation, "the row is not in this table")
+    return 0
+  end
+  return i
+end
+
+--- The selected rows, in the order shown.
+-- @return a new Array, owned by the caller
+function Table:selection(): {T}
+  const out: {T} = {}
+  const order, marks = self.order, self.marks
+  for i = 1, #order do
+    if marks[i] then out[#out + 1] = order[i] end
+  end
+  return out
+end
+
+--- The first selected row in the order shown.
+-- @return the row, or nil when nothing is selected
+function Table:selected(): T?
+  const order, marks = self.order, self.marks
+  for i = 1, #order do
+    if marks[i] then return order[i] end
+  end
+  return nil
+end
+
+--- Whether `row` is selected.
+-- @param row A row of this table.
+-- @return true when selected
+-- @raise cui.Error for a row that is not in the table
+function Table:is_selected(row: T): boolean
+  return self.marks[self:position(row, "views.Table:is_selected")]
+end
+
+--- Select or deselect `row`.
+-- @param row A row of this table.
+-- @param selected The new state.
+-- @raise cui.Error for a row that is not in the table, and while the table is shown or sorted
+function Table:select(row: T, selected: boolean)
+  const op = "views.Table:select"
+  self:idle(op)
+  self.marks[self:position(row, op)] = selected
+end
+
+--- Deselect every row.
+-- @raise cui.Error while the table is shown or sorted
+function Table:clear_selection()
+  self:idle("views.Table:clear_selection")
+  const marks = self.marks
+  for i = 1, #marks do marks[i] = false end
+end
+
+--- The grid's keyboard row. A table with rows always has one: at first its first row.
+-- @return the row, or nil only when the table has no rows
+function Table:cursor(): T?
+  return self.at
+end
+
+--- Put the grid's keyboard cursor on `row`; the next `grid` scrolls it into view.
+-- @param row A row of this table.
+-- @raise cui.Error for a row that is not in the table, and while the table is shown or sorted
+function Table:set_cursor(row: T)
+  const op = "views.Table:set_cursor"
+  self:idle(op)
+  self.at_index = self:position(row, op)
+  self.at = row
+end
+
+-- Copy the caller's columns into the reused private Array, so that the descriptors, the cells and the
+-- header follow the same columns for the whole call.
+local function Table:take(columns: const? {Column<|T|>}, operation: string): {Column<|T|>}
+  const shown = self.shown
+  const n = #columns
+  for c = #shown, n + 1, -1 do shown[c] = nil end
+  for c = 1, n do
+    const col? = columns[c]
+    if col == nil then
+      fail(operation, "the columns Array has a hole at position " .. c)
+    else
+      shown[c] = col
+    end
+  end
+  return shown
+end
+
+-- After the scope ended: a header click changed CUI's sort state, so sort by it. A raising `less`
+-- keeps the order and, at the next show, the indicator.
+local function Table:follow(ui: cui.Context, columns: {Column<|T|>})
+  const c = self.header.column
+  const descending = self.header.descending
+  if c == column_index(columns, self.by) and descending == self.descending then return end
+  local by: Column<|T|>? = nil
+  if c >= 1 and c <= #columns then by = columns[c] end
+  const down = by ~= nil and descending
+  self:commit(self.given, table_arrange(self.given, by, down), by, down)
+  ui:request_redraw()
+end
+
+local function table_cells<|T|>(ui: cui.Context, columns: {Column<|T|>}, row: T, grid: boolean)
+  for c = 1, #columns do
+    const col = columns[c]
+    const cell? = col.cell
+    if cell ~= nil then
+      if grid then data.data_grid_cell(ui) else data.table_cell(ui) end
+      cell(ui, row)
+    else
+      const text? = col.text
+      local s = ""
+      if text ~= nil then s = text(row) end
+      if grid then data.data_grid_cell_text(ui, s) else data.table_cell_text(ui, s) end
+    end
+  end
+end
+
+--- Show every row as a table (`data.table`) and return the row clicked this frame.
+--
+-- Each cell is built by its column's `cell` or shows its `text`. A click on a sortable header sorts the
+-- rows by that column's `less` after the table's scope ended, as `sort_by` does (all or nothing), and
+-- asks for another frame. With `selectable`, rows take focus and a click selects exactly that row and
+-- puts the cursor on it. Builders and readers run inside the table's scope with the table locked; an
+-- error they raise leaves the call unchanged, with every scope they left open ended.
+-- Cost: one widget call per cell, one closure per call; descriptors are reused.
+-- @param ui The frame's context.
+-- @param id The widget id.
+-- @param columns The columns, read during this call.
+-- @param height Scrolls when set.
+-- @param striped Shades every other row.
+-- @param compact Shorter rows.
+-- @param selectable Rows take focus; a click selects its row.
+-- @param plain No surface, border or rounded corners.
+-- @return the row clicked this frame, or nil
+-- @raise cui.Error while the table is shown or sorted, and for a hole in `columns`
+function Table:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, height: cui.Size?, striped: boolean,
+                    compact: boolean, selectable: boolean, plain: boolean): T?
+  const op = "views.Table:show"
+  self:idle(op)
+  const cols = self:take(columns, op)
+  const tcols = self.tcols
+  for c = #tcols, #cols + 1, -1 do tcols[c] = nil end
+  for c = 1, #cols do
+    const col = cols[c]
+    local width: cui.Size? = nil
+    const w? = col.width
+    if w ~= nil then width = cui.px(w) end
+    const have? = tcols[c]
+    if have ~= nil then
+      have.title, have.width, have.align = col.title, width, col.align
+      have.sortable, have.descending_first = col.less ~= nil, col.descending_first
+    else
+      tcols[c] = data.TableColumn { title = col.title, width = width, align = col.align, sortable = col.less ~= nil,
+                                    descending_first = col.descending_first }
+    end
+  end
+  self.header.column, self.header.descending = column_index(cols, self.by), self.descending
+  const order, marks = self.order, self.marks
+  local hit = 0
+  self.busy = SHOWING
+  defer self.busy = IDLE
+  data.table { ui = ui, id = id, columns = tcols, sort = self.header, height = height, striped = striped,
+               compact = compact, selectable = selectable, plain = plain, body = function ()
+    for r = 1, #order do
+      if data.table_row(ui, selectable and marks[r]) then hit = r end
+      table_cells(ui, cols, order[r], false)
+    end
+  end }
+  local clicked: T? = nil
+  if hit > 0 then
+    const row = order[hit]
+    clicked = row
+    if selectable then
+      for i = 1, #marks do marks[i] = i == hit end
+      self.at, self.at_index, self.pivot = row, hit, row
+    end
+  end
+  self:follow(ui, cols)
+  return clicked
+end
+
+--- Show the rows in view as a virtualized data grid (`data.data_grid_with`) and return the row clicked
+-- this frame.
+--
+-- Only the rows in view are built. The table passes its cursor and Shift anchor to CUI by their rows'
+-- current positions on every call and reads them back, so both follow their rows through sorts and
+-- `set_rows`; when a sort or `set_rows` moves the cursor's row, the grid scrolls it into view. With
+-- `selectable`, CUI's selection applies (click, Shift and Ctrl clicks, Ctrl+A, Esc, Space; arrows move
+-- the cursor) and is kept by row. A click on a sortable header sorts as `show` does. Builders and readers
+-- run inside the grid's managed scope with the table locked; an error they raise leaves the call
+-- unchanged, with every scope they left open ended, also inside a hand-written frame.
+-- Cost: one widget call per cell in view; with `selectable`, CUI's O(n) copy of the selection.
+-- @param ui The frame's context.
+-- @param id The widget id.
+-- @param columns The columns, read during this call.
+-- @param width Default fill.
+-- @param height Default fill.
+-- @param row_height Default 40.
+-- @param striped Shades every other row.
+-- @param selectable Rows select as in a spreadsheet.
+-- @param checkboxes With `selectable`: a checkbox column.
+-- @return the row clicked this frame, or nil
+-- @raise cui.Error while the table is shown or sorted, and for a hole in `columns`
+function Table:grid(ui: cui.Context, id: string, columns: const? {Column<|T|>}, width: cui.Size?, height: cui.Size?,
+                    row_height: float?, striped: boolean, selectable: boolean, checkboxes: boolean): T?
+  const op = "views.Table:grid"
+  self:idle(op)
+  const cols = self:take(columns, op)
+  sync_grid_columns(self.gcols, cols)
+  self.header.column, self.header.descending = column_index(cols, self.by), self.descending
+  const order = self.order
+  const n = #order
+  local marks: {boolean}? = nil
+  if selectable then marks = self.marks end
+  -- CUI keeps its cursor and Shift anchor by row number: pass both in on every call
+  local cursor_in = 0
+  if self.at ~= nil then cursor_in = self.at_index end
+  local anchor_in = cursor_in
+  const pivot? = self.pivot
+  if pivot ~= nil then anchor_in = self.index[pivot] or cursor_in end
+  local hit = 0
+  self.busy = SHOWING
+  defer self.busy = IDLE
+  const _, _, _, cursor, anchor = data.data_grid_with { ui = ui, id = id, columns = self.gcols, row_count = n,
+    width = width, height = height, row_height = row_height, selected = marks, sort = self.header,
+    striped = striped, cursor = cursor_in, hide_checkboxes = not checkboxes, anchor = anchor_in,
+    body = function (first: integer, last: integer)
+      for r = first, last do
+        if data.data_grid_row(ui, r) then hit = r end
+        table_cells(ui, cols, order[r], true)
+      end
+    end }
+  if cursor >= 1 and cursor <= n then self.at, self.at_index = order[cursor], cursor end
+  if anchor >= 1 and anchor <= n then self.pivot = order[anchor] end
+  local clicked: T? = nil
+  if hit > 0 then clicked = order[hit] end
+  self:follow(ui, cols)
+  return clicked
+end

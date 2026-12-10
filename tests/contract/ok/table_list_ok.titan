@@ -1,0 +1,99 @@
+--- Outside-consumer contract of cui.views tables, grids and lists: every documented parameter and
+-- result type spelled out, `const?` parameters given mutable, `const` and literal Arrays. Linted
+-- strictly against the built providers by tools/api_contract.lua.
+
+local cui = import "cui"
+local controls = import "cui.controls"
+local views = import "cui.views"
+
+--- A row.
+record Row
+  --- Its name.
+  const name: string
+  --- Its size.
+  size: integer
+end
+
+--- A column naming every documented field, and one with a cell builder.
+-- @return The columns.
+function columns(): {views.Column<|Row|>}
+  const name: views.Column<|Row|> = views.Column<|Row|> { title = "Name", width = 120.0, align = cui.TEXT_START,
+    fixed = true, priority = 1, descending_first = false,
+    text = function (r: Row): string return r.name end,
+    icon = function (_: Row): string return "" end,
+    less = function (a: Row, b: Row): boolean return a.name < b.name end }
+  const size: views.Column<|Row|> = views.Column<|Row|> { title = "Size",
+    cell = function (ui: cui.Context, r: Row) controls.text(ui, "" .. r.size) end }
+  const title: string, width: float?, align: cui.TextAlign?, fixed: boolean = name.title, name.width, name.align, name.fixed
+  const priority: integer?, first: boolean = name.priority, name.descending_first
+  const text: (function (Row): string)?, cell: (function (cui.Context, Row))? = name.text, size.cell
+  const icon: (function (Row): string)?, less: (function (Row, Row): boolean)? = name.icon, name.less
+  if title == "" or width == nil or align == nil or not fixed or priority == nil or first or text == nil
+     or cell == nil or icon == nil or less == nil then
+    return {}
+  end
+  return { name, size }
+end
+
+--- The table's whole surface.
+-- @param ui The frame's context.
+-- @param mutable A mutable Array of rows.
+-- @param frozen A read-only Array of rows.
+-- @return Values read back from it.
+function table(ui: cui.Context, mutable: {Row}, frozen: const {Row}): (integer, boolean)
+  const t: views.Table<|Row|> = views.Table<|Row|>()
+  t:set_rows(mutable)
+  t:set_rows(frozen)
+  t:set_rows({ Row("a", 1), Row("b", 2) })
+  const rows: const {Row} = t:rows()
+  const count: integer = t:count()
+  const cols: {views.Column<|Row|>} = columns()
+  const fixed_cols: const {views.Column<|Row|>} = { cols[1] }
+  t:sort_by(cols[1], true)
+  t:sort_by(nil, false)
+  const by: views.Column<|Row|>?, down: boolean = t:sorted_by()
+  const selection: {Row} = t:selection()
+  const first: Row? = t:selected()
+  const on: boolean = t:is_selected(rows[1])
+  t:select(rows[1], true)
+  t:clear_selection()
+  const cursor: Row? = t:cursor()
+  t:set_cursor(rows[2])
+  const clicked: Row? = t:show(ui, "t", cols, cui.px(200.0), true, false, true, false)
+  const named: Row? = t:show { ui = ui, id = "u", columns = fixed_cols, plain = true }
+  const hit: Row? = t:grid(ui, "g", cols, cui.FILL, cui.px(300.0), 32.0, true, true, true)
+  const literal: Row? = t:grid { ui = ui, id = "h", columns = { cols[2] }, selectable = true }
+  local n = count + #selection
+  if by ~= nil or first ~= nil or cursor ~= nil or clicked ~= nil or named ~= nil or hit ~= nil or literal ~= nil then
+    n = n + 1
+  end
+  return n, on or down
+end
+
+--- The list's whole surface.
+-- @param ui The frame's context.
+-- @param mutable A mutable Array of items.
+-- @param frozen A read-only Array of items.
+-- @return Values read back from it.
+function list(ui: cui.Context, mutable: {string}, frozen: const {string}): (integer, boolean)
+  const l: views.List<|string|> = views.List<|string|>(mutable)
+  const k: views.List<|string|> = views.List<|string|>(frozen)
+  const e: views.List<|Row|> = views.List<|Row|>()
+  const literal: views.List<|string|> = views.List<|string|>({ "a", "b" })
+  const items: const {string} = l:items()
+  const count: integer = l:count() + k:count() + e:count()
+  const has: boolean = literal:contains("a")
+  literal:add("c", 1)
+  literal:add("d")
+  const gone: boolean = literal:remove("c")
+  literal:move("d", 1)
+  literal:select("a")
+  const chosen: string? = literal:selected()
+  literal:select(nil)
+  literal:clear()
+  const dropped: boolean = l:show(ui, "l", function (v: cui.Context, s: string) controls.text(v, s) end, 4.0, true)
+  const plain: boolean = k:show { ui = ui, id = "k", row = function (v: cui.Context, s: string) controls.text(v, s) end }
+  local n = count + #items
+  if chosen ~= nil then n = n + 1 end
+  return n, has and gone and dropped and plain
+end

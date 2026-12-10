@@ -1,0 +1,11 @@
+-- expect: types in argument 3 of call to method 'cui.views.List:show' do not match, expected function (cui.Context, string): () but found function (cui.Context, integer): ()
+local cui = import "cui"
+local views = import "cui.views"
+
+--- A row builder for the wrong item type.
+-- @param ui The frame's context.
+-- @param l A list of strings.
+-- @return Whether a drop happened.
+function f(ui: cui.Context, l: views.List<|string|>): boolean
+  return l:show(ui, "l", function (_: cui.Context, n: integer) end)
+end
