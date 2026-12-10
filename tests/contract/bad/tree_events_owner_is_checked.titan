@@ -1,0 +1,11 @@
+-- expect: but found cui.views.TreeEvents<|
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(ui: cui.Context, t: views.Tree<|Item|>): views.TreeEvents<|string|>
+  return t:show(ui, "t", {})
+end

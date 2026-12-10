@@ -1,0 +1,11 @@
+-- expect: expected { string } but found {
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(t: views.Tree<|Item|>): {string}
+  return t:selection()
+end

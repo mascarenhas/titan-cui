@@ -1,0 +1,11 @@
+-- expect: record function 'cui.views.Load.new' is local to module 'cui.views'
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(item: Item): views.Load<|Item|>
+  return views.Load<|Item|> { parent = item }
+end

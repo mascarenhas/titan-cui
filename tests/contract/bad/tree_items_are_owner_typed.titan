@@ -1,0 +1,11 @@
+-- expect: Tree:add' do not match
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(t: views.Tree<|Item|>)
+  t:add("a string")
+end

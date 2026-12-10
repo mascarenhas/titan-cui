@@ -1,0 +1,11 @@
+-- expect: has no parameter named 'root'
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(): views.Tree<|Item|>
+  return views.Tree<|Item|> { root = 0 }
+end

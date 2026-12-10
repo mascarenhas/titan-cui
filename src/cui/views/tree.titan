@@ -1,0 +1,1130 @@
+-- The managed tree of `cui.views`: `Tree<|T|>` and the values it reports.
+-- Contributor of the `cui.views` folder module: it shares `cui`, `data`, `Column`, the busy
+-- states and the private helpers of `views.titan`. Every other module-level local is prefixed
+-- with `tree_`/`TREE_` or is a local method of `Tree`.
+
+--- A place in a tree, relative to one of its items.
+union Drop<|T|>
+  --- Just before `sibling`, in its list.
+  before(sibling: T)
+  --- Inside the branch `parent`, as its last child.
+  inside(parent: T)
+  --- Just after `sibling`, in its list.
+  after(sibling: T)
+end
+
+--- A drag the tree applied: `items` (in tree order, none inside another) went to `to`.
+record Moved<|T|>
+  --- The items that moved, each with what is under it, in tree order.
+  const items: const {T}
+  --- Where they went.
+  const to: Drop<|T|>
+end
+
+--- What one `Tree:show` call reports. Every field is about this frame.
+record TreeEvents<|T|>
+  --- The item whose row was clicked without Shift or the primary modifier: also the row that
+  -- already has the cursor, and both clicks of a double click.
+  const clicked: T?
+  --- The item chosen with Enter or a double click.
+  const activated: T?
+  --- The item the user moved the keyboard cursor to (a click on another row, the arrow keys,
+  -- type-ahead, a right click). Not set when the tree or code moved the cursor.
+  const cursor_moved: T?
+  --- A branch that opened (the first one, as CUI reports).
+  const expanded: T?
+  --- A branch that closed (the first one, as CUI reports).
+  const collapsed: T?
+  --- Whether any item's selected state changed; read the selection with `Tree:selection`.
+  const selection_changed: boolean
+  --- A drag that was dropped: the tree has already moved the items and opened the destination.
+  const moved: Moved<|T|>?
+end
+
+-- What a slot holds.
+local const TREE_FREE: integer = 0      -- retired: unreachable, never given to another item before a repack
+local const TREE_LEAF: integer = 1
+local const TREE_LOADED: integer = 2    -- a branch whose children are known (maybe none)
+local const TREE_UNLOADED: integer = 3  -- a lazy branch whose children nobody asked for yet
+local const TREE_PENDING: integer = 4   -- a lazy branch with an open request
+
+-- A comparator or a classifier is running: stricter than READING, nothing at all may change,
+-- so that a raise leaves the tree exactly as it was.
+local const TREE_PREPARING: integer = 3
+
+-- Retired slots are reclaimed when they number at least this many and outnumber the items.
+local const TREE_REPACK_MIN: integer = 64
+
+-- Separates a widget id from the mapping generation in the id CUI sees.
+local const TREE_KEY_MARK: string = "\x1F"
+
+--- One request for the children of a branch of a lazy tree, given to the tree's loader. Answer
+-- it with `finish` or `abort`, now or later; a request that is no longer current changes nothing.
+record Load<|T|>
+  --- The branch whose children are asked for.
+  const parent: T
+  local const tree: Tree<|T|>
+end
+
+--- A tree of items: the one place that knows which item is under which, and in what order.
+-- It owns CUI's node Array, the first node, the cursor, the open and selected state and the
+-- loading state; items are your own values, compared with `==`. While application code runs
+-- inside the tree (a `show`, a `walk`, a sort, a classifier) the methods that change it raise
+-- `cui.Error`: note what to do in a local and do it after the call returned.
+record Tree<|T|>
+  local nodes: {data.TreeNode}
+  local items: {T}
+  local kinds: {integer}
+  local tails: {integer}
+  local slots: {T: integer}
+  local requests: {integer: Load<|T|>}
+  local asked: {integer}
+  local const into: data.TreeTableEvents
+  local const header: data.TableSort
+  local const cols: {data.GridColumn}
+  local const classify: (function (T): boolean)?
+  local loader: (function (Load<|T|>): {T}?)?
+  local sorted: Column<|T|>?
+  local descending: boolean
+  local root: integer
+  local root_tail: integer
+  local live: integer
+  local dead: integer
+  local at: integer
+  local busy: integer
+  local gen: integer
+  local key_for: string?
+  local key: string
+  local pressed: boolean
+end
+
+local function tree_new<|T|>(classify: (function (T): boolean)?): Tree<|T|>
+  return { nodes = {}, items = {}, kinds = {}, tails = {}, slots = {}, requests = {}, asked = {},
+           into = data.TreeTableEvents { activated = 0, expanded = 0, collapsed = 0, load = {},
+                                         selection_changed = false, sort_changed = false, dropped = {},
+                                         drop_target = 0, drop_where = -1 },
+           header = data.TableSort { column = 0, descending = false }, cols = {},
+           classify = classify, loader = nil, sorted = nil, descending = false, root = 0, root_tail = 0,
+           live = 0, dead = 0, at = 0, busy = IDLE, gen = 0, key_for = nil, key = "", pressed = false }
+end
+
+--- An empty tree, filled with `add` and `add_branch`: `views.Tree<|Node|>()`.
+function Tree.new(): Tree<|T|>
+  return tree_new(nil)
+end
+
+local function tree_busy_message(busy: integer): string
+  if busy == SHOWING then return "the tree is being shown" end
+  if busy == READING then return "the tree is being walked" end
+  return "a comparator or a classifier of the tree is running"
+end
+
+local function Tree:slot(item: T, operation: string): integer
+  const n? = self.slots[item]
+  if n == nil then
+    fail(operation, "the item is not in this tree")
+    return 0
+  end
+  return n
+end
+
+-- Reshaping: refused while any application code runs inside the tree.
+local function Tree:structural(operation: string)
+  if self.busy ~= IDLE then fail(operation, tree_busy_message(self.busy) .. ": change it afterwards") end
+end
+
+-- Open, selected and cursor state: refused while CUI holds the nodes or a comparator or a
+-- classifier runs; a visitor may change it.
+local function Tree:settable(operation: string)
+  const busy = self.busy
+  if busy == SHOWING or busy == TREE_PREPARING then fail(operation, tree_busy_message(busy) .. ": change it afterwards") end
+end
+
+-- The kind a new item gets: in a lazy tree its classifier decides, with the tree locked.
+local function Tree:kind_of(item: T): integer
+  const classify? = self.classify
+  if classify == nil then return TREE_LEAF end
+  const was = self.busy
+  if was == IDLE then self.busy = TREE_PREPARING end
+  defer self.busy = was
+  if classify(item) then return TREE_UNLOADED end
+  return TREE_LEAF
+end
+
+local function Tree:alloc(item: T, kind: integer): integer
+  const n = #self.nodes + 1
+  self.nodes[n] = data.TreeNode { parent = 0, first_child = 0, next_sibling = 0,
+                                  flags = kind == TREE_LEAF and 0 or cui.TREE_HAS_CHILDREN }
+  self.items[n] = item
+  self.kinds[n] = kind
+  self.tails[n] = 0
+  self.slots[item] = n
+  self.live = self.live + 1
+  return n
+end
+
+-- Turn a leaf that receives children into a branch whose children are known.
+local function Tree:become_branch(p: integer)
+  if self.kinds[p] == TREE_LEAF then
+    self.kinds[p] = TREE_LOADED
+    self.nodes[p].flags = self.nodes[p].flags | cui.TREE_HAS_CHILDREN
+  end
+end
+
+-- Link the unlinked `n` as the last child of `p` (0: the top level). O(1).
+local function Tree:append(n: integer, p: integer)
+  const node = self.nodes[n]
+  node.parent, node.next_sibling = p, 0
+  local tail = self.root_tail
+  if p ~= 0 then tail = self.tails[p] end
+  if tail ~= 0 then
+    self.nodes[tail].next_sibling = n
+  elseif p == 0 then
+    self.root = n
+  else
+    self.nodes[p].first_child = n
+  end
+  if p == 0 then self.root_tail = n else self.tails[p] = n end
+end
+
+-- Link the unlinked `n` just after `s`. O(1).
+local function Tree:link_after(n: integer, s: integer)
+  const p = self.nodes[s].parent
+  const node = self.nodes[n]
+  node.parent, node.next_sibling = p, self.nodes[s].next_sibling
+  self.nodes[s].next_sibling = n
+  if node.next_sibling == 0 then
+    if p == 0 then self.root_tail = n else self.tails[p] = n end
+  end
+end
+
+-- Link the unlinked `n` just before `s`. O(siblings before `s`).
+local function Tree:link_before(n: integer, s: integer)
+  const p = self.nodes[s].parent
+  const node = self.nodes[n]
+  node.parent, node.next_sibling = p, s
+  local prev = 0
+  local c = p == 0 and self.root or self.nodes[p].first_child
+  while c ~= s do
+    prev = c
+    c = self.nodes[c].next_sibling
+  end
+  if prev ~= 0 then
+    self.nodes[prev].next_sibling = n
+  elseif p == 0 then
+    self.root = n
+  else
+    self.nodes[p].first_child = n
+  end
+end
+
+-- Take `n` out of its sibling list; returns its previous sibling (0: it was first).
+-- O(siblings before `n`).
+local function Tree:unlink(n: integer): integer
+  const p = self.nodes[n].parent
+  const next = self.nodes[n].next_sibling
+  local prev = 0
+  local c = p == 0 and self.root or self.nodes[p].first_child
+  while c ~= n do
+    prev = c
+    c = self.nodes[c].next_sibling
+  end
+  if prev ~= 0 then
+    self.nodes[prev].next_sibling = next
+  elseif p == 0 then
+    self.root = next
+  else
+    self.nodes[p].first_child = next
+  end
+  if next == 0 then
+    if p == 0 then self.root_tail = prev else self.tails[p] = prev end
+  end
+  self.nodes[n].next_sibling = 0
+  return prev
+end
+
+-- Retire the unlinked `n` and everything under it, without recursion. Its slots stay
+-- unreachable and are never given to another item before a repack.
+local function Tree:retire(n: integer)
+  const stack: {integer} = { n }
+  local top = 1
+  while top > 0 do
+    const s = stack[top]
+    stack[top] = nil
+    top = top - 1
+    local c = self.nodes[s].first_child
+    while c ~= 0 do
+      top = top + 1
+      stack[top] = c
+      c = self.nodes[c].next_sibling
+    end
+    const item? = self.items[s]
+    if item ~= nil then self.slots[item] = nil end
+    self.items[s] = nil
+    self.kinds[s] = TREE_FREE
+    self.tails[s] = 0
+    self.requests[s] = nil
+    const node = self.nodes[s]
+    node.parent, node.first_child, node.next_sibling, node.flags = 0, 0, 0, 0
+    self.live = self.live - 1
+    self.dead = self.dead + 1
+  end
+end
+
+-- Whether `n` is `ancestor` or under it. O(depth).
+local function Tree:within(n: integer, ancestor: integer): boolean
+  local c = n
+  while c ~= 0 do
+    if c == ancestor then return true end
+    c = self.nodes[c].parent
+  end
+  return false
+end
+
+-- The slot numbering changed: CUI's state under the old widget key names old slots, so every
+-- presentation, in every Context, moves to a new key.
+local function Tree:remap()
+  self.gen = self.gen + 1
+  self.key_for = nil
+end
+
+-- Forget every slot.
+local function Tree:reset()
+  self.nodes, self.items, self.kinds, self.tails = {}, {}, {}, {}
+  self.slots, self.requests, self.asked = {}, {}, {}
+  self.root, self.root_tail, self.live, self.dead, self.at = 0, 0, 0, 0, 0
+  self:remap()
+end
+
+-- Renumber the live slots compactly, keeping their order and state.
+local function Tree:repack()
+  const map: {integer} = {}
+  local n = 0
+  for s = 1, #self.nodes do
+    if self.kinds[s] ~= TREE_FREE then
+      n = n + 1
+      map[s] = n
+    else
+      map[s] = 0
+    end
+  end
+  const nodes: {data.TreeNode} = {}
+  const items: {T} = {}
+  const kinds: {integer} = {}
+  const tails: {integer} = {}
+  const requests: {integer: Load<|T|>} = {}
+  const to = function (s: integer): integer
+    if s == 0 then return 0 end
+    return map[s]
+  end
+  for s = 1, #self.nodes do
+    const k = map[s]
+    if k ~= 0 then
+      const node = self.nodes[s]
+      node.parent, node.first_child, node.next_sibling = to(node.parent), to(node.first_child), to(node.next_sibling)
+      nodes[k] = node
+      const item = self.items[s]
+      items[k] = item
+      self.slots[item] = k
+      kinds[k] = self.kinds[s]
+      tails[k] = to(self.tails[s])
+      const request? = self.requests[s]
+      if request ~= nil then requests[k] = request end
+    end
+  end
+  const asked: {integer} = {}
+  for i = 1, #self.asked do
+    const k = to(self.asked[i])
+    if k ~= 0 then asked[#asked + 1] = k end
+  end
+  self.nodes, self.items, self.kinds, self.tails, self.requests, self.asked = nodes, items, kinds, tails, requests, asked
+  self.root, self.root_tail, self.at = to(self.root), to(self.root_tail), to(self.at)
+  self.dead = 0
+  self:remap()
+end
+
+-- The id CUI keeps a presentation's state under: `id`, then `id` and the mapping generation
+-- once the slots were renumbered. The last one is cached, so showing allocates no string.
+local function Tree:widget_key(id: string): string
+  if self.gen == 0 then return id end
+  const have? = self.key_for
+  if have ~= nil and have == id then return self.key end
+  const key = id .. TREE_KEY_MARK .. self.gen
+  self.key_for, self.key = id, key
+  return key
+end
+
+-- Validated, then classified (locked), then linked.
+local function Tree:insert(item: T, parent: T?, branch: boolean, operation: string)
+  self:structural(operation)
+  if self.slots[item] ~= nil then fail(operation, "the item is already in this tree") end
+  local p = 0
+  if parent ~= nil then
+    p = self:slot(parent, operation)
+    const pk = self.kinds[p]
+    if pk == TREE_UNLOADED or pk == TREE_PENDING then fail(operation, "the parent's children are not loaded yet") end
+  end
+  local kind = TREE_LOADED
+  if not branch then kind = self:kind_of(item) end
+  if p ~= 0 then self:become_branch(p) end
+  self:append(self:alloc(item, kind), p)
+end
+
+--- Add `item` as the last child of `parent` (nil: the top level). In a lazy tree its `is_branch`
+-- decides whether it can be opened (its children unloaded); elsewhere it is a leaf, and a leaf
+-- that receives a child becomes a branch. Raises for an item already in the tree, a parent not in
+-- it, or a parent whose children are not loaded. O(1); one node record.
+function Tree:add(item: T, parent: T?)
+  self:insert(item, parent, false, "views.Tree:add")
+end
+
+--- Add `item` as a branch whose children are known: none yet (a new folder). Otherwise as `add`.
+-- O(1); one node record.
+function Tree:add_branch(item: T, parent: T?)
+  self:insert(item, parent, true, "views.Tree:add_branch")
+end
+
+--- Remove `item` and everything under it; false when it is not in the tree. A cursor on a removed
+-- item goes to the next sibling, else the previous one, else the parent. Open requests under it
+-- become stale; removing the last item is a `clear`. O(siblings before it + items removed); no
+-- recursion.
+function Tree:remove(item: T): boolean
+  self:structural("views.Tree:remove")
+  const found? = self.slots[item]
+  if found == nil then return false end
+  const n = found
+  const next, p = self.nodes[n].next_sibling, self.nodes[n].parent
+  const held = self.at ~= 0 and self:within(self.at, n)
+  const prev = self:unlink(n)
+  if held then
+    local to = next
+    if to == 0 then to = prev end
+    if to == 0 then to = p end
+    self.at = to
+  end
+  self:retire(n)
+  if self.live == 0 then self:reset() end
+  return true
+end
+
+--- Remove every item. Like a repack, this resets CUI's transient state for the tree (an open
+-- context menu, the Shift anchor, column widths, scrolling). O(1).
+function Tree:clear()
+  self:structural("views.Tree:clear")
+  self:reset()
+end
+
+--- Whether `item` is in the tree. O(1).
+function Tree:contains(item: T): boolean
+  return self.slots[item] ~= nil
+end
+
+--- The number of items. O(1).
+function Tree:count(): integer
+  return self.live
+end
+
+--- The parent of `item`, or nil at the top level. Raises for an item not in the tree. O(1).
+function Tree:parent(item: T): T?
+  const p = self.nodes[self:slot(item, "views.Tree:parent")].parent
+  if p == 0 then return nil end
+  return self.items[p]
+end
+
+--- The children of `parent` (nil: the top level), in order: a new Array the caller owns.
+-- O(children).
+function Tree:children(parent: T?): {T}
+  const out: {T} = {}
+  local n = self.root
+  if parent ~= nil then n = self.nodes[self:slot(parent, "views.Tree:children")].first_child end
+  while n ~= 0 do
+    out[#out + 1] = self.items[n]
+    n = self.nodes[n].next_sibling
+  end
+  return out
+end
+
+--- Whether `item` is a branch (it can be opened). O(1).
+function Tree:is_branch(item: T): boolean
+  return self.kinds[self:slot(item, "views.Tree:is_branch")] ~= TREE_LEAF
+end
+
+--- Whether `item` is an open branch. O(1).
+function Tree:is_open(item: T): boolean
+  return self.nodes[self:slot(item, "views.Tree:is_open")].flags & cui.TREE_OPEN ~= 0
+end
+
+--- Whether `item` is a branch of a lazy tree waiting for an open request. O(1).
+function Tree:is_loading(item: T): boolean
+  return self.kinds[self:slot(item, "views.Tree:is_loading")] == TREE_PENDING
+end
+
+--- Whether `item` is selected. O(1).
+function Tree:is_selected(item: T): boolean
+  return self.nodes[self:slot(item, "views.Tree:is_selected")].flags & cui.TREE_SELECTED ~= 0
+end
+
+-- The slot after `n` in tree order (parents first), or 0.
+local function Tree:following(n: integer): integer
+  const first = self.nodes[n].first_child
+  if first ~= 0 then return first end
+  local at = n
+  while at ~= 0 do
+    const next = self.nodes[at].next_sibling
+    if next ~= 0 then return next end
+    at = self.nodes[at].parent
+  end
+  return 0
+end
+
+-- The slot after `n` in tree order, skipping what is under `n`, or 0.
+local function Tree:past(n: integer): integer
+  local at = n
+  while at ~= 0 do
+    const next = self.nodes[at].next_sibling
+    if next ~= 0 then return next end
+    at = self.nodes[at].parent
+  end
+  return 0
+end
+
+--- The selected items in tree order: a new Array the caller owns. O(items).
+function Tree:selection(): {T}
+  const out: {T} = {}
+  local n = self.root
+  while n ~= 0 do
+    if self.nodes[n].flags & cui.TREE_SELECTED ~= 0 then out[#out + 1] = self.items[n] end
+    n = self:following(n)
+  end
+  return out
+end
+
+--- Call `visit` with every item in tree order (parents first) and its depth (0 at the top).
+-- While `visit` runs the tree cannot change shape; selection, open state and the cursor may
+-- change. O(items).
+function Tree:walk(visit: function (T, integer))
+  const was = self.busy
+  if was == IDLE then self.busy = READING end
+  defer self.busy = was
+  local n = self.root
+  local depth = 0
+  while n ~= 0 do
+    visit(self.items[n], depth)
+    const first = self.nodes[n].first_child
+    if first ~= 0 then
+      n = first
+      depth = depth + 1
+    else
+      local at = n
+      n = 0
+      while at ~= 0 do
+        const next = self.nodes[at].next_sibling
+        if next ~= 0 then
+          n = next
+          break
+        end
+        at = self.nodes[at].parent
+        depth = depth - 1
+      end
+    end
+  end
+end
+
+-- The cursor's slot: a tree with items always has a cursor, at first on its first item.
+local function Tree:cursor_slot(): integer
+  if self.at == 0 then self.at = self.root end
+  return self.at
+end
+
+--- The item under the keyboard cursor; nil only in an empty tree. O(1).
+function Tree:cursor(): T?
+  const n = self:cursor_slot()
+  if n == 0 then return nil end
+  return self.items[n]
+end
+
+--- Put the keyboard cursor on `item`; the next `show` scrolls it into view. The cursor cannot be
+-- removed: a tree with items always has one. O(1).
+function Tree:set_cursor(item: T)
+  self:settable("views.Tree:set_cursor")
+  self.at = self:slot(item, "views.Tree:set_cursor")
+end
+
+--- Open or close a branch; a leaf is left alone. Opening a branch of a lazy tree whose children
+-- are not loaded asks for them at the end of the next `show`. O(1).
+function Tree:set_open(item: T, open: boolean)
+  self:settable("views.Tree:set_open")
+  const n = self:slot(item, "views.Tree:set_open")
+  const node = self.nodes[n]
+  const kind = self.kinds[n]
+  if kind == TREE_LEAF then return end
+  if not open then
+    node.flags = node.flags & ~cui.TREE_OPEN
+    if kind == TREE_UNLOADED then node.flags = node.flags & ~cui.TREE_LOADING end
+    return
+  end
+  if kind == TREE_UNLOADED and node.flags & cui.TREE_LOADING == 0 then
+    node.flags = node.flags | cui.TREE_LOADING
+    self.asked[#self.asked + 1] = n
+  end
+  node.flags = node.flags | cui.TREE_OPEN
+end
+
+--- Open every ancestor of `item` and put the cursor on it; the next `show` scrolls it into view.
+-- O(depth).
+function Tree:reveal(item: T)
+  self:settable("views.Tree:reveal")
+  const n = self:slot(item, "views.Tree:reveal")
+  local p = self.nodes[n].parent
+  while p ~= 0 do
+    self.nodes[p].flags = self.nodes[p].flags | cui.TREE_OPEN
+    p = self.nodes[p].parent
+  end
+  self.at = n
+end
+
+--- Select or deselect `item`. O(1).
+function Tree:select(item: T, selected: boolean)
+  self:settable("views.Tree:select")
+  const node = self.nodes[self:slot(item, "views.Tree:select")]
+  if selected then node.flags = node.flags | cui.TREE_SELECTED else node.flags = node.flags & ~cui.TREE_SELECTED end
+end
+
+--- Deselect every item. O(slots).
+function Tree:clear_selection()
+  self:settable("views.Tree:clear_selection")
+  for i = 1, #self.nodes do self.nodes[i].flags = self.nodes[i].flags & ~cui.TREE_SELECTED end
+end
+
+-- Sort every sibling list by `less` (stable). Staged: the links change only after every
+-- comparison returned, so a raising `less` leaves the tree as it was.
+local function Tree:sort_levels(less: function (T, T): boolean, descending: boolean)
+  const items = self.items
+  const before = function (a: integer, b: integer): boolean
+    const x, y = items[a], items[b]
+    if descending then return less(y, x) end
+    return less(x, y)
+  end
+  const owners: {integer} = {}
+  const lists: {{integer}} = {}
+  const scratch: {integer} = {}
+  local p = 0
+  local head = self.root
+  local s = 0
+  while true do
+    if head ~= 0 and self.nodes[head].next_sibling ~= 0 then
+      const list: {integer} = {}
+      local c = head
+      while c ~= 0 do
+        list[#list + 1] = c
+        c = self.nodes[c].next_sibling
+      end
+      sort_order(list, scratch, before)
+      owners[#owners + 1] = p
+      lists[#lists + 1] = list
+    end
+    -- the next slot that has children
+    s = s + 1
+    while s <= #self.nodes and (self.kinds[s] == TREE_FREE or self.nodes[s].first_child == 0) do s = s + 1 end
+    if s > #self.nodes then break end
+    p = s
+    head = self.nodes[s].first_child
+  end
+  for i = 1, #lists do
+    const list = lists[i]
+    const owner = owners[i]
+    const n = #list
+    if owner == 0 then self.root = list[1] else self.nodes[owner].first_child = list[1] end
+    for k = 1, n - 1 do self.nodes[list[k]].next_sibling = list[k + 1] end
+    self.nodes[list[n]].next_sibling = 0
+    if owner == 0 then self.root_tail = list[n] else self.tails[owner] = list[n] end
+  end
+end
+
+--- Sort every level by `less` (ascending; `descending` reverses it), stable, once: items added
+-- later go last. When `less` raises, the tree keeps its order. Clears the header's sort
+-- indicator. O(n log n) calls of `less`; O(n) temporary storage.
+function Tree:sort(less: function (T, T): boolean, descending: boolean)
+  self:structural("views.Tree:sort")
+  self.busy = TREE_PREPARING
+  defer self.busy = IDLE
+  self:sort_levels(less, descending)
+  self.sorted = nil
+end
+
+--- The column whose header last sorted the tree (nil: none since the last `Tree:sort`), and
+-- the direction. O(1).
+function Tree:sorted_by(): (Column<|T|>?, boolean)
+  return self.sorted, self.descending
+end
+
+-- Replace what is under `p` with `children`, in that order. Children already under `p` stay as
+-- they are, with what is under them; the others leave. Validates, then classifies with the tree
+-- locked, and changes nothing before both finished.
+local function Tree:replace_children(p: integer, children: const? {T}, operation: string)
+  const fresh = copy_of(children, operation)
+  const kept: {T: boolean} = {}
+  for i = 1, #fresh do
+    const child = fresh[i]
+    if kept[child] ~= nil then fail(operation, "a child appears twice, at position " .. i) end
+    const at? = self.slots[child]
+    if at ~= nil then
+      if at == p or self.nodes[at].parent ~= p then fail(operation, "a child is already elsewhere in this tree") end
+      kept[child] = true
+    else
+      kept[child] = false
+    end
+  end
+  const kinds: {integer} = {}
+  for i = 1, #fresh do
+    const child = fresh[i]
+    if kept[child] then kinds[i] = TREE_FREE else kinds[i] = self:kind_of(child) end
+  end
+  -- commit: nothing below calls application code
+  local c = self.nodes[p].first_child
+  self.nodes[p].first_child = 0
+  self.tails[p] = 0
+  while c ~= 0 do
+    const next = self.nodes[c].next_sibling
+    self.nodes[c].next_sibling = 0
+    if not kept[self.items[c]] then
+      if self.at ~= 0 and self:within(self.at, c) then self.at = p end
+      self:retire(c)
+    end
+    c = next
+  end
+  for i = 1, #fresh do
+    const child = fresh[i]
+    const at? = self.slots[child]
+    if at ~= nil then self:append(at, p) else self:append(self:alloc(child, kinds[i]), p) end
+  end
+  const node = self.nodes[p]
+  node.flags = (node.flags | cui.TREE_HAS_CHILDREN) & ~cui.TREE_LOADING
+  self.kinds[p] = TREE_LOADED
+  self.requests[p] = nil
+end
+
+--- Replace what is under `parent` with `children`, in that order. Children already under
+-- `parent` stay, with what is under them and their state; the others leave, and a cursor on
+-- one goes to `parent`. Marks `parent` loaded: an open request for it becomes stale. Raises,
+-- changing nothing, for a hole, a duplicate or an item elsewhere in the tree. O(old + new
+-- children + items removed).
+function Tree:set_children(parent: T, children: const? {T})
+  self:structural("views.Tree:set_children")
+  self:replace_children(self:slot(parent, "views.Tree:set_children"), children, "views.Tree:set_children")
+end
+
+--- Remove what is under a branch and close it; a leaf is left alone. In a lazy tree the next
+-- open asks the loader again: this is "refresh". An open request for it becomes stale.
+-- O(items removed).
+function Tree:unload(item: T)
+  self:structural("views.Tree:unload")
+  const p = self:slot(item, "views.Tree:unload")
+  if self.kinds[p] == TREE_LEAF then return end
+  local c = self.nodes[p].first_child
+  self.nodes[p].first_child = 0
+  self.tails[p] = 0
+  while c ~= 0 do
+    const next = self.nodes[c].next_sibling
+    self.nodes[c].next_sibling = 0
+    if self.at ~= 0 and self:within(self.at, c) then self.at = p end
+    self:retire(c)
+    c = next
+  end
+  const node = self.nodes[p]
+  node.flags = node.flags & ~(cui.TREE_LOADING | cui.TREE_OPEN)
+  self.kinds[p] = self.classify ~= nil and TREE_UNLOADED or TREE_LOADED
+  self.requests[p] = nil
+end
+
+--- Set the loader of a lazy tree, used from the next `show` on: it is called with a `Load` for
+-- every branch that was opened and whose children are not loaded, and returns the children or
+-- nil to answer the request later. Raises while the tree is shown, walked, sorted or
+-- classifying. O(1).
+function Tree:set_loader(load: function (Load<|T|>): {T}?)
+  if self.busy ~= IDLE then fail("views.Tree:set_loader", tree_busy_message(self.busy) .. ": change it afterwards") end
+  self.loader = load
+end
+
+--- Whether this request is still the one its branch waits for. O(1).
+function Load:is_current(): boolean
+  const t = self.tree
+  const p? = t.slots[self.parent]
+  return p ~= nil and t.requests[p] == self
+end
+
+--- Give the branch its children, as `Tree:set_children` does. False, changing nothing, when the
+-- request is no longer current: the branch left the tree, was unloaded, was given children, or
+-- the request already ended. Raises while the tree is shown, walked, sorted or classifying
+-- (also from inside the loader), and for invalid children; the request then stays current.
+function Load:finish(children: const? {T}): boolean
+  const t = self.tree
+  const p? = t.slots[self.parent]
+  if p == nil or t.requests[p] ~= self then return false end
+  t:structural("views.Load:finish")
+  t:replace_children(p, children, "views.Load:finish")
+  return true
+end
+
+--- The load failed: the branch closes and is unloaded again, so opening it asks again. False when
+-- the request is no longer current. O(1).
+function Load:abort(): boolean
+  const t = self.tree
+  const p? = t.slots[self.parent]
+  if p == nil or t.requests[p] ~= self then return false end
+  t:structural("views.Load:abort")
+  const node = t.nodes[p]
+  node.flags = node.flags & ~(cui.TREE_LOADING | cui.TREE_OPEN)
+  t.kinds[p] = TREE_UNLOADED
+  t.requests[p] = nil
+  return true
+end
+
+local function tree_where<|T|>(to: Drop<|T|>): (T, integer)
+  case to
+  when before(sibling) then return sibling, cui.TREE_DROP_BEFORE
+  when inside(parent) then return parent, cui.TREE_DROP_INSIDE
+  when after(sibling) then return sibling, cui.TREE_DROP_AFTER
+  end
+end
+
+local function tree_drop<|T|>(target: T, where: integer): Drop<|T|>
+  if where == cui.TREE_DROP_BEFORE then return Drop.before(target) end
+  if where == cui.TREE_DROP_INSIDE then return Drop.inside(target) end
+  return Drop.after(target)
+end
+
+-- A branch whose children are not known takes nothing inside.
+local function Tree:closed_to_drops(target: integer, where: integer): boolean
+  const kind = self.kinds[target]
+  return where == cui.TREE_DROP_INSIDE and (kind == TREE_UNLOADED or kind == TREE_PENDING)
+end
+
+-- Move the live slots `moved` (tree order, none inside another) next to `target` as CUI's
+-- tree move does: before it, as its last children, or after it, keeping their order; then open
+-- the destination. False, changing nothing, when `target` is one of them or under one.
+-- O(depth × moved) for the check plus, per moved slot, the siblings before it and before
+-- `target`.
+local function Tree:relink(moved: {integer}, target: integer, where: integer): boolean
+  const chosen: {integer: boolean} = {}
+  for k = 1, #moved do chosen[moved[k]] = true end
+  local c = target
+  while c ~= 0 do
+    if chosen[c] then return false end
+    c = self.nodes[c].parent
+  end
+  local at, at_where = target, where
+  for k = 1, #moved do
+    const n = moved[k]
+    self:unlink(n)
+    if at_where == cui.TREE_DROP_INSIDE then
+      self:append(n, at)
+    elseif at_where == cui.TREE_DROP_AFTER then
+      self:link_after(n, at)
+      at = n
+    else
+      self:link_before(n, at)
+    end
+  end
+  const dest = where == cui.TREE_DROP_INSIDE and target or self.nodes[target].parent
+  if dest ~= 0 then
+    self:become_branch(dest)
+    const node = self.nodes[dest]
+    node.flags = (node.flags | cui.TREE_OPEN) & ~cui.TREE_LOADING
+  end
+  return true
+end
+
+--- Move `items`, each with what is under it, to `to`; they arrive in tree order, and the
+-- destination opens. False, changing nothing, when `items` is empty or the place is one of the
+-- items or under one. Raises for an item not in the tree or a destination branch whose children
+-- are not loaded. O(items in the tree) to put the items in tree order, plus, per moved item, a
+-- scan of its sibling list and of the destination's.
+function Tree:move(items: const? {T}, to: Drop<|T|>): boolean
+  self:structural("views.Tree:move")
+  const target_item, where = tree_where(to)
+  const target = self:slot(target_item, "views.Tree:move")
+  if self:closed_to_drops(target, where) then fail("views.Tree:move", "the branch's children are not loaded yet") end
+  const given = copy_of(items, "views.Tree:move")
+  const chosen: {integer: boolean} = {}
+  for i = 1, #given do chosen[self:slot(given[i], "views.Tree:move")] = true end
+  -- tree order, and only the topmost of nested items
+  const moved: {integer} = {}
+  local n = self.root
+  while n ~= 0 do
+    if chosen[n] then
+      moved[#moved + 1] = n
+      n = self:past(n)
+    else
+      n = self:following(n)
+    end
+  end
+  if #moved == 0 then return false end
+  return self:relink(moved, target, where)
+end
+
+-- After a show failed inside the table: CUI may have written loading flags back without the
+-- requests reaching the tree. Make the flags agree with the tree again, calling no application
+-- code: a branch whose children are known never waits, an open unloaded branch is asked at the
+-- end of the next show, a closed one forgets the question, and a pending one keeps waiting for
+-- its request (no loader runs twice). O(slots).
+local function Tree:reconcile()
+  const asked: {integer: boolean} = {}
+  for i = 1, #self.asked do asked[self.asked[i]] = true end
+  for s = 1, #self.nodes do
+    const node = self.nodes[s]
+    if node.flags & cui.TREE_LOADING ~= 0 then
+      const kind = self.kinds[s]
+      if kind == TREE_UNLOADED and node.flags & cui.TREE_OPEN ~= 0 then
+        if not asked[s] then
+          asked[s] = true
+          self.asked[#self.asked + 1] = s
+        end
+      elseif kind ~= TREE_PENDING then
+        node.flags = node.flags & ~cui.TREE_LOADING
+      end
+    end
+  end
+end
+
+-- The loads to run after a show: the branches CUI asked for and the ones opened from code.
+-- Returns the first loader error; every later branch still unloaded closes.
+local function Tree:run_loads(): (boolean, value, string)
+  local failed, err, trace = false, nil as value, ""
+  const want = self.asked
+  self.asked = {}
+  for i = 1, #want do
+    const n = want[i]
+    const kind = self.kinds[n]
+    const node = self.nodes[n]
+    if kind == TREE_UNLOADED then
+      const loader? = self.loader
+      if node.flags & cui.TREE_OPEN == 0 then
+        node.flags = node.flags & ~cui.TREE_LOADING
+      elseif failed then
+        node.flags = node.flags & ~(cui.TREE_LOADING | cui.TREE_OPEN)
+      elseif loader == nil then
+        -- no loader yet: the branch shows its loading row and is asked again
+        node.flags = node.flags | cui.TREE_LOADING
+        self.asked[#self.asked + 1] = n
+      else
+        const request: Load<|T|> = { parent = self.items[n], tree = self }
+        self.requests[n] = request
+        self.kinds[n] = TREE_PENDING
+        node.flags = node.flags | cui.TREE_LOADING
+        do
+          const kids? = loader(request)
+          if kids ~= nil and self.requests[n] == request then self:replace_children(n, kids, "views.Tree:show") end
+        catch
+          failed, err, trace = true, error, traceback
+          if self.requests[n] == request then
+            self.requests[n] = nil
+            self.kinds[n] = TREE_UNLOADED
+            node.flags = node.flags & ~(cui.TREE_LOADING | cui.TREE_OPEN)
+          end
+        end
+      end
+    elseif kind == TREE_LEAF or kind == TREE_LOADED then
+      -- its children are known: there is nothing to wait for
+      node.flags = node.flags & ~cui.TREE_LOADING
+    end
+  end
+  return failed, err, trace
+end
+
+--- Show the tree as a tree table and report what happened this frame.
+--
+-- The first column names the items: indentation, chevron, `icon(item)` and `text(item)`;
+-- typing jumps to a name. Further columns use `cell` (a builder) or `text`. `draggable`: rows
+-- drag to move items; `can_drop(place)` may refuse a place, and the tree itself refuses a drop
+-- inside a branch whose children are not loaded. `menu(ui, item)` builds the context menu of the
+-- item it was opened for. A click on a sortable header sorts every level by that column's
+-- `less`, all or nothing.
+--
+-- After the table's scope ended, in this order: the cursor, the loads CUI asked for and the drop
+-- are applied (no application code); the header sort; the loaders; the menu; then the events
+-- are returned. While `show` runs the tree is locked (methods that change it raise `cui.Error`);
+-- the first error of a builder, reader, comparator or loader leaves `show` unchanged, with every
+-- scope it opened ended. A tree whose slots were renumbered (`clear`, or a repack after many
+-- removals) starts each presentation with fresh CUI state: no menu, press, drag or Shift anchor
+-- survives the renumbering, in any Context. Show distinct trees at one place under distinct ids.
+--
+-- A repack waits until the primary button was up at two shows of the tree in a row, so a press,
+-- drag or release is not renumbered under its Context; a repack while another Context shows the
+-- tree ends that gesture without a drop.
+--
+-- Cost: CUI's marshal of every slot (retired slots included until a repack); three closures and
+-- one `TreeEvents` per call; the builders' work for the rows in view.
+function Tree:show(ui: cui.Context, id: string, columns: const? {Column<|T|>}, width: cui.Size?,
+                   height: cui.Size?, row_height: float?, guides: boolean, draggable: boolean,
+                   can_drop: (function (Drop<|T|>): boolean)?,
+                   menu: (function (cui.Context, T))?): TreeEvents<|T|>
+  if self.busy ~= IDLE then fail("views.Tree:show", tree_busy_message(self.busy)) end
+  if #columns == 0 then fail("views.Tree:show", "a tree needs at least one column") end
+  const name? = columns[1].text
+  if name == nil then fail("views.Tree:show", "the first column needs `text`: it names the items") end
+  -- retired slots are reclaimed between gestures: the button is up, and was up at the last show
+  -- (a release this frame still drops on the old numbering)
+  const down = ui:mouse_down(cui.MOUSE_LEFT)
+  if self.dead >= TREE_REPACK_MIN and self.dead > self.live and not down and not self.pressed then self:repack() end
+  self.pressed = down
+  const key = self:widget_key(id)
+  sync_grid_columns(self.cols, columns)
+  self.header.column, self.header.descending = column_index(columns, self.sorted), self.descending
+  const items = self.items
+  const icon? = columns[1].icon
+  const before = self:cursor_slot()
+  local clicked = 0
+  local cursor = 0
+  self.busy = SHOWING
+  defer self.busy = IDLE
+  do
+    const _, c = data.tree_table { ui = ui, id = key, columns = self.cols, nodes = self.nodes, width = width,
+      height = height, row_height = row_height, root = self.root, sort = self.header, cursor = before,
+      guides = guides, draggable = draggable, into = self.into,
+      label = function (n: integer): string
+        const item? = items[n]
+        if name == nil or item == nil then return "" end
+        return name(item)
+      end,
+      can_drop = function (target: integer, where: integer): boolean
+        if self.kinds[target] == TREE_FREE or self:closed_to_drops(target, where) then return false end
+        if can_drop == nil then return true end
+        const item = items[target]
+        return can_drop(tree_drop(item, where))
+      end,
+      body = function ()
+        while true do
+          const n = data.tree_table_row(ui)
+          if n == 0 then break end
+          if data.tree_table_row_clicked(ui) and ui:key_mods() & (cui.MOD_SHIFT | cui.MOD_PRIMARY) == 0 then clicked = n end
+          const item? = items[n]
+          if item ~= nil and name ~= nil then
+            data.tree_table_name(ui, name(item), icon ~= nil and icon(item) or "")
+            for k = 2, #columns do
+              const col = columns[k]
+              const cell? = col.cell
+              const text? = col.text
+              if cell ~= nil then
+                data.data_grid_cell(ui)
+                cell(ui, item)
+              elseif text ~= nil then
+                data.data_grid_cell_text(ui, text(item))
+              else
+                data.data_grid_cell_text(ui, "")
+              end
+            end
+          end
+        end
+      end }
+    cursor = c
+  catch
+    self:reconcile()
+    raise error, traceback
+  end
+  -- The table ended and wrote the nodes back. First what calls no application code: the cursor,
+  -- the loads (known children clear CUI's loading flag now, the rest wait to be served) and the drop.
+  const ev = self.into
+  if cursor > 0 and cursor <= #self.kinds and self.kinds[cursor] ~= TREE_FREE then self.at = cursor end
+  for i = 1, #ev.load do
+    const n = ev.load[i]
+    const kind = self.kinds[n]
+    if kind == TREE_UNLOADED then
+      self.asked[#self.asked + 1] = n
+    elseif kind ~= TREE_PENDING then
+      self.nodes[n].flags = self.nodes[n].flags & ~cui.TREE_LOADING
+    end
+  end
+  local moved: Moved<|T|>? = nil
+  const target = ev.drop_target
+  if #ev.dropped > 0 and target > 0 and self.kinds[target] ~= TREE_FREE and not self:closed_to_drops(target, ev.drop_where) then
+    const dropped: {T} = {}
+    const slots: {integer} = {}
+    for i = 1, #ev.dropped do
+      const n = ev.dropped[i]
+      const item? = items[n]
+      if item ~= nil then
+        slots[#slots + 1] = n
+        dropped[#dropped + 1] = item
+      end
+    end
+    if #slots > 0 then
+      const to_item = items[target]
+      const to = tree_drop(to_item, ev.drop_where)
+      if self:relink(slots, target, ev.drop_where) then moved = Moved<|T|> { items = dropped as const {T}, to = to } end
+    end
+  end
+  -- A header click: sort by that column. A raising `less` keeps the order and the indicator.
+  const by_column = self.header.column
+  if by_column ~= column_index(columns, self.sorted) or self.header.descending ~= self.descending then
+    if by_column >= 1 and by_column <= #columns then
+      const by = columns[by_column]
+      const less? = by.less
+      if less ~= nil then
+        self:sort_levels(less, self.header.descending)
+        self.sorted, self.descending = by, self.header.descending
+        ui:request_redraw()
+      end
+    end
+  end
+  const failed, err, trace = self:run_loads()
+  if failed then raise err, trace end
+  if menu ~= nil then
+    data.tree_table_menu_with(ui, key, function (node: integer)
+      const item? = items[node]
+      if item ~= nil then menu(ui, item) end
+    end, 0)
+  end
+  local clicked_item: T? = nil
+  if clicked > 0 then clicked_item = items[clicked] end
+  local activated: T? = nil
+  if ev.activated > 0 then activated = items[ev.activated] end
+  local cursor_moved: T? = nil
+  if self.at ~= before and self.at > 0 then cursor_moved = items[self.at] end
+  local expanded: T? = nil
+  if ev.expanded > 0 then expanded = items[ev.expanded] end
+  local collapsed: T? = nil
+  if ev.collapsed > 0 then collapsed = items[ev.collapsed] end
+  return { clicked = clicked_item, activated = activated, cursor_moved = cursor_moved, expanded = expanded,
+           collapsed = collapsed, selection_changed = ev.selection_changed, moved = moved }
+end
+
+--- A tree read from `children` now: `children(item)` returning nil makes `item` a leaf, an Array
+-- (even empty) a branch with those children, in order. Afterwards the `Tree` is the authority.
+-- Raises for an item that appears twice or a hole. O(items); no recursion.
+function tree_of<|T|>(roots: const? {T}, children: function (T): {T}?): Tree<|T|>
+  const t: Tree<|T|> = tree_new(nil)
+  const todo: {T} = copy_of(roots, "views.tree_of")
+  const parents: {integer} = {}
+  for i = 1, #todo do parents[i] = 0 end
+  local head = 1
+  while head <= #todo do
+    const item = todo[head]
+    const p = parents[head]
+    head = head + 1
+    if t.slots[item] ~= nil then fail("views.tree_of", "an item appears twice") end
+    const kids? = children(item)
+    const n = t:alloc(item, kids ~= nil and TREE_LOADED or TREE_LEAF)
+    t:append(n, p)
+    if kids ~= nil then
+      const given = copy_of(kids, "views.tree_of")
+      for i = 1, #given do
+        todo[#todo + 1] = given[i]
+        parents[#todo] = n
+      end
+    end
+  end
+  return t
+end
+
+--- A lazy tree holding `roots`: `is_branch(item)` says which items can be opened, and `load` is
+-- asked for a branch's children the first time it opens (or after `unload`). `load` may be
+-- given later with `Tree:set_loader`. Raises for a duplicate or a hole.
+function lazy_tree<|T|>(roots: const? {T}, is_branch: function (T): boolean,
+                        load: (function (Load<|T|>): {T}?)?): Tree<|T|>
+  const t: Tree<|T|> = tree_new(is_branch)
+  t.loader = load
+  const first = copy_of(roots, "views.lazy_tree")
+  for i = 1, #first do t:add(first[i]) end
+  return t
+end

@@ -1,0 +1,17 @@
+-- expect: local variable s do not match, expected string but found
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(to: views.Drop<|Item|>): string
+  case to
+  when inside(parent) then
+    const s: string = parent
+    return s
+  else
+    return ""
+  end
+end

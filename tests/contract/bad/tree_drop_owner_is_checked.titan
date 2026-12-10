@@ -1,0 +1,11 @@
+-- expect: but found cui.views.Drop<|string|>
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(t: views.Tree<|Item|>, item: Item): boolean
+  return t:move({ item }, views.Drop<|string|>.inside("dir"))
+end

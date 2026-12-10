@@ -1,0 +1,13 @@
+-- expect: cannot cast 'const {
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(ui: cui.Context, t: views.Tree<|Item|>): {Item}?
+  const moved? = t:show(ui, "t", {}).moved
+  if moved == nil then return nil end
+  return moved.items as {Item}
+end

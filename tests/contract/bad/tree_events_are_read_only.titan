@@ -1,0 +1,12 @@
+-- expect: cannot assign to const field 'clicked'
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(ui: cui.Context, t: views.Tree<|Item|>, item: Item)
+  const ev = t:show(ui, "t", {})
+  ev.clicked = item
+end

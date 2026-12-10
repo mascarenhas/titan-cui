@@ -1,0 +1,11 @@
+-- expect: Item but found nil
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(t: views.Tree<|Item|>)
+  t:set_cursor(nil)
+end

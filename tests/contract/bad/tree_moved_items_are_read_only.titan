@@ -1,0 +1,12 @@
+-- expect: cannot assign to an element of const Array
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(ui: cui.Context, t: views.Tree<|Item|>, item: Item)
+  const moved? = t:show(ui, "t", {}).moved
+  if moved ~= nil then moved.items[1] = item end
+end

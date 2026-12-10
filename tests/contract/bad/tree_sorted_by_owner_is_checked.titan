@@ -1,0 +1,12 @@
+-- expect: expected cui.views.Column<|string|>? but found cui.views.Column<|
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(t: views.Tree<|Item|>): views.Column<|string|>?
+  const by?, _ = t:sorted_by()
+  return by
+end

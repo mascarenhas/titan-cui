@@ -1,0 +1,11 @@
+-- expect: Tree:show' do not match, expected const? { cui.views.Column<|
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(ui: cui.Context, t: views.Tree<|Item|>, columns: {views.Column<|string|>})
+  t:show(ui, "t", columns)
+end

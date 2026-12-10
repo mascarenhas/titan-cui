@@ -1,0 +1,11 @@
+-- expect: field 'nodes' not found in record 'cui.views.Tree'
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+function f(t: views.Tree<|Item|>): integer
+  return #t.nodes
+end

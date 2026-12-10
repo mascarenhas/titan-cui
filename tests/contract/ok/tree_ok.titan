@@ -1,0 +1,147 @@
+--- Every argument and result type `views.Tree` and its values promise, spelled out by an
+-- outside consumer: `const`, mutable and literal Arrays for every `const? {T}` parameter, typed
+-- locals for every result, every event field and every `Drop` payload.
+local cui = import "cui"
+local views = import "cui.views"
+
+record Item
+  const name: string
+end
+
+local const NAME: views.Column<|Item|> = views.Column<|Item|> { title = "Name",
+  text = function (i: Item): string return i.name end,
+  icon = function (_: Item): string return "" end,
+  less = function (a: Item, b: Item): boolean return a.name < b.name end }
+
+local function children_of(i: Item): {Item}?
+  if i.name == "dir" then return {} end
+  return nil
+end
+
+--- A place, read back through its payload.
+function place_name(to: views.Drop<|Item|>): string
+  case to
+  when before(sibling) then
+    const s: Item = sibling
+    return "before " .. s.name
+  when inside(parent) then
+    const p: Item = parent
+    return "inside " .. p.name
+  when after(sibling) then
+    const s: Item = sibling
+    return "after " .. s.name
+  end
+end
+
+--- What a show reported, read field by field.
+function report(ev: views.TreeEvents<|Item|>): string
+  const clicked: Item? = ev.clicked
+  const activated: Item? = ev.activated
+  const cursor_moved: Item? = ev.cursor_moved
+  const expanded: Item? = ev.expanded
+  const collapsed: Item? = ev.collapsed
+  const changed: boolean = ev.selection_changed
+  local out = changed and "changed" or ""
+  if clicked ~= nil then out = out .. clicked.name end
+  if activated ~= nil then out = out .. activated.name end
+  if cursor_moved ~= nil then out = out .. cursor_moved.name end
+  if expanded ~= nil then out = out .. expanded.name end
+  if collapsed ~= nil then out = out .. collapsed.name end
+  const moved: views.Moved<|Item|>? = ev.moved
+  if moved ~= nil then
+    const items: const {Item} = moved.items
+    const to: views.Drop<|Item|> = moved.to
+    out = out .. #items .. place_name(to)
+  end
+  return out
+end
+
+--- Building and changing a tree with every parameter form.
+function build(frozen: const {Item}, mutable: {Item}): views.Tree<|Item|>
+  const t: views.Tree<|Item|> = views.Tree<|Item|>()
+  const dir = Item("dir")
+  t:add(Item("a"))
+  t:add(Item("b"), nil)
+  t:add_branch(dir)
+  t:add_branch(Item("sub"), dir)
+  t:set_children(dir, frozen)
+  t:set_children(dir, mutable)
+  t:set_children(dir, { Item("c") })
+  const moved: boolean = t:move(mutable, views.Drop<|Item|>.inside(dir))
+  const moved_frozen: boolean = t:move(frozen, views.Drop<|Item|>.before(dir))
+  const moved_literal: boolean = t:move({ dir }, views.Drop<|Item|>.after(dir))
+  const removed: boolean = t:remove(dir)
+  if moved and moved_frozen and moved_literal and removed then t:clear() end
+  t:sort(function (x: Item, y: Item): boolean return x.name < y.name end, true)
+  t:unload(dir)
+  return t
+end
+
+--- Reading a tree, and its view state.
+function read(t: views.Tree<|Item|>, item: Item): string
+  const has: boolean = t:contains(item)
+  const n: integer = t:count()
+  const parent: Item? = t:parent(item)
+  const top: {Item} = t:children(nil)
+  const below: {Item} = t:children(item)
+  const branch: boolean = t:is_branch(item)
+  const open: boolean = t:is_open(item)
+  const loading: boolean = t:is_loading(item)
+  const selected: boolean = t:is_selected(item)
+  const chosen: {Item} = t:selection()
+  const cursor: Item? = t:cursor()
+  const by: views.Column<|Item|>?, descending: boolean = t:sorted_by()
+  local walked = 0
+  t:walk(function (_: Item, depth: integer) walked = walked + depth end)
+  t:set_open(item, true)
+  t:reveal(item)
+  t:set_cursor(item)
+  t:select(item, false)
+  t:clear_selection()
+  top[#top + 1] = item
+  chosen[#chosen + 1] = item
+  local out = n .. #top .. #below .. #chosen .. walked
+  if has and branch and open and loading and selected and descending then out = out .. "!" end
+  if parent ~= nil then out = out .. parent.name end
+  if cursor ~= nil then out = out .. cursor.name end
+  if by ~= nil then out = out .. by.title end
+  return out
+end
+
+--- Lazy trees, their loader and its requests.
+function lazy(roots: const {Item}, later: {views.Load<|Item|>}): views.Tree<|Item|>
+  const t: views.Tree<|Item|> = views.lazy_tree(roots, function (i: Item): boolean return i.name == "dir" end,
+    function (request: views.Load<|Item|>): {Item}?
+      const parent: Item = request.parent
+      if parent.name == "now" then return {} end
+      later[#later + 1] = request
+      return nil
+    end)
+  t:set_loader(function (request: views.Load<|Item|>): {Item}?
+    later[#later + 1] = request
+    return nil
+  end)
+  const eager: views.Tree<|Item|> = views.tree_of(roots, children_of)
+  const mutable: views.Tree<|Item|> = views.tree_of({ Item("dir") }, children_of)
+  const without: views.Tree<|Item|> = views.lazy_tree<|Item|>({ Item("x") }, function (_: Item): boolean return false end)
+  if eager:count() + mutable:count() + without:count() < 0 then return eager end
+  for i = 1, #later do
+    const request = later[i]
+    const current: boolean = request:is_current()
+    const finished: boolean = request:finish({ Item("k") })
+    const aborted: boolean = current and not finished and request:abort()
+    if aborted then break end
+  end
+  return t
+end
+
+--- Showing with every parameter, positionally and by name.
+function show(ui: cui.Context, t: views.Tree<|Item|>, columns: const {views.Column<|Item|>}, mine: {views.Column<|Item|>}): string
+  const ev: views.TreeEvents<|Item|> = t:show { ui = ui, id = "tree", columns = columns, width = cui.FILL,
+    height = cui.px(300.0), row_height = 28.0, guides = true, draggable = true,
+    can_drop = function (to: views.Drop<|Item|>): boolean return place_name(to) ~= "" end,
+    menu = function (_: cui.Context, item: Item) if item.name == "" then return end end }
+  const positional: views.TreeEvents<|Item|> = t:show(ui, "other", mine)
+  const literal: views.TreeEvents<|Item|> = t:show(ui, "third", { NAME })
+  return report(ev) .. report(positional) .. report(literal)
+end
