@@ -553,6 +553,7 @@ function board_item(ui: cui.Context, item_id: integer, body: function(), rect: c
   o.locked = locked
   const r = ffi.cui_board_item_begin_ex(raw, item_id, rect_p, o)
   cui.scope_begun(ui, e, r, true)
+  const b_ret_2 = cui.rect_of_c(rect_p[0])
   if r then
     local ok = false
     do
@@ -566,7 +567,7 @@ function board_item(ui: cui.Context, item_id: integer, body: function(), rect: c
     cui.scope_ended(ui, ended)
     cui.scope_finish(ui, ended, op)
   end
-  return r, cui.rect_of_c(rect_p[0])
+  return r, b_ret_2
 end
 
 --- What the user deleted, one id per call; call them right after planning.begin_board.

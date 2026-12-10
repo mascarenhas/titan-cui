@@ -773,12 +773,19 @@ local function helper_record(err: value, trace: string)
   helper_trace = trace
 end
 
+-- Decrement helper_depth and settle any Hud abandon deferred while a contextless helper
+-- callback was running (R7).
+local function leave_helper_callback()
+  helper_depth = helper_depth - 1
+  if helper_depth == 0 then settle_pending_teardowns() end
+end
+
 -- Comparison result for C: -1, 0 or 1; 2 when refused (no closure, or a failure is latched).
 local function run_compare(a: integer, b: integer): integer
   const cmp? = helper_compare
   if cmp == nil or helper_failed then return 2 end
   helper_depth = helper_depth + 1
-  defer helper_depth = helper_depth - 1
+  defer leave_helper_callback()
   const r = cmp(a + 1, b + 1)
   if r < 0 then return -1 end
   if r > 0 then return 1 end

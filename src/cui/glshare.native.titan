@@ -29,9 +29,16 @@ function Context:gl_epoch(): integer
   return serial
 end
 
+-- Contexts whose Hud was abandoned during a contextless helper callback (`helper_depth > 0`);
+-- drained when the outermost helper callback returns (`dispatch.titan`).
+local const pending_teardowns: {Context} = {}
+
 -- Run `after` (it must not raise) once nothing is under way on `ui`: see settle_teardown.
 local function defer_teardown(ui: Context, after: function())
   share_of(ui).after = after
+  if helper_depth > 0 then
+    pending_teardowns[#pending_teardowns + 1] = ui
+  end
 end
 
 -- Runs the pending teardown once `teardown_safe`. Called where the last thing under way can
@@ -45,4 +52,19 @@ local function settle_teardown(ui: Context)
   if after == nil or not teardown_safe(ui) then return end
   s.after = nil
   do after() catch end
+end
+
+-- Drains any deferred teardowns recorded while `helper_depth > 0`, re-queueing any that are
+-- still waiting on a scope, callback, or GL ticket on their own Context. Never raises.
+local function settle_pending_teardowns()
+  const n = #pending_teardowns
+  if n == 0 then return end
+  const batch: {Context} = {}
+  for i = 1, n do
+    batch[i] = pending_teardowns[i]
+    pending_teardowns[i] = nil
+  end
+  for i = 1, n do
+    settle_teardown(batch[i])
+  end
 end

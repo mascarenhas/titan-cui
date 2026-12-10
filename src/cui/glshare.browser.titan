@@ -29,3 +29,6 @@ end
 -- No Hud is abandoned in the browser (cui.web.Hud has no `abandon`): no teardown waits.
 local function settle_teardown(_ui: Context)
 end
+
+local function settle_pending_teardowns()
+end

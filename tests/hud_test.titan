@@ -6,6 +6,7 @@
 local cui = import "cui"
 local hud = import "cui.hud"
 local draw = import "cui.draw"
+local data = import "cui.data"
 local layout = import "cui.layout"
 local gc = import "gc"
 local os = import "os"
@@ -209,6 +210,29 @@ local function abandon_under_way(gles: boolean)
   iui:input_mouse_move(1.0, 1.0)
   test.assert(hooked:is_closed() and iui:is_closed(), "freed when the input call returned")
   test.assert(ffi.gl_host_calls() == before, "abandon in an input hook makes no OpenGL call")
+  -- A contextless helper callback (data.tree_sort comparator) capturing an idle Hud (R7):
+  -- freed as soon as the helper callback returns, with no extra Hud call or GL call.
+  const sorted = hud_with_frame()
+  const sui = sorted:ui()
+  const nodes: {data.TreeNode} = {
+    data.TreeNode { parent = 0, first_child = 0, next_sibling = 2, flags = 0 },
+    data.TreeNode { parent = 0, first_child = 0, next_sibling = 0, flags = 0 },
+  }
+  before = ffi.gl_host_calls()
+  local abandoned_in_cmp = false
+  local waited_in_cmp = false
+  data.tree_sort(nodes, 1, function (a: integer, b: integer): integer
+    if not abandoned_in_cmp then
+      abandoned_in_cmp = true
+      sorted:abandon()
+      waited_in_cmp = sorted:is_closed() and sui:gl_epoch() == 0 and not sui:is_closed()
+    end
+    return b - a
+  end)
+  test.assert(abandoned_in_cmp and waited_in_cmp, "disarmed inside tree_sort comparator, deferred until helper exits")
+  test.assert(sorted:is_closed() and sui:gl_epoch() == 0 and sui:is_closed(),
+              "freed as soon as contextless helper callback returned")
+  test.assert(ffi.gl_host_calls() == before, "abandon in tree_sort comparator makes no OpenGL call")
   test.assert(ffi.gl_host_take_error() == 0, "no GL error")
 end
 

@@ -1885,6 +1885,18 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   append(epre, be.pre)
   for k, l in ipairs(epre) do table.insert(ebody, pos + k, l) end
   append(out, ebody)
+  -- Copy begin out-parameters out of C arena memory immediately after C begin, before the body
+  -- or `scope_finish` can free an abandoned Hud's context (CR-F16).
+  local b_exprs = {}
+  for k, r in ipairs(brets) do
+    if r.expr ~= "r" and (r.expr:find("%[0%]") or r.expr:find("_p", 1, true)) then
+      local v = "b_ret_" .. k
+      out[#out + 1] = "  const " .. v .. " = " .. r.expr
+      b_exprs[k] = v
+    else
+      b_exprs[k] = r.expr
+    end
+  end
   local ind = "  "
   local ret_t = pe.fn.returns
   if be.need_r then
@@ -1929,7 +1941,7 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
     for _, l in ipairs(be.post) do out[#out + 1] = rename(l) end
   end
   local exprs = {}
-  for _, r in ipairs(brets) do exprs[#exprs + 1] = r.expr end
+  for k = 1, #brets do exprs[#exprs + 1] = b_exprs[k] end
   for _, r in ipairs(erets) do exprs[#exprs + 1] = rename(r.expr) end
   if #exprs > 0 then out[#out + 1] = "  return " .. table.concat(exprs, ", ") end
   out[#out + 1] = "end"

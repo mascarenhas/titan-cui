@@ -103,7 +103,7 @@ function Hud:render()
 
 Draw the last ended frame into the whole framebuffer bound for drawing: the viewport is (0, 0, `render_size()`), with its origin at the framebuffer's bottom-left corner. One pass, no clear. Repeat it after every host redraw until the next `begin_frame`. To put the overlay in a part of a window, give it a framebuffer of that size and composite it yourself.
 
-If the host presents a framebuffer other than 0 and another renderer sharing the context (such as titan-gpu) has run an offscreen pass, a factory or a readback since the host bound it, bind the host's framebuffer again before `render`: those calls leave framebuffer 0 bound (titan-gpu's ownership and state guide lists what its calls leave behind).
+If the host presents a framebuffer other than 0 and another renderer sharing the context (such as titan-gpu) has run a framebuffer-touching call (an offscreen pass, a target/clearing factory, or a readback) since the host bound it, bind the host's framebuffer again before `render`: those calls leave framebuffer 0 bound (titan-gpu's ownership and state guide lists what its calls leave behind).
 
 Raises: `frame.none` before the first `end_frame` or while a frame is open; `gl.busy`; `callback.reentry`; `hud.closed`.
 
