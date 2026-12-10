@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.2.0 (2026-12-10)
+
+High-level typed model modules built in pure Titan atop the 0.1.0 bindings,
+with full backwards compatibility for existing `0.1.0` callers.
+
+- Four new pure-Titan modules compiled into both `titan-cui` and
+  `titan-cui-browser`:
+  - `cui.views`: `Column<|T|>`, `Tree<|T|>` (with typed `Drop<|T|>`,
+    `Moved<|T|>`, `TreeEvents<|T|>`, `Load<|T|>` lazy loading, `tree_of`,
+    `lazy_tree`, drag-and-drop, and multi-Context presentation reset on clear
+    or repack), `Table<|T|>` (plain `show` and virtualized `grid` with staged
+    atomic sorting and row-tracking selection/cursor/anchor), and `List<|T|>`
+    (plain and reorderable with stable per-item identity and external-change
+    drag cancellation).
+  - `cui.kanban`: `Board<|T|>`, `Lane<|T|>`, `Move<|T|>`, and
+    `BoardEvents<|T|>` with single-owner lanes/cards, `const {T}` snapshots,
+    and typed cross-lane/within-lane drops.
+  - `cui.forms`: `Choice<|T|>` (segmented, radio group, select, and detached
+    `labels()` for `navigation.tabs`), `Form` (text, toggle, number, choice,
+    and custom rows with validation, submission, and guarded `reset`), plus
+    `submitted` and `changed` input-flag predicates.
+  - `cui.commands`: `Palette` with shortcut activation, close-before-run
+    dispatch, recursive-`show` protection, and per-palette id scoping.
+- Strictly additive low-level `cui.data` primitives (`data.data_grid_with`,
+  `data.tree_table_menu_with`, and `data.tree_table_row_clicked` backed by
+  vendored `patches/0008-tree-table-row-clicked.patch`), preserving all 1,926
+  pinned `0.1.0` declarations unchanged.
+- New outside-consumer API contract and purity gate (`make api-contract`,
+  `tools/api_contract.lua`, `tests/contract/{ok,bad}/`) checking qualifiers,
+  owner generics, union payloads, and zero `foreign`/`ffi.`/source imports in
+  the high-level modules on both native and browser providers.
+- Migrated `workbench-studio`, `async-dashboard`, `todo-cui`, and `orbital-hud`
+  to the `0.2.0` models and state-cell patterns while keeping `caffeine-instrument`
+  at zero per-frame allocations and every example within its `0.1.0` size
+  budget; added reference pages, `doc/explanation/model-views.md`, four
+  how-to guides, and updated `skills/titan-cui/SKILL.md`.
+
 ## 0.1.0 (2026-12-09)
 
 First release of titan-cui: Titan bindings to [CUI](https://github.com/yappologistic/CUI)
