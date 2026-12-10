@@ -1,0 +1,5 @@
+# Ubuntu 24.04 Xvfb (without MIT-SHM): libGLX_mesa.so.0's display-close hook
+# calls XShmDetach -> XextAddDisplay inside XCloseDisplay when tearing down an
+# OpenGL X11 display, leaking two XExtDisplayInfo allocations (232 bytes)
+# inside libXext.so.6 outside CUI.
+leak:XShmDetach

@@ -1538,7 +1538,11 @@ local function cmd_c_test(o)
       end
    end
    local failed = 0
-   local sanitizer_env = asan and { "ASAN_OPTIONS=detect_leaks=1:abort_on_error=0", "UBSAN_OPTIONS=print_stacktrace=1" } or {}
+   local sanitizer_env = asan and {
+      "ASAN_OPTIONS=detect_leaks=1:abort_on_error=0",
+      "LSAN_OPTIONS=suppressions=" .. ROOT .. "/tests/c/lsan.supp",
+      "UBSAN_OPTIONS=print_stacktrace=1",
+   } or {}
    for _, c in ipairs(cases) do
       local argv = { build(c.test, c.x11) }
       append(argv, c.args or {})

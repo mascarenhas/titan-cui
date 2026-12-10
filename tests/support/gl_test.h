@@ -10,7 +10,9 @@
 #ifndef CUI_TESTS_GL_TEST_H
 #define CUI_TESTS_GL_TEST_H
 
+#if !defined(_WIN32)
 #include <dlfcn.h>
+#endif
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,9 +111,11 @@ static inline int gl_test_is_texture(gl_test_loader loader, unsigned tex) {
 
 /* ---- a host-owned context (surfaceless EGL) ---- */
 
-static void *gl_host_egl, *gl_host_dpy, *gl_host_surf, *gl_host_ctx;
 static void *(*gl_host_gpa)(const char *);
 static long gl_host_count;
+
+#if !defined(_WIN32)
+static void *gl_host_egl, *gl_host_dpy, *gl_host_surf, *gl_host_ctx;
 
 static inline const char *gl_host_open(int width, int height, int gles) {
     if (!gl_host_egl) gl_host_egl = dlopen("libEGL.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -170,6 +174,18 @@ static inline void gl_host_close(void) {
     if (gl_host_surf) DestroySurface(gl_host_dpy, gl_host_surf);
     gl_host_ctx = gl_host_surf = NULL;
 }
+#else
+static inline const char *gl_host_open(int width, int height, int gles) {
+    (void)width;
+    (void)height;
+    (void)gles;
+    return "surfaceless EGL is not available on Windows";
+}
+static inline void *gl_host_proc(const char *name) { return gl_host_gpa ? gl_host_gpa(name) : NULL; }
+static inline void gl_host_release_current(void) {}
+static inline void gl_host_make_current(void) {}
+static inline void gl_host_close(void) {}
+#endif
 
 /* A sentinel error the host leaves pending (GL_INVALID_ENUM), and the flag read once. */
 static inline void gl_host_raise_error(void) {
