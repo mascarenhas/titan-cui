@@ -235,3 +235,114 @@ function test_menu_body_error_leaves_a_hand_written_frame_balanced(_: test.Conte
   t.menu_body = nil
   ui:frame(body)
 end
+
+-- The cui.Error a call raises (nil when it raises something else or nothing).
+local function error_of(action: function ()): cui.Error?
+  local got: cui.Error? = nil
+  do
+    action()
+  catch
+    if error is cui.Error then got = error as cui.Error end
+  end
+  return got
+end
+
+function test_with_forms_name_themselves_in_errors(_: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    off.expect_error("data.data_grid_with", function ()   -- one bool per row
+      data.data_grid_with { ui = u, id = "grid", columns = grid_columns(), row_count = 3, selected = { true },
+                            body = function (_first: integer, _last: integer) end }
+    end)
+    const leak? = error_of(function ()
+      data.data_grid_with { ui = u, id = "grid", columns = grid_columns(), row_count = 3,
+                            body = function (_first: integer, _last: integer) layout.begin_row(u) end }
+    end)
+    test.assert(leak ~= nil and leak.operation == "scope.unbalanced"
+      and strings.find(leak.message, "data.data_grid_with:", 1, true) == 1,
+      "the leaked scope is reported for data_grid_with")
+  end)
+  const t = table_of()
+  const body = function (u: cui.Context) show(t, u) end
+  off.frames(ui, 3, body)
+  t.menu_body = function (_u: cui.Context, _node: integer) end
+  right_click(ui, t, 1, body)
+  t.menu_body = function (u: cui.Context, _: integer) layout.begin_row(u) end
+  ui:frame(function (u: cui.Context)
+    const leak? = error_of(function () show(t, u) end)
+    test.assert(leak ~= nil and leak.operation == "scope.unbalanced"
+      and strings.find(leak.message, "data.tree_table_menu_with:", 1, true) == 1,
+      "the leaked scope is reported for tree_table_menu_with")
+  end)
+end
+
+function test_grids_and_tree_tables_do_not_nest_on_one_context(_: test.Context)
+  const ui = off.context(480, 360)
+  defer ui:close()
+  const other = off.context(480, 360)
+  defer other:close()
+  local inner_grid, inner_tree, outer_rows, other_rows = "", "", 0, 0
+  ui:frame(function (u: cui.Context)
+    data.data_grid_with { ui = u, id = "outer", columns = grid_columns(), row_count = 3, height = cui.px(240.0),
+                          body = function (f: integer, l: integer)
+      for row = f, l do
+        data.data_grid_row(u, row)
+        if row == 1 then
+          const g? = error_of(function ()
+            data.data_grid_with { ui = u, id = "inner", columns = grid_columns(), row_count = 2,
+                                  body = function (_first: integer, _last: integer) end }
+          end)
+          if g ~= nil then inner_grid = g.operation end
+          const tt? = error_of(function ()
+            data.tree_table { ui = u, id = "files", columns = { data.GridColumn { title = "Name" } }, nodes = leaves(),
+                              body = function () end }
+          end)
+          if tt ~= nil then inner_tree = tt.operation end
+          -- another Context has grids of its own
+          other:frame(function (o: cui.Context)
+            data.data_grid_with { ui = o, id = "elsewhere", columns = grid_columns(), row_count = 2,
+                                  body = function (f2: integer, l2: integer)
+              for r = f2, l2 do
+                data.data_grid_row(o, r)
+                data.data_grid_cell_text(o, "x")
+                other_rows = other_rows + 1
+              end
+            end }
+          end)
+        end
+        data.data_grid_cell_text(u, "r" .. row)
+        data.data_grid_cell_text(u, "1")
+        outer_rows = outer_rows + 1
+      end
+    end }
+    test.assert(scopes.depth(u) == 0, "every scope ended")
+  end)
+  test.assert(inner_grid == "data.data_grid_with", "a grid inside a grid is refused, got " .. inner_grid)
+  test.assert(inner_tree == "data.tree_table", "a tree table inside a grid is refused, got " .. inner_tree)
+  test.assert(outer_rows == 3, "the outer grid built every row, got " .. outer_rows)
+  test.assert(other_rows == 2, "a grid on another Context works, got " .. other_rows)
+  -- the other way round: a grid in a tree table's row
+  const t = table_of()
+  local refused = ""
+  local rows = 0
+  ui:frame(function (u: cui.Context)
+    data.tree_table { ui = u, id = "files", columns = { data.GridColumn { title = "Name" } }, nodes = t.nodes,
+                      body = function ()
+      while true do
+        const n = data.tree_table_row(u)
+        if n == 0 then break end
+        if n == 1 then
+          const g? = error_of(function ()
+            data.data_grid_with { ui = u, id = "inner", columns = grid_columns(), row_count = 2,
+                                  body = function (_first: integer, _last: integer) end }
+          end)
+          if g ~= nil then refused = g.operation end
+        end
+        data.tree_table_name(u, NAMES[n], "")
+        rows = rows + 1
+      end
+    end }
+  end)
+  test.assert(refused == "data.data_grid_with" and rows == 3, "a grid inside a tree table is refused and every row built")
+end

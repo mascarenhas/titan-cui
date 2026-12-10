@@ -274,3 +274,36 @@ function test_snapshots_are_reused_until_a_change(_: test.Context)
   test.assert(board:lanes() ~= lanes and #board:lanes() == 2 and board:lanes()[2] == doing, "a new lane, a new snapshot")
   test.assert(todo.title == "Todo" and todo.limit == 2 and todo.dot == nil, "lane fields")
 end
+
+function test_nil_and_nan_are_refused_before_the_board_changes(_: test.Context)
+  const ui = off.context(800, 600)
+  defer ui:close()
+  const board = kanban.Board<|value|>()
+  const todo = board:add_lane("Todo")
+  board:add("a", todo)
+  local caught = ""
+  do board:add(nil, todo, 1) catch caught = operation_of(error) end
+  test.assert(caught == "kanban.Board:add", "nil is refused: " .. caught)
+  caught = ""
+  do board:add(0.0 / 0.0, todo, 1) catch caught = operation_of(error) end
+  test.assert(caught == "kanban.Board:add", "NaN is refused: " .. caught)
+  test.assert(todo:count() == 1 and todo:cards()[1] == "a", "the lane is untouched")
+  board:add(false, todo)
+  board:add(0, todo)
+  const cards = todo:cards()
+  test.assert(#cards == 3 and cards[2] == false and cards[3] == 0 and board:lane_of(false) == todo,
+    "false and 0 are cards")
+  -- the ids are coherent: every card renders and a click names the card under the pointer
+  const rects: {value: cui.Rect} = {}
+  local clicked: value = nil
+  const body = function (u: cui.Context)
+    const ev = board:show(u, "board", function (v: cui.Context, c: value)
+      controls.text(v, strings.tostring(c))
+      rects[c] = v:last_rect()
+    end, WIDTH)
+    if ev.clicked ~= nil then clicked = ev.clicked end
+  end
+  off.frames(ui, 3, body)
+  off.click_rect(ui, rects[0], body)
+  test.assert(clicked == 0, "a click on card 0 names it, got " .. strings.tostring(clicked))
+end

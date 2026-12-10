@@ -1672,8 +1672,9 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   local be = emit.build(ctx, pe, here)
   local name = fam.name
   local bname, ename = "begin_" .. name, "end_" .. name
-  -- every form of a scope reports the family's operation (`overlay.dialog`), as Phase 1/2 did
-  local bop, eop, cop = here .. "." .. name, here .. "." .. name, here .. "." .. name
+  -- the pair and closure forms report the family's operation (`overlay.dialog`), as Phase 1/2 did;
+  -- a `<name>_with` form reports its own name
+  local bop, eop = here .. "." .. name, here .. "." .. name
   local if_true = fam.open == "if_true"
   local cb = bb.adapter or be.adapter
   local dyn_borrows = false
@@ -1871,7 +1872,8 @@ function emit.scope_functions(ctx, fam, pb, pe, here)
   -- the end's own values use `re` (the begin's are `r`)
   local function rename(l) return (l:gsub("%f[%w_]r%f[^%w_]", "re")) end
   local ecall = rename(be.need_r and ("const r = " .. end_call) or end_call)
-  local ebody = begin_body(cop, true)
+  -- errors name the closure form the caller called (`data.data_grid_with`, not `data.data_grid`)
+  local ebody = begin_body(here .. "." .. cname, true)
   -- the end's marshalling runs before C begin: nothing that can raise runs between the body and C end
   local pos = #ebody
   for k = #ebody, 1, -1 do

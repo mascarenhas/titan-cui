@@ -29,8 +29,9 @@
 #                                self-test (with the TITANC SDK)
 #   make doc-coverage            every hand-written public declaration has its doc/reference heading
 #   make api-contract            the high-level modules as outside consumers see them: plain Titan
-#                                (no foreign, ffi. or source imports), and tests/contract fixtures
-#                                linted against the native and browser providers (after build, browser)
+#                                (no foreign code, ffi or source imports, by the SDK's parser), and
+#                                tests/contract fixtures linted against the native and browser
+#                                providers (after build, browser); first the tool's own self-test
 #   make doc-check               every titan code block in the docs and the skill type-checks
 #   make size-report [RECORD=1]  provider and example sizes against tools/size_budget.lua (after
 #                                build and examples; missing baselines fail, RECORD=1 writes them);
@@ -132,6 +133,7 @@ doc-coverage:
 	$(LUA) tools/api_surface.lua --titanc "$(TITANC)" doc-coverage
 
 api-contract: build browser
+	$(LUA) tools/api_contract_selftest.lua --titanc "$(TITANC)"
 	$(LUA) tools/api_contract.lua --titanc "$(TITANC)" --native "$$($(NATIVE_CUI) print-out)" \
 		--browser "$$($(BROWSER_CUI) print-out)/provider"
 

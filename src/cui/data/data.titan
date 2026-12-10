@@ -2055,7 +2055,7 @@ function data_grid_with(ui: cui.Context, id: string, columns: {GridColumn}, row_
                         body: function(integer, integer), width: cui.Size?, height: cui.Size?, row_height: float?,
                         selected: {boolean}?, sort: TableSort?, striped: boolean, cursor: integer?,
                         hide_checkboxes: boolean, anchor: integer?): (boolean, integer, integer, integer, integer)
-  const op = "data.data_grid"
+  const op = "data.data_grid_with"
   const e = cui.scope_reserve(ui, "data_grid", op, unwind_data_grid_end)
   const serial = cui.scope_serial(e)
   defer cui.scope_settle(e, serial)
@@ -4107,7 +4107,7 @@ end
 -- @return the updated `node` (1-based, `0` for none)
 function tree_table_menu_with(ui: cui.Context, id: string, body: function(integer),
                               node: integer?): (boolean, integer)
-  const op = "data.tree_table_menu"
+  const op = "data.tree_table_menu_with"
   const e = cui.scope_reserve(ui, "tree_table_menu", op, unwind_tree_table_menu_end)
   const serial = cui.scope_serial(e)
   defer cui.scope_settle(e, serial)

@@ -35,7 +35,7 @@ end
 
 --- What one `Board:show` reports.
 record BoardEvents<|T|>
-  --- A card dropped elsewhere this frame; the board has already moved it.
+  --- A card dropped this frame, including within its own lane; the board has already moved it.
   const moved: Move<|T|>?
   --- A card clicked this frame.
   const clicked: T?
@@ -142,13 +142,16 @@ local function take_card<|T|>(lane: Lane<|T|>, card: T)
 end
 
 --- Put a new card at position `index` of `lane`.
--- @param card The card; a card is on a board once.
+-- @param card The card; a card is on a board once. nil and NaN cannot be cards (`false` and `0` can).
 -- @param lane A lane of this board.
 -- @param index 1-based position, clamped; default the end.
 function Board:add(card: T, lane: Lane<|T|>, index: integer?)
   const op = "kanban.Board:add"
   self:idle(op)
   self:own(lane, op)
+  -- an invalid key is refused before anything changes: nil and NaN cannot be Map keys (`T` may
+  -- be `value`, so nil is a possible argument)
+  if (card as value) == nil then fail(op, "nil cannot be a card") end
   if card ~= card then fail(op, "NaN cannot be a card") end
   if self.home[card] ~= nil then fail(op, "the card is already on this board") end
   -- ids are never reused while the board lives, so CUI never confuses a new card with a dragged one
@@ -206,7 +209,8 @@ function Board:move(card: T, to: Lane<|T|>, index: integer?): boolean
   return true
 end
 
---- Draw the board. A card dropped elsewhere is moved before this returns and reported in `moved`.
+--- Draw the board. A card dropped this frame, including within its own lane, is moved before this
+-- returns and reported in `moved`.
 -- The board cannot change during the call: note what a card builder wants to do and do it after.
 -- @param ui The frame's context.
 -- @param id The board's id.

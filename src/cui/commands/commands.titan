@@ -10,12 +10,16 @@ record Palette
   local actions: {function ()}
   local shown: boolean
   local showing: boolean
+  -- bumped when code closes an open palette: CUI then gets a fresh state (empty search, first
+  -- command highlighted) under the id `<id>\1<session>`, kept per id in `keys`
+  local session: integer
+  local keys: {string: string}
 end
 
 --- An empty, closed palette.
 -- @return The palette.
 function Palette.new(): Palette
-  return { list = {}, actions = {}, shown = false, showing = false }
+  return { list = {}, actions = {}, shown = false, showing = false, session = 0, keys = {} }
 end
 
 --- Add a command after the others. The palette keeps `run` until `clear`.
@@ -40,9 +44,24 @@ function Palette:open()
   self.shown = true
 end
 
---- Close the palette.
+--- Close the palette. The next `open` starts with an empty search and the first command
+-- highlighted.
 function Palette:close()
-  self.shown = false
+  if self.shown then
+    self.shown = false
+    self.session = self.session + 1
+    self.keys = {}
+  end
+end
+
+-- The id scope CUI keeps this palette's state under for `id` in the current session.
+local function Palette:key(id: string): string
+  if self.session == 0 then return id end
+  const have? = self.keys[id]
+  if have ~= nil then return have end
+  const key = id .. "\1" .. self.session
+  self.keys[id] = key
+  return key
 end
 
 --- Whether the palette is open.
@@ -71,7 +90,7 @@ function Palette:show(ui: cui.Context, id: string, mods: integer?, key: cui.Key?
   local chosen = 0
   local open = false
   const list = self.list
-  ui:id_scope(id, function ()
+  ui:id_scope(self:key(id), function ()
     chosen, open = overlay.command_palette { ui = ui, commands = list, open = true }
   end)
   self.shown = open

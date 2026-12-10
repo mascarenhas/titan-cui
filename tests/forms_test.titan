@@ -32,6 +32,16 @@ local function refused(action: function ()): string
   return caught
 end
 
+-- The rectangle of widget `name` of field `n` (1-based) of the form shown under `form_id`: each
+-- field is built in its own id scope inside the form's.
+local function widget_rect(u: cui.Context, form_id: string, n: integer, name: string): cui.Rect
+  local r = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  u:id_scope(form_id, function ()
+    u:id_scope("field-" .. n, function () r = u:rect_of(u:make_id(name)) end)
+  end)
+  return r
+end
+
 function test_input_flags(_: test.Context)
   test.assert(forms.submitted(cui.SUBMITTED) and not forms.submitted(cui.CHANGED), "submitted")
   test.assert(forms.changed(cui.CHANGED | cui.SUBMITTED) and not forms.changed(0), "changed")
@@ -236,7 +246,7 @@ function test_the_button_and_enter_submit_a_valid_form(_: test.Context)
       if form:show(u, "signup", "Create account") then sent = sent + 1 end
       button = u:last_rect()
     end }
-    u:id_scope("signup", function () field = u:rect_of(u:make_id("field-1")) end)
+    field = widget_rect(u, "signup", 1, "input")
   end
   off.frames(ui, 3, body)
   test.assert(field.w > 0.0, "the text field has a place")
@@ -332,4 +342,56 @@ function test_a_reset_hook_cannot_reset_its_form(_: test.Context)
   next_hook = function () end
   other:reset()
   test.assert(other:is_valid(), "the form is usable after the refused hooks")
+end
+
+function test_fields_with_the_same_label_are_separate_widgets(_: test.Context)
+  const ui = off.context(480, 600)
+  defer ui:close()
+  const form = forms.Form()
+  const network = form:toggle("Enabled", false, "Network")
+  const audio = form:toggle("Enabled", false, "Audio")
+  local picks1, picks2 = 0, 0
+  local pick1 = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  local pick2 = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  form:row(function (u: cui.Context)
+    if controls.button(u, "Pick") then picks1 = picks1 + 1 end
+    pick1 = u:last_rect()
+  end)
+  form:row(function (u: cui.Context)
+    if controls.button(u, "Pick") then picks2 = picks2 + 1 end
+    pick2 = u:last_rect()
+  end)
+  local second = cui.Rect { x = 0.0, y = 0.0, w = 0.0, h = 0.0 }
+  const body = function (u: cui.Context)
+    layout.column { ui = u, pad = 16.0, width = cui.px(400.0), body = function ()
+      form:show(u, "settings")
+    end }
+    -- a switch's id is its label's id mixed with 0x5D17C002 (cui_controls.c, cui_switch_ex)
+    u:id_scope("settings", function ()
+      u:id_scope("field-2", function () second = u:rect_of(u:make_id("Enabled") ~ 0x5D17C002) end)
+    end)
+  end
+  off.frames(ui, 3, body)
+  test.assert(second.w > 0.0 and pick2.w > 0.0, "the second switch and the second row have a place")
+  off.click_rect(ui, second, body)
+  test.assert(audio:get() and not network:get(), "a click on the second switch sets only its own cell")
+  off.click_rect(ui, pick2, body)
+  test.assert(picks2 == 1 and picks1 == 0, "two rows with the same button are two buttons")
+  off.click_rect(ui, pick1, body)
+  test.assert(picks1 == 1 and picks2 == 1, "and the first one clicks on its own")
+end
+
+function test_nil_and_nan_are_not_options(_: test.Context)
+  const any = forms.Choice<|value|>({ false, 0, "x" }, { "False", "Zero", "X" }, 0)
+  test.assert(any:get() == 0 and any:index() == 2, "false and 0 are options")
+  any:set(false)
+  test.assert(any:get() == false and any:index() == 1, "false can be chosen")
+  test.assert(refused(function () any:set(nil) end) == "forms.Choice:set" and any:get() == false,
+    "nil is not an option, and the choice is unchanged")
+  test.assert(refused(function () any:set(0.0 / 0.0) end) == "forms.Choice:set" and any:index() == 1,
+    "NaN is not an option, and the choice is unchanged")
+  test.assert(refused(function () forms.Choice<|value|>({ "a", 0.0 / 0.0 }, { "A", "NaN" }) end) == "forms.Choice",
+    "a NaN option is refused")
+  test.assert(refused(function () forms.Choice<|value|>({ "a" }, { "A" }, 0.0 / 0.0) end) == "forms.Choice:set",
+    "a NaN selection is refused")
 end

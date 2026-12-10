@@ -142,9 +142,12 @@ function Choice:select(ui: cui.Context, id: string, label: string?, searchable: 
                                    searchable = searchable, disabled = disabled, width = width })
 end
 
--- One field: builds itself (true when Enter submitted it), checks itself, resets itself.
+-- One field: builds itself (true when Enter submitted it), checks itself, resets itself. `scope`
+-- is its own id scope inside the form, so two fields with the same label, or two rows with the same
+-- child ids, are different widgets.
 local record Field
-  const build: function (cui.Context, integer, string?): boolean
+  const scope: string
+  const build: function (cui.Context, string?): boolean
   const check: function (): string?
   const reset: function ()
 end
@@ -172,9 +175,11 @@ local function Form:idle(operation: string)
   if self.resetting then fail(operation, "the form cannot do this while it is being reset") end
 end
 
-local function Form:append(operation: string, field: Field)
+local function Form:append(operation: string, build: function (cui.Context, string?): boolean,
+                           check: function (): string?, reset: function ())
   self:idle(operation)
-  self.fields[#self.fields + 1] = field
+  const n = #self.fields + 1
+  self.fields[n] = Field { scope = "field-" .. n, build = build, check = check, reset = reset }
 end
 
 --- Add a text field.
@@ -188,19 +193,18 @@ end
 function Form:text(label: string, value: string?, placeholder: string?, required: boolean, password: boolean,
                    validate: (function (string): string?)?): cui.TextBuffer
   const buffer = cui.TextBuffer(value)
-  self:append("forms.Form:text", Field {
-    build = function (ui: cui.Context, n: integer, error: string?): boolean
-      return submitted(inputs.input { ui = ui, id = "field-" .. n, buffer = buffer, label = label,
-                                      placeholder = placeholder, error = error, password = password, width = cui.FILL })
+  self:append("forms.Form:text",
+    function (ui: cui.Context, error: string?): boolean
+      return submitted(inputs.input { ui = ui, id = "input", buffer = buffer, label = label, placeholder = placeholder,
+                                      error = error, password = password, width = cui.FILL })
     end,
-    check = function (): string?
+    function (): string?
       const text = buffer:text()
       if required and text == "" then return label .. " is required" end
       if validate ~= nil then return validate(text) end
       return nil
     end,
-    reset = function () buffer:set(value or "") end,
-  })
+    function () buffer:set(value or "") end)
   return buffer
 end
 
@@ -211,14 +215,13 @@ end
 -- @return The cell that holds the field's value.
 function Form:toggle(label: string, value: boolean, description: string?): cui.Bool
   const cell = cui.Bool(value)
-  self:append("forms.Form:toggle", Field {
-    build = function (ui: cui.Context, _: integer, _error: string?): boolean
+  self:append("forms.Form:toggle",
+    function (ui: cui.Context, _: string?): boolean
       controls.switch { ui = ui, label = label, value_cell = cell, description = description }
       return false
     end,
-    check = function (): string? return nil end,
-    reset = function () cell:set(value) end,
-  })
+    function (): string? return nil end,
+    function () cell:set(value) end)
   return cell
 end
 
@@ -233,15 +236,14 @@ end
 function Form:number(label: string, min: float, max: float, value: float?, step: float?, decimals: integer?): cui.Double
   const first = value or min
   const cell = cui.Double(first)
-  self:append("forms.Form:number", Field {
-    build = function (ui: cui.Context, n: integer, _: string?): boolean
-      inputs.number { ui = ui, id = "field-" .. n, min = min, max = max, value_cell = cell, label = label, step = step,
+  self:append("forms.Form:number",
+    function (ui: cui.Context, _: string?): boolean
+      inputs.number { ui = ui, id = "input", min = min, max = max, value_cell = cell, label = label, step = step,
                       decimals = decimals, width = cui.FILL }
       return false
     end,
-    check = function (): string? return nil end,
-    reset = function () cell:set(first) end,
-  })
+    function (): string? return nil end,
+    function () cell:set(first) end)
   return cell
 end
 
@@ -251,14 +253,13 @@ end
 -- @return `choice`.
 function Form:choice<|T|>(label: string, choice: Choice<|T|>): Choice<|T|>
   const first = choice:get()
-  self:append("forms.Form:choice", Field {
-    build = function (ui: cui.Context, n: integer, _: string?): boolean
-      choice:select(ui, "field-" .. n, label, false, false, cui.FILL)
+  self:append("forms.Form:choice",
+    function (ui: cui.Context, _: string?): boolean
+      choice:select(ui, "select", label, false, false, cui.FILL)
       return false
     end,
-    check = function (): string? return nil end,
-    reset = function () choice:set(first) end,
-  })
+    function (): string? return nil end,
+    function () choice:set(first) end)
   return choice
 end
 
@@ -267,20 +268,19 @@ end
 -- @param check Returns what is wrong, shown under the row after the first submit attempt, or nil.
 -- @param reset Called by `Form:reset`.
 function Form:row(build: function (cui.Context), check: (function (): string?)?, reset: (function ())?)
-  self:append("forms.Form:row", Field {
-    build = function (ui: cui.Context, _: integer, error: string?): boolean
+  self:append("forms.Form:row",
+    function (ui: cui.Context, error: string?): boolean
       build(ui)
       if error ~= nil then controls.text { ui = ui, text = error, size = 12.0, color = cui.COLOR_DANGER } end
       return false
     end,
-    check = function (): string?
+    function (): string?
       if check ~= nil then return check() end
       return nil
     end,
-    reset = function ()
+    function ()
       if reset ~= nil then reset() end
-    end,
-  })
+    end)
 end
 
 -- One field's check, with the form marked as checking.
@@ -327,7 +327,8 @@ function Form:reset()
 end
 
 --- Show the fields in a column, inside the id scope `id`, and, when `submit` is given, a primary
--- button with that label.
+-- button with that label. Each field and row is built in an id scope of its own, so fields with the
+-- same label and rows with the same child ids stay separate widgets.
 -- @param ui The frame's context.
 -- @param id The form's id scope.
 -- @param submit The submit button's label; nil for no button.
@@ -346,7 +347,9 @@ function Form:show(ui: cui.Context, id: string, submit: string?, gap: float?): b
         const field = fields[i]
         local error: string? = nil
         if self.tried then error = self:check_of(field) end
-        if field.build(ui, i, error) then go = true end
+        ui:id_scope(field.scope, function ()
+          if field.build(ui, error) then go = true end
+        end)
       end
       if submit ~= nil and controls.button { ui = ui, label = submit, variant = cui.BUTTON_PRIMARY } then go = true end
     end)
