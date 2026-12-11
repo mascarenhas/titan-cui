@@ -50,8 +50,8 @@ preflight_only=0
 if [ "${1:-}" = "--preflight-only" ]; then preflight_only=1; shift; fi
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-rockspec=titan-cui-0.3.0-1.rockspec
-browser_rockspec=titan-cui-browser-0.3.0-1.rockspec
+rockspec=titan-cui-0.3.1-1.rockspec
+browser_rockspec=titan-cui-browser-0.3.1-1.rockspec
 smoke_browser=${CUI_SMOKE_BROWSER:-0}
 case $smoke_browser in 0 | 1) ;; *) die "CUI_SMOKE_BROWSER must be 0 or 1" ;; esac
 
@@ -337,9 +337,9 @@ stamp=$workspace/protected.stamp
 # metacharacters, so the cmd.exe line needs no inner quoting).
 remove() {
   if ((windows)); then
-    MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c "$uninstall $1 0.3.0-1"
+    MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c "$uninstall $1 0.3.1-1"
   else
-    "$uninstall" "$1" 0.3.0-1
+    "$uninstall" "$1" 0.3.1-1
   fi
 }
 # A run that fails part way still removes every rock it installed, newest first,
@@ -359,7 +359,7 @@ trap cleanup EXIT
 
 # Build from a copy of the checkout's sources (the files git tracks or would track:
 # no build products, nothing ignored), so the shared working copy is never written.
-# The copy becomes a git repository tagged v0.3.0, like the release, and each rock is
+# The copy becomes a git repository tagged v0.3.1, like the release, and each rock is
 # installed the way users get it: a source rock (`luarocks pack` of a copy of its
 # rockspec whose source.url is that repository), built and installed by LuaRocks.
 # On Linux every window backend must be built.
@@ -370,7 +370,7 @@ mkdir "$src"
 done | tar --null -T - -cf -) | (cd "$src" && tar -xf -)
 (cd "$src" && git init -q && git add -A &&
   git -c user.name=package-smoke -c user.email=package-smoke@invalid -c commit.gpgsign=false \
-    commit -q -m "titan-cui package smoke" && git -c tag.gpgsign=false tag v0.3.0)
+    commit -q -m "titan-cui package smoke" && git -c tag.gpgsign=false tag v0.3.1)
 rocks=$workspace/rocks
 mkdir "$rocks"
 src_url=$src

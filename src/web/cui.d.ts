@@ -30,6 +30,7 @@ declare interface DOMRectReadOnly {
 declare interface HTMLElement {
   readonly style: CSSStyleDeclaration;
   focus(options?: FocusOptionsLite): void;
+  blur(): void;
   spellcheck: boolean;
   autocapitalize: string;
 }

@@ -195,7 +195,7 @@ export function createReflection(roots = {}, options = {}) {
   const brands = [
     { id: "Element", prototype: __dts_resolveProto(roots, options, "Element"), invoke: ["getBoundingClientRect", "releasePointerCapture", "setPointerCapture"] },
     { id: "DOMRectReadOnly", prototype: __dts_resolveProto(roots, options, "DOMRectReadOnly"), get: ["left", "top"] },
-    { id: "HTMLElement", prototype: __dts_resolveProto(roots, options, "HTMLElement"), get: ["autocapitalize", "spellcheck", "style"], set: ["autocapitalize", "spellcheck"], invoke: ["focus"] },
+    { id: "HTMLElement", prototype: __dts_resolveProto(roots, options, "HTMLElement"), get: ["autocapitalize", "spellcheck", "style"], set: ["autocapitalize", "spellcheck"], invoke: ["blur", "focus"] },
     { id: "CSSStyleDeclaration", prototype: __dts_resolveProto(roots, options, "CSSStyleDeclaration"), invoke: ["setProperty"] },
     { id: "HTMLTextAreaElement", prototype: __dts_resolveProto(roots, options, "HTMLTextAreaElement"), get: ["autocomplete", "selectionEnd", "selectionStart", "value"], set: ["autocomplete", "value"] },
     { id: "HTMLCanvasElement", prototype: __dts_resolveProto(roots, options, "HTMLCanvasElement"), get: ["height", "width"], set: ["height", "width"], invoke: ["getContext"] },

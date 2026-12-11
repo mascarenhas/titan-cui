@@ -14,7 +14,7 @@ foreign import "cui/cui_titan_dispatch.h"
 foreign import "string.h"
 
 --- titan-cui version.
-const VERSION: string = "0.3.0"
+const VERSION: string = "0.3.1"
 
 --- Version of the vendored CUI library.
 const CUI_VERSION: string = ffi.CUI_VERSION_STRING as string

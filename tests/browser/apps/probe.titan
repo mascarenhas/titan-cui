@@ -399,7 +399,9 @@ function main(args: {string}): integer
     -- Every input CUI receives, as the hook sees it (never consumed). A callback
     -- must not wait, and printing may: the frame loop prints the log.
     a:ui():set_input_hook(function (e: cui.InputEvent): boolean
-      if e.kind ~= cui.INPUT_MOUSE_MOVE then
+      if e.kind == cui.INPUT_SCROLL then
+        trace_log[#trace_log + 1] = strings.format("scroll=%.2f,%.2f", e.dx, e.dy)
+      elseif e.kind ~= cui.INPUT_MOUSE_MOVE then
         trace_log[#trace_log + 1] = strings.format("ev=%d,%d,%d,%s,%s", e.kind, e.button, e.key,
           e.down and "down" or "up", e.focused and "focused" or "-")
       end

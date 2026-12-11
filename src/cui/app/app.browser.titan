@@ -763,6 +763,9 @@ local function App:style_elements(canvas: browser.BrowserHandle, page: boolean)
   self.canvas_style = cs
   set_style(cs, "display", "block")
   set_style(cs, "touch-action", "none")
+  set_style(cs, "user-select", "none")
+  set_style(cs, "-webkit-user-select", "none")
+  set_style(cs, "-webkit-tap-highlight-color", "transparent")
   set_style(cs, "outline", "none")
   set_style(cs, "contain", "size")
   if page then
@@ -993,6 +996,20 @@ end
 
 -- Frame loop (design §7.7, addendum §5) -----------------------------------------
 
+local function sync_touch_keyboard(app: App)
+  const textarea? = app.textarea
+  if textarea == nil or not app.input:is_touch() then return end
+  const wants_kb = ffi.cui_wants_keyboard(app.raw)
+  const tapped = app.input:take_touch_tap()
+  if wants_kb and tapped then
+    textarea:invoke("focus", BV.is_options(browser.BrowserOptions():set_boolean("preventScroll", true)))
+  catch
+  elseif not wants_kb and app.input:is_focused() and not app.input:any_held() then
+    textarea:invoke("blur")
+  catch
+  end
+end
+
 -- Ends the open frame, presents it, and applies the platform queue. Leaves the
 -- App IDLE whether or not the present succeeds, then raises any failure.
 local function App:finish_frame()
@@ -1002,6 +1019,7 @@ local function App:finish_frame()
   do
     self:present()
     self:drain_platform()
+    sync_touch_keyboard(self)
   catch
     present_error = cui.error_text(error)
   end
