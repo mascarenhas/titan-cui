@@ -9516,7 +9516,7 @@
     "cui_wants_keyboard": {
       "browser": true,
       "class": "bound",
-      "edges": ["shared: cui.Context:wants_keyboard -> ffi"],
+      "edges": ["browser: cui.app.sync_touch_keyboard -> ffi", "shared: cui.Context:wants_keyboard -> ffi"],
       "kind": "hand",
       "module": "cui",
       "native": true,

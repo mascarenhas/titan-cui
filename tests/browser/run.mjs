@@ -555,6 +555,53 @@ await run("BW-P2C6:retire", async open => {
   return `close(): app.close raised, App closed, gate open, ${left.length} listeners left; create listener rollback ok; stranded fallback: ${stranded} → 0 at the next create`;
 });
 
+// Mobile touch: tapping a button/switch registers a click without focusing the
+// hidden textarea (no virtual keyboard flash); tapping a text field focuses it
+// and tapping outside blurs it; two-finger pinch emits scroll zoom without stray clicks.
+await run("BW-12:touch-and-pinch", async open => {
+  const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["trace"] }, { width: 412, height: 640 });
+  const field = rectOf(await page.waitOutput(/field=([\d,]+)/));
+  const button = rectOf(await page.waitOutput(/button=([\d,]+)/));
+  const sw = rectOf(await page.waitOutput(/switch=([\d,]+)/));
+  const touchTap = async (x, y) => {
+    await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
+    await sleep(30);
+    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  await touchTap(button.cx, button.cy);
+  await page.waitOutput(/clicks=1/);
+  const activeAfterBtn = await page.eval("document.activeElement?.tagName || ''");
+  assert(activeAfterBtn !== "TEXTAREA", `touch tap on button focused textarea (${activeAfterBtn})`);
+  await touchTap(sw.cx, sw.cy);
+  await page.waitOutput(/notify=on/);
+  const activeAfterSw = await page.eval("document.activeElement?.tagName || ''");
+  assert(activeAfterSw !== "TEXTAREA", `touch tap on switch focused textarea (${activeAfterSw})`);
+  await touchTap(field.cx, field.cy);
+  await sleep(150);
+  const activeOnField = await page.eval("document.activeElement?.tagName || ''");
+  assert(activeOnField === "TEXTAREA", `touch tap on text field did not focus textarea (${activeOnField})`);
+  await touchTap(button.cx, button.cy);
+  await page.waitOutput(/clicks=2/);
+  await sleep(150);
+  const activeAfterBlur = await page.eval("document.activeElement?.tagName || ''");
+  assert(activeAfterBlur !== "TEXTAREA", `touch tap outside text field left textarea focused (${activeAfterBlur})`);
+  // Two-finger pinch spread: zoom in (>0) with zero extra clicks on button.
+  await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: button.cx, y: button.cy, id: 10 }] });
+  await sleep(20);
+  await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: button.cx, y: button.cy, id: 10 }, { x: button.cx + 60, y: button.cy + 40, id: 11 }] });
+  await sleep(20);
+  await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: button.cx - 30, y: button.cy - 20, id: 10 }, { x: button.cx + 120, y: button.cy + 80, id: 11 }] });
+  await sleep(20);
+  await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [{ x: button.cx + 120, y: button.cy + 80, id: 11 }] });
+  await sleep(20);
+  await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  const m = await page.waitOutput(/scroll=0\.00,(\d+\.\d+)/);
+  assert(Number(m[1]) > 1.0, `expected positive pinch zoom delta, got ${m[1]}`);
+  await sleep(150);
+  assert(!(await out(page)).includes("clicks=3"), "pinch starting on button fired a stray click");
+  return `touch clicks + switch ok (no textarea focus), field focus+blur ok, pinch scroll=+${m[1]} (0 stray clicks)`;
+});
+
 await glCases({ run, image, mod, shots, sleep, assert, out, rectOf, colorCount, pixel, url });
 await exampleCases({ run, h, deployed, webImage, webMod, shots, sleep, assert, out, rectOf, colorCount, pixel, decodePng });
 

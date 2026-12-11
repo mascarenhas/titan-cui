@@ -64,7 +64,7 @@
       {
         "num": "03",
         "label": "Install the local rock",
-        "commands": "luarocks make titan-cui-0.3.0-1.rockspec"
+        "commands": "luarocks make titan-cui-0.3.1-1.rockspec"
       }
     ],
     "note": "make test runs every test executable on CUI_TEST_BACKEND: x11 in a private Xvfb by default, wayland in a private cage compositor, or headless.",

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.1 (2026-12-10)
+
+Mobile touch clicks, virtual-keyboard gating, and two-finger pinch-to-zoom for
+browser apps. Strictly additive (`HTMLElement.blur` added to `cui.bindings.mjs`);
+every `0.3.0` Titan declaration is kept.
+
+- Defer `pointerleave` (and post-release moves, buttons, and scrolls) across a
+  frame barrier after a pointer release in `InputQueue:feed`, so fast touch taps
+  keep `mouse_inside` true through hit-testing instead of clearing `ui->hot`
+  before `cui__interact` registers the click.
+- Stop calling `textarea.focus()` unconditionally on touch `pointerdown` and
+  set `-webkit-tap-highlight-color: transparent` and `user-select: none` on the
+  canvas: tapping buttons, switches, sliders, or viewports on phones and tablets
+  no longer flashes the screen or opens the on-screen keyboard. On touch, the
+  hidden textarea focuses only on a tap when `cui_wants_keyboard` is true (a
+  text field or editor took focus) and blurs cleanly when focus leaves (never
+  mid-drag).
+- Add two-finger pinch-to-zoom on touch pointers: landing a second finger
+  cancels the first finger's press off-canvas before the next frame (zero stray
+  clicks) and spreads/pinches emit vertical `INPUT_SCROLL` at the midpoint.
+
 ## 0.3.0 (2026-12-10)
 
 Sharing the GPU context with another renderer, and CUI overlays over host

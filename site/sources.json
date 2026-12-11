@@ -1,7 +1,7 @@
 {
   "cui": {
     "repo": "mascarenhas/titan-cui",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "titanSeries": "0.6",
     "titanMinimum": "0.6.5",
     "paths": [
