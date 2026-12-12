@@ -565,3 +565,35 @@ function test_paint_failure_raises_before_waiting_without_a_task(_: test.Context
   test.assert(elapsed >= 0 and elapsed < 1000, "raised " .. elapsed .. " ms after the present, before the wait")
   test.assert(reopened, "the next blocking frame opens")
 end
+
+-- titan#477: an uncaught cui.Error formats via its registered __tostring metamethod
+-- instead of "(error object is a userdata value)".
+function test_uncaught_cui_error_formats_via_tostring(_: test.Context)
+  if os.getenv("CUI_UNCAUGHT_ERROR_CHILD") == "1" then
+    raise cui.Error { operation = "probe.fail", message = "formatted uncaught error" }
+  end
+  const proc = os.spawn(
+    os.exepath(),
+    { "--filter=^app_window_test[.]test_uncaught_cui_error_formats_via_tostring$" },
+    os.with_parent_stdin,
+    os.with_merged_output,
+    os.with_env("CUI_UNCAUGHT_ERROR_CHILD", "1")
+  )
+  const buf = strings.writer()
+  const stdout? = proc.stdout
+  if stdout ~= nil then
+    defer stdout:close()
+    while true do
+      const chunk? = stdout:read()
+      if chunk == nil then break end
+      buf:write(chunk)
+    end
+  end
+  const out = buf:drain()
+  const st = proc:wait()
+  test.assert(st.code ~= 0, "uncaught cui.Error child must fail, got code 0:\n" .. out)
+  test.assert(strings.find(out, "probe.fail: formatted uncaught error", 1, true) ~= nil,
+    "expected formatted cui.Error in uncaught output:\n" .. out)
+  test.assert(strings.find(out, "error object is a userdata value", 1, true) == nil,
+    "uncaught cui.Error fell back to raw userdata message:\n" .. out)
+end

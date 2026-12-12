@@ -602,6 +602,183 @@ await run("BW-12:touch-and-pinch", async open => {
   return `touch clicks + switch ok (no textarea focus), field focus+blur ok, pinch scroll=+${m[1]} (0 stray clicks)`;
 });
 
+// titan-cui#6: unfocused pointer/wheel events sync key_mods without prior keydown,
+// same-burst Ctrl+wheel / plain wheel keep separate modifier sets, same-frame
+// pointerup + keyup(Shift) preserves MOD_SHIFT on the release frame and clears next
+// frame, and blur clears stale modifier state so subsequent unfocused Shift+move re-syncs.
+await run("BW-13:modifier-sync", async open => {
+  const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["mods"] }, { width: 480, height: 360 });
+  await page.waitOutput(/ready=1/);
+  const btn = rectOf(await page.waitOutput(/modbtn=([\d,]+)/));
+  const mlines = async () => (await out(page)).split("\n").filter(l => l.startsWith("mframe="));
+  const waitLine = async (from, re, label) => {
+    const end = Date.now() + 8000;
+    while (Date.now() < end) {
+      const lines = (await mlines()).slice(from);
+      const hit = lines.find(l => re.test(l));
+      if (hit) return { hit, lines, total: from + lines.length };
+      await sleep(30);
+    }
+    throw new Error(`BW-13 timed out waiting for ${label}; lines:\n${(await mlines()).join("\n")}`);
+  };
+
+  assert((await page.eval("document.activeElement?.tagName || ''")) !== "TEXTAREA", "starts unfocused");
+  // (a) Unfocused pointermove with shiftKey=true syncs MOD_SHIFT (1), then clears to 0 on shiftKey=false.
+  let mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointermove", { clientX: 200, clientY: 200, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=1\b/, "unfocused Shift+pointermove");
+  assert((await page.eval("document.activeElement?.tagName || ''")) !== "TEXTAREA", "pointermove must stay unfocused");
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointermove", { clientX: 205, clientY: 200, pointerId: 1, pointerType: "mouse", shiftKey: false, bubbles: true })); true`);
+  await waitLine(mark, /mods=0\b/, "unfocused plain pointermove clear");
+
+  // (b) Unfocused same-burst Ctrl+wheel followed by plain wheel preserves both modifier sets on separate frames.
+  mark = (await mlines()).length;
+  await page.eval(`(() => { const c = document.querySelector('#container canvas');
+    c.dispatchEvent(new WheelEvent("wheel", { clientX: 200, clientY: 200, deltaY: -100, deltaMode: 0, ctrlKey: true, bubbles: true, cancelable: true }));
+    c.dispatchEvent(new WheelEvent("wheel", { clientX: 200, clientY: 200, deltaY: -100, deltaMode: 0, ctrlKey: false, bubbles: true, cancelable: true }));
+    return true; })()`);
+  await waitLine(mark, /mods=2\b.*scroll=0\.00,1\.00/, "unfocused Ctrl+wheel");
+  await waitLine(mark, /mods=0\b.*scroll=0\.00,1\.00/, "same-burst plain wheel after Ctrl+wheel");
+
+  // (c) Unfocused Ctrl+click/drag sees MOD_CTRL on press and release, then clears on plain pointermove.
+  mark = (await mlines()).length;
+  await page.eval(`(() => { const c = document.querySelector('#container canvas');
+    c.dispatchEvent(new PointerEvent("pointerdown", { clientX: 220, clientY: 220, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", ctrlKey: true, bubbles: true }));
+    return true; })()`);
+  await waitLine(mark, /mods=2 clicked=1 down=1\b/, "unfocused Ctrl+pointerdown");
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerup", { clientX: 220, clientY: 220, button: 0, buttons: 0, pointerId: 1, pointerType: "mouse", ctrlKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=2 clicked=0 down=0 released=1\b/, "Ctrl+pointerup");
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointermove", { clientX: 225, clientY: 220, pointerId: 1, pointerType: "mouse", ctrlKey: false, bubbles: true })); true`);
+  await waitLine(mark, /mods=0\b/, "plain pointermove clear after Ctrl+drag");
+
+  // (d) Same-frame pointerup(Shift) + keyup(Shift) preserves MOD_SHIFT on the release/click frame
+  // and delivers the modifier clear on the immediately following frame.
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerdown", { clientX: ${btn.cx}, clientY: ${btn.cy}, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=1 clicked=1 down=1\b/, "Shift+pointerdown on button");
+  mark = (await mlines()).length;
+  await page.eval(`(() => {
+    const c = document.querySelector('#container canvas');
+    const t = document.querySelector('#container textarea');
+    c.dispatchEvent(new PointerEvent("pointerup", { clientX: ${btn.cx}, clientY: ${btn.cy}, button: 0, buttons: 0, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true }));
+    t.dispatchEvent(new KeyboardEvent("keyup", { code: "ShiftLeft", key: "Shift", shiftKey: false, bubbles: true }));
+    return true;
+  })()`);
+  const rel = await waitLine(mark, /released=1 btn=1/, "same-frame Shift+pointerup + keyup(Shift)");
+  assert(/mods=1\b/.test(rel.hit), `release frame lost MOD_SHIFT: ${rel.hit}`);
+  const relIdx = mark + rel.lines.indexOf(rel.hit);
+  await waitLine(relIdx + 1, /mods=0\b/, "next-frame MOD_SHIFT clear after release");
+
+  // (e) Blur clears modifier state cleanly so a subsequent unfocused Shift+pointermove re-syncs.
+  mark = (await mlines()).length;
+  await page.eval(`(() => {
+    const t = document.querySelector('#container textarea');
+    t.focus();
+    t.dispatchEvent(new KeyboardEvent("keydown", { code: "ShiftLeft", key: "Shift", shiftKey: true, bubbles: true }));
+    return true;
+  })()`);
+  await waitLine(mark, /mods=1\b/, "focused keydown(Shift)");
+  mark = (await mlines()).length;
+  await page.eval("document.querySelector('#container textarea').blur(); true");
+  await waitLine(mark, /mods=0\b/, "blur clears MOD_SHIFT");
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointermove", { clientX: 230, clientY: 220, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=1\b/, "unfocused Shift+pointermove after blur");
+  return "unfocused pointer/wheel sync, same-burst Ctrl+wheel split, same-frame pointerup+keyup(Shift) barrier, and post-blur resync ok";
+});
+
+// titan-cui#7 + titan#477: one compile() bundle runs headlessly with ZERO cui-panel/cui-webgl
+// bindings and ZERO <canvas>/<textarea> elements (both clean CLI return and formatted uncaught
+// cui.Error), then launches the full interactive WebGL2 UI from the exact same wasmModule.
+await run("BW-14:dual-mode-headless", async () => {
+  const html = `<!doctype html><html><head><meta charset="utf-8"></head><body><script type="module">
+    const dec = new TextDecoder();
+    const imgMod = await import(${JSON.stringify(image("bw-probe"))});
+    const bundle = await imgMod.compile();
+    const runHeadless = async (args) => {
+      const out = [];
+      let located = 0;
+      const inst = imgMod.default({
+        ...bundle,
+        locateFile: () => { located++; throw new Error("headless reuse must not locate wasm/trace"); },
+        stdout: b => { out.push(dec.decode(b)); },
+        stderr: () => {},
+      });
+      try {
+        const res = await inst.run(args);
+        return {
+          kind: res.kind,
+          status: res.status,
+          bytes: dec.decode(res.bytes ?? new Uint8Array()),
+          out: out.join(""),
+          located,
+          domCount: document.querySelectorAll("canvas, textarea").length,
+        };
+      } finally {
+        await inst.dispose();
+      }
+    };
+    const cli = await runHeadless(["headless-cli"]);
+    const uncaught = await runHeadless(["uncaught-error"]);
+    // Now launch full interactive UI from the exact same compiled bundle.
+    const stage = document.createElement("div");
+    stage.id = "stage";
+    stage.style.cssText = "position:fixed;inset:0;";
+    document.body.appendChild(stage);
+    const [baseMod, glMod, pageMod] = await Promise.all([
+      import(${JSON.stringify(BASE)}),
+      import(${JSON.stringify(WEBGL)}),
+      import(${JSON.stringify(PAGE)}),
+    ]);
+    const roots = { root: stage };
+    const generated = [baseMod, glMod, pageMod].map(m => m.createGenerated(roots, { allowAmbient: m.requestedGlobalAnchors }));
+    const composed = baseMod.composeBindings(generated);
+    const uiOut = [];
+    let uiLocated = 0;
+    const uiInst = imgMod.default({
+      ...bundle,
+      ...composed,
+      locateFile: () => { uiLocated++; throw new Error("UI reuse must not locate wasm/trace"); },
+      stdout: b => { uiOut.push(dec.decode(b)); },
+      stderr: () => {},
+    });
+    window.__dual = {
+      cli, uncaught, uiOut, uiInst,
+      get uiLocated() { return uiLocated; },
+      dispose: () => uiInst.dispose(),
+    };
+    await uiInst.initialize();
+    uiInst.run([]).catch(() => {});
+    window.__dualReady = true;
+  </script></body></html>`;
+  return h.withVirtual("tests/browser/dual-mode.html", html, async () => {
+    const page = await h.open("tests/browser/dual-mode.html", {}, { width: 480, height: 360 });
+    try {
+      await page.waitFor("window.__dualReady === true", 20000, "dual-mode ready");
+      const r = await page.eval("({ cli: window.__dual.cli, uncaught: window.__dual.uncaught, uiLocated: window.__dual.uiLocated })");
+      assert(r.cli.kind === "returned" && r.cli.status === 0, `headless-cli failed: ${JSON.stringify(r.cli)}`);
+      assert(r.cli.out.includes("headless-cli=ok bytes=76800 err=cli.check: ok"), `unexpected headless-cli stdout: ${r.cli.out}`);
+      assert(r.cli.located === 0 && r.cli.domCount === 0, `headless-cli touched locate/DOM: ${JSON.stringify(r.cli)}`);
+      assert(r.uncaught.kind === "failed" && r.uncaught.status === 1, `uncaught-error status: ${JSON.stringify(r.uncaught)}`);
+      assert(r.uncaught.bytes === "probe.fail: formatted uncaught error", `uncaught cui.Error bytes: ${JSON.stringify(r.uncaught.bytes)}`);
+      assert(r.uncaught.located === 0 && r.uncaught.domCount === 0, `uncaught-error touched locate/DOM: ${JSON.stringify(r.uncaught)}`);
+      assert(r.uiLocated === 0, `UI reuse called locateFile ${r.uiLocated} times`);
+      const btnText = await page.waitFor("window.__dual.uiOut.join('').match(/button=([\\d,]+)/)?.[1] || ''", 20000, "UI button");
+      const [x, y, w, h_] = btnText.split(",").map(Number);
+      await page.click(x + w / 2, y + h_ / 2);
+      await page.waitFor("window.__dual.uiOut.join('').includes('clicks=1')", 8000, "UI click");
+      await page.eval("window.__dual.dispose()");
+      page.assertClean();
+      return "1 compile() bundle -> headless CLI (0 DOM, 0 bindings), formatted uncaught cui.Error, and live WebGL2 UI click ok";
+    } finally {
+      await page.close();
+    }
+  });
+});
+
 await glCases({ run, image, mod, shots, sleep, assert, out, rectOf, colorCount, pixel, url });
 await exampleCases({ run, h, deployed, webImage, webMod, shots, sleep, assert, out, rectOf, colorCount, pixel, decodePng });
 

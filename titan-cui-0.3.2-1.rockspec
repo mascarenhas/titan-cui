@@ -1,9 +1,9 @@
 rockspec_format = "3.0"
 package = "titan-cui"
-version = "0.3.1-1"
+version = "0.3.2-1"
 source = {
    url = "git+https://github.com/mascarenhas/titan-cui.git",
-   tag = "v0.3.1",
+   tag = "v0.3.2",
 }
 description = {
    summary = "Titan bindings and typed high-level models for CUI, an immediate-mode C99 GUI library",
@@ -25,7 +25,7 @@ titan-cui-browser rock.
 }
 dependencies = {
    "lua ~> 5.5",
-   "titan >= 0.6.5, < 0.7",
+   "titan >= 0.6.6, < 0.7",
 }
 
 -- The provider's logical modules are listed in scripts/cui_sources.lua; the
