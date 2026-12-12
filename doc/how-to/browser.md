@@ -168,6 +168,11 @@ if (globalThis.WebGL2RenderingContext) {
 }
 const { bindings, reflection } = cui.composeBindings(generated);
 const ui = create({ ...bundle, bindings, reflection });
+try {
+  await ui.run([]);
+} finally {
+  await ui.dispose();
+}
 ```
 
 Omitting `cui-panel` and `cui-webgl` from headless runs keeps least-privilege capability isolation intact while avoiding duplicate `.wasm` fetches and compilations.
