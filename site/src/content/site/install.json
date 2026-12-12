@@ -19,7 +19,7 @@
         "commands": "titan-uninstall titan-cui"
       }
     ],
-    "note": "Requires Lua 5.5 and Titan 0.6.5 or newer (below 0.7). The rock builds CUI from vendored sources with titanc itself: no CMake. On Linux and the BSDs, building needs the X11 and Wayland development headers; programs load the window system at run time.",
+    "note": "Requires Lua 5.5 and Titan 0.6.6 or newer (below 0.7). The rock builds CUI from vendored sources with titanc itself: no CMake. On Linux and the BSDs, building needs the X11 and Wayland development headers; programs load the window system at run time.",
     "docsLabel": "Install and build guide",
     "docsHref": "/docs/how-to/install-and-build/"
   },
@@ -64,7 +64,7 @@
       {
         "num": "03",
         "label": "Install the local rock",
-        "commands": "luarocks make titan-cui-0.3.1-1.rockspec"
+        "commands": "luarocks make titan-cui-0.3.2-1.rockspec"
       }
     ],
     "note": "make test runs every test executable on CUI_TEST_BACKEND: x11 in a private Xvfb by default, wayland in a private cage compositor, or headless.",

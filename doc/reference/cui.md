@@ -11,7 +11,7 @@ local cui = import "cui"
 ### `VERSION`
 
 ```titan signature
-const VERSION: string = "0.3.1"
+const VERSION: string = "0.3.2"
 ```
 
 titan-cui version.
@@ -35,6 +35,11 @@ end
 
 Error raised by titan-cui for creation failures and misuse.
 Catch it with `catch` and test `error is cui.Error`.
+Module initialization registers a `__tostring` metamethod via
+`string.convertible` returning `self:text()` (`"operation: message"`), so
+`string.tostring`, `string.format("%s", ...)`, and uncaught errors format
+cleanly on native and browser targets instead of printing
+`(error object is a userdata value)`.
 
 ### `Error:text`
 

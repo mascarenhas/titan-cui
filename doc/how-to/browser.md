@@ -4,7 +4,7 @@ The same Titan sources that open a native window run in a web page. `cui.app` ha
 
 ## Requirements
 
-- Titan `>= 0.6.5, < 0.7` with the matching browser SDK (`titan-browser` `>= 0.6.5, < 0.7`), wasi-sdk 34 (`WASI_SDK_PATH`), and Binaryen 133.
+- Titan `>= 0.6.6, < 0.7` with the matching browser SDK (`titan-browser` `>= 0.6.6, < 0.7`), wasi-sdk 34 (`WASI_SDK_PATH`), and Binaryen 133.
 - The rocks `titan-cui` and `titan-cui-browser`:
 
   ```sh
@@ -135,6 +135,43 @@ Copy and cut stay inside the app unless the page composes `cui-clipboard.binding
 
 `App:screenshot()` under WebGL2 reads pixels back and needs `cui-capture.bindings.mjs` (compose it together with `cui-webgl`); without it, it raises `cui.Error` `app.screenshot`, and a readback the browser refuses for another reason raises `app.present`. The software presenter captures without it.
 
+### Dual-mode UI and headless CLI
+
+`cui` resolves `cui-panel`, `cui-page`, and `cui-webgl` host bindings only when `app.create()` runs—importing `cui` or linking `cui.a` requires no DOM elements at module load. A single WebAssembly image can therefore serve both an interactive UI and a headless CLI or offscreen sub-mode without creating dummy `<canvas>` or `<textarea>` elements.
+
+Compile the image once with Titan 0.6.6's named `compile()` helper, then pass `{ ...bundle }` into `create(...)`:
+
+```js
+import create, { compile } from "./my-app.mjs";
+import * as cui from "./cui/cui.bindings.mjs";
+import * as panel from "./cui/cui-panel.bindings.mjs";
+
+const bundle = await compile();
+
+// Headless CLI or offscreen sub-mode: no cui-panel, no cui-webgl, no DOM elements.
+const cli = create({ ...bundle, stdout: writeChunk });
+try {
+  await cli.run(["--validate"]);
+} finally {
+  await cli.dispose();
+}
+
+// Interactive UI from the same compiled WebAssembly.Module: compose panel + WebGL2.
+const roots = { canvas, textarea };
+const generated = [
+  cui.createGenerated(roots, { allowAmbient: cui.requestedGlobalAnchors }),
+  panel.createGenerated(roots, { allowAmbient: panel.requestedGlobalAnchors }),
+];
+if (globalThis.WebGL2RenderingContext) {
+  const webgl = await import("./cui/cui-webgl.bindings.mjs");
+  generated.push(webgl.createGenerated(roots, { allowAmbient: webgl.requestedGlobalAnchors }));
+}
+const { bindings, reflection } = cui.composeBindings(generated);
+const ui = create({ ...bundle, bindings, reflection });
+```
+
+Omitting `cui-panel` and `cui-webgl` from headless runs keeps least-privilege capability isolation intact while avoiding duplicate `.wasm` fetches and compilations.
+
 ## Serve the page
 
 Serve `out/` over HTTPS or a trustworthy `localhost` origin (OPFS requires a secure context) with proper JavaScript and WebAssembly MIME types. If you set a strict CSP, allow WebAssembly compilation (`script-src 'wasm-unsafe-eval'`) and the storage worker (`worker-src 'self'`). The default `locateFile` resolves the companion files next to `todo-cui.mjs`.
@@ -178,5 +215,5 @@ If an interactive image never exits on its own, `--timeout` aborts it and report
 - `App:file_dialog` returns `nil` and `cui.app.open_url` returns `false`: the page grants neither.
 - `cui.files` (paths on disk) is native-only; load images and fonts from bytes (`draw.create_image`, `theme.load_font`).
 - The mouse wheel over the canvas scrolls the app, never the page; the context menu is suppressed over the canvas.
-- Input reaches CUI in order. CUI applies one frame's input by kind (caret moves, then copy, cut and paste, then deletions, then text), so the app ends a frame early wherever that would reorder what the user did: text and a following Backspace or paste land in successive frames, and so do a shortcut and a later modifier change. Fast typing and long IME commits (past 255 bytes) can therefore take a few frames.
+- Input reaches CUI in order. Pointer and wheel events synchronize `ui:key_mods()` even when no prior `keydown` reached the canvas (such as unfocused `Ctrl+Drag`, `Shift+Click`, or modified wheel zoom). CUI applies one frame's input by kind (caret moves, then copy, cut and paste, then deletions, then text), so the app ends a frame early wherever that would reorder what the user did: text and a following Backspace or paste land in successive frames, and a modifier change after a shortcut, mouse button press/release, or scroll lands on the next frame so release-time modifiers stay intact during that frame. Fast typing and long IME commits (past 255 bytes) can therefore take a few frames.
 - Requests through the App's Context from any Task (`ui:request_redraw()`, `ui:request_wakeup(s)`) wake the App's frame loop, as natively.

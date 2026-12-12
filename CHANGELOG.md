@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.3.2 (2026-12-12)
+
+Browser modifier synchronization, dual-mode UI/headless browser guidance,
+readable uncaught `cui.Error` formatting, and offscreen test documentation
+fixes. Requires `titan >= 0.6.6, < 0.7` and `titan-browser >= 0.6.6, < 0.7`.
+
+- Synchronize `ui:key_mods()` from browser pointer (`pointerdown`,
+  `pointermove`, `pointerup`) and wheel (`wheel`) events by emitting a
+  `KEY_NONE` modifier update before the event whenever modifier flags change,
+  fixing unfocused `Ctrl+Drag`, `Shift+Click`, and modified wheel interactions
+  (`#6`).
+- Barrier modifier-changing `INPUT_KEY` events after mouse button
+  press/release or scroll events in `InputQueue:feed`, so same-frame
+  `pointerup` + `keyup` preserves release-time modifiers during that frame and
+  clears them on the following frame (`#6`).
+- Register `string.convertible` (`__tostring`) on `cui.Error` at module
+  initialization so uncaught `cui.Error` values format as `"operation: message"`
+  on native and browser targets instead of `(error object is a userdata value)`
+  (`titan#477`).
+- Document and verify dual-mode UI + headless CLI browser images compiled once
+  with Titan 0.6.6's `compile()` and instantiated headlessly without
+  `cui-panel`/`cui-webgl` bindings or dummy DOM elements (`#7`).
+- Clarify `CUI_TEST_BACKEND=headless` (`make test`), `CUI_BACKEND=headless`
+  (runtime executable), and `CUI_PLATFORM=headless` (build-time provider) in
+  `doc/how-to/test-offscreen.md` (`#8`).
+
 ## 0.3.1 (2026-12-10)
 
 Mobile touch clicks, virtual-keyboard gating, and two-finger pinch-to-zoom for

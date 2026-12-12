@@ -38,7 +38,17 @@ Offscreen contexts are deterministic (one rendering thread). For pixel assertion
 
 ## Window tests
 
-`cui.app` tests need a backend. Under X11 run them in Xvfb started with `-noreset`; with `CUI_PLATFORM=headless` they need nothing. Required CI cells set `CUI_REQUIRE_APP=1`, so a failing `app.create` fails the test instead of skipping it. Run test executables under an external `timeout`, so a stalled platform wait fails instead of hanging.
+`cui.app` tests need a backend. On the default `linux` multi-backend archive,
+`make test` selects the display via `CUI_TEST_BACKEND`: `x11` runs in a private
+Xvfb started with `-noreset`, `wayland` runs in a private headless `cage`, and
+`CUI_TEST_BACKEND=headless` runs with no display at all. When running a
+standalone test or application executable directly, pass `CUI_BACKEND=headless`
+to select the headless backend at run time. `CUI_PLATFORM=headless` is the
+build-time option that compiles a headless-only provider without X11 or Wayland
+headers (see [Install and build](install-and-build.md)). Required CI cells set
+`CUI_REQUIRE_APP=1`, so a failing `app.create` fails the test instead of
+skipping it. Run test executables under an external `timeout`, so a stalled
+platform wait fails instead of hanging.
 
 ## Visual proof
 

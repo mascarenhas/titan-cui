@@ -1,9 +1,9 @@
 {
   "cui": {
     "repo": "mascarenhas/titan-cui",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "titanSeries": "0.6",
-    "titanMinimum": "0.6.5",
+    "titanMinimum": "0.6.6",
     "paths": [
       "doc",
       "skills/titan-cui/SKILL.md",

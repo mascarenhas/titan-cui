@@ -56,10 +56,10 @@ The manual is in [`doc/`](doc/index.md).
 
 ## Installing
 
-titan-cui needs Titan 0.6.5 or newer (below 0.7) and LuaRocks for Lua 5.5:
+titan-cui needs Titan 0.6.6 or newer (below 0.7) and LuaRocks for Lua 5.5:
 
 ```sh
-luarocks install titan-cui        # or, from a checkout: luarocks make titan-cui-0.3.1-1.rockspec
+luarocks install titan-cui        # or, from a checkout: luarocks make titan-cui-0.3.2-1.rockspec
 titan-uninstall titan-cui         # removes the rock and the published provider
 ```
 
