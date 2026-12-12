@@ -776,7 +776,73 @@ await run("BW-13:modifier-sync", async open => {
   await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerup", { clientX: 220, clientY: 220, button: 0, buttons: 0, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true })); true`);
   await waitLine(mark, /mods=1 clicked=0 down=0 released=1\b/, "fresh Shift+pointerup after queue saturation");
 
-  return "unfocused sync, ordered Ctrl/plain wheel, pointerup+keyup & pointerup+blur barriers (next-frame exact), and host/queue overflow recovery ok";
+  // (i) R2 regression: same-burst Backspace overflow must advance self.base to the observed
+  // textarea snapshot so a following input snapshot "y" emits only "y" with zero spurious Backspace.
+  const tlines = async () => (await out(page)).split("\n").filter(l => l.startsWith("mtext="));
+  const waitText = async (from, re, label) => {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const lines = (await tlines()).slice(from);
+      const hit = lines.find(l => re.test(l));
+      if (hit) return { hit, lines };
+      await sleep(30);
+    }
+    throw new Error(`timeout waiting for ${label}; got: ${(await tlines()).slice(from).join(" | ")}`);
+  };
+  mark = (await mlines()).length;
+  await page.eval(`(() => {
+    const c = document.querySelector('#container canvas');
+    const t = document.querySelector('#container textarea');
+    t.focus();
+    c.dispatchEvent(new PointerEvent("pointermove", { clientX: 220, clientY: 220, pointerId: 1, pointerType: "mouse", bubbles: true }));
+    return true;
+  })()`);
+  await waitLine(mark, /mods=0\b/, "clear modifiers before text overflow regression");
+  await sleep(60);
+  let tmark = (await tlines()).length;
+  await page.eval(`(() => {
+    const c = document.querySelector('#container canvas');
+    const t = document.querySelector('#container textarea');
+    for (let i = 0; i < 510; i++) {
+      c.dispatchEvent(new WheelEvent("wheel", { clientX: 220, clientY: 220, deltaY: -100, deltaMode: 0, ctrlKey: (i % 2) === 0, bubbles: true, cancelable: true }));
+    }
+    t.value = "x";
+    t.dispatchEvent(new InputEvent("input", { data: "x", inputType: "insertText", bubbles: true }));
+    t.value = "";
+    t.dispatchEvent(new InputEvent("input", { data: null, inputType: "deleteContentBackward", bubbles: true }));
+    t.value = "y";
+    t.dispatchEvent(new InputEvent("input", { data: "y", inputType: "insertText", bubbles: true }));
+    return true;
+  })()`);
+  const bsOv = await waitText(tmark, /\btext=y$/, "same-burst input after Backspace overflow");
+  assert(bsOv.lines.every(l => /\bbs=0\b/.test(l)),
+    `spurious Backspace emitted after overflow: ${bsOv.lines.join(" | ")}`);
+
+  // (j) R2 regression: compositionend overflow must still advance self.base by data so a trailing
+  // non-composing input snapshot with base..data does not replay the overflowed composition.
+  await sleep(80);
+  tmark = (await tlines()).length;
+  await page.eval(`(() => {
+    const c = document.querySelector('#container canvas');
+    const t = document.querySelector('#container textarea');
+    for (let i = 0; i < 511; i++) {
+      c.dispatchEvent(new WheelEvent("wheel", { clientX: 220, clientY: 220, deltaY: -100, deltaMode: 0, ctrlKey: (i % 2) === 0, bubbles: true, cancelable: true }));
+    }
+    t.dispatchEvent(new CompositionEvent("compositionstart", { data: "", bubbles: true }));
+    t.value = "z";
+    t.dispatchEvent(new CompositionEvent("compositionend", { data: "z", bubbles: true }));
+    t.dispatchEvent(new InputEvent("input", { data: "z", inputType: "insertCompositionText", isComposing: false, bubbles: true }));
+    t.value = "zw";
+    t.dispatchEvent(new InputEvent("input", { data: "w", inputType: "insertText", isComposing: false, bubbles: true }));
+    return true;
+  })()`);
+  const compOv = await waitText(tmark, /\btext=w$/, "trailing input after compositionend overflow");
+  assert(!compOv.lines.some(l => /text=.*z/.test(l)),
+    `overflowed composition replayed on trailing input: ${compOv.lines.join(" | ")}`);
+  assert(compOv.lines.every(l => /\bbs=0\b/.test(l)),
+    `unexpected Backspace after compositionend overflow: ${compOv.lines.join(" | ")}`);
+
+  return "unfocused sync, ordered Ctrl/plain wheel, pointerup+keyup & pointerup+blur barriers (next-frame exact), and host/queue/text overflow recovery ok";
 });
 
 // titan-cui#7 + titan#477: one compile() bundle runs headlessly with ZERO cui-panel/cui-webgl

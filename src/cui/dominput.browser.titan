@@ -549,7 +549,10 @@ local function InputQueue:commit_value(value: string, input_type: string)
     const removed = utf8_chars(strings.sub(base, keep + 1))
     local left = removed
     while left > 0 do
-      if not self:press(KEY_BACKSPACE) then return end
+      if not self:press(KEY_BACKSPACE) then
+        self.base = value
+        return
+      end
       left = left - 1
     end
     self.base = strings.sub(value, 1, keep)
@@ -613,7 +616,8 @@ local function InputQueue:composition_event(kind: string, textarea: browser.Brow
   if data ~= nil and data ~= "" then
     -- The textarea now holds base .. data; commit exactly the composed text. A
     -- trailing non-composing input snapshot (base .. data) then adds nothing.
-    if self:push(INPUT_TEXT, 0.0, 0.0, 0, 0, false, data) then self.base = self.base .. data end
+    self.base = self.base .. data
+    self:push(INPUT_TEXT, 0.0, 0.0, 0, 0, false, data)
   else
     -- No data on the event: the textarea itself says what was composed.
     self:commit_value(dom_str(textarea:get("value")), "insertCompositionText")

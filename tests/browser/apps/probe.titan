@@ -389,12 +389,18 @@ local function mods_probe(a: app.App): integer
   local saw_release = false
   local scroll_dx = 0.0
   local scroll_dy = 0.0
+  local saw_bs = 0
+  local saw_text = ""
   ui:set_input_hook(function (e: cui.InputEvent): boolean
     if e.kind == cui.INPUT_MOUSE_BUTTON and e.button == cui.MOUSE_LEFT and not e.down then
       saw_release = true
     elseif e.kind == cui.INPUT_SCROLL then
       scroll_dx = scroll_dx + e.dx
       scroll_dy = scroll_dy + e.dy
+    elseif e.kind == cui.INPUT_KEY and e.key == cui.KEY_BACKSPACE and e.down then
+      saw_bs = saw_bs + 1
+    elseif e.kind == cui.INPUT_TEXT and e.text ~= nil then
+      saw_text = saw_text .. e.text
     end
     return false
   end)
@@ -426,9 +432,13 @@ local function mods_probe(a: app.App): integer
     const released = saw_release
     const sdx = scroll_dx
     const sdy = scroll_dy
+    const bs = saw_bs
+    const txt = saw_text
     saw_release = false
     scroll_dx = 0.0
     scroll_dy = 0.0
+    saw_bs = 0
+    saw_text = ""
     if n == 1 then io.print("ready=1") end
     if n == 1 or mods ~= last_mods or clicked or down ~= last_down or released or btn_clicked or
        sdx ~= 0.0 or sdy ~= 0.0 then
@@ -436,6 +446,9 @@ local function mods_probe(a: app.App): integer
         n, mods, flag01(clicked), flag01(down), flag01(released), flag01(btn_clicked), sdx, sdy))
       last_mods = mods
       last_down = down
+    end
+    if bs > 0 or txt ~= "" then
+      io.print(strings.format("mtext=%d bs=%d text=%s", n, bs, txt))
     end
   end
   return 0
