@@ -602,6 +602,364 @@ await run("BW-12:touch-and-pinch", async open => {
   return `touch clicks + switch ok (no textarea focus), field focus+blur ok, pinch scroll=+${m[1]} (0 stray clicks)`;
 });
 
+// titan-cui#6: unfocused pointer/wheel events sync key_mods without prior keydown,
+// same-burst Ctrl+wheel / plain wheel keep separate modifier sets, same-frame
+// pointerup + keyup(Shift) preserves MOD_SHIFT on the release frame and clears next
+// frame, and blur clears stale modifier state so subsequent unfocused Shift+move re-syncs.
+await run("BW-13:modifier-sync", async open => {
+  const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["mods"] }, { width: 480, height: 360 });
+  await page.waitOutput(/ready=1/);
+  const btn = rectOf(await page.waitOutput(/modbtn=([\d,]+)/));
+  const mlines = async () => (await out(page)).split("\n").filter(l => l.startsWith("mframe="));
+  const waitLine = async (from, re, label) => {
+    const end = Date.now() + 8000;
+    while (Date.now() < end) {
+      const lines = (await mlines()).slice(from);
+      const hit = lines.find(l => re.test(l));
+      if (hit) return { hit, lines, total: from + lines.length };
+      await sleep(30);
+    }
+    throw new Error(`BW-13 timed out waiting for ${label}; lines:\n${(await mlines()).join("\n")}`);
+  };
+
+  assert((await page.eval("document.activeElement?.tagName || ''")) !== "TEXTAREA", "starts unfocused");
+  // (a) Unfocused pointermove with shiftKey=true syncs MOD_SHIFT (1), then clears to 0 on shiftKey=false.
+  let mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointermove", { clientX: 200, clientY: 200, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=1\b/, "unfocused Shift+pointermove");
+  assert((await page.eval("document.activeElement?.tagName || ''")) !== "TEXTAREA", "pointermove must stay unfocused");
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointermove", { clientX: 205, clientY: 200, pointerId: 1, pointerType: "mouse", shiftKey: false, bubbles: true })); true`);
+  await waitLine(mark, /mods=0\b/, "unfocused plain pointermove clear");
+
+  const frameOf = line => {
+    const m = /mframe=(\d+)/.exec(line);
+    assert(m, `missing mframe= in ${line}`);
+    return Number(m[1]);
+  };
+  // (b) Unfocused same-burst Ctrl+wheel followed by plain wheel preserves both modifier sets in order.
+  mark = (await mlines()).length;
+  await page.eval(`(() => { const c = document.querySelector('#container canvas');
+    c.dispatchEvent(new WheelEvent("wheel", { clientX: 200, clientY: 200, deltaY: -100, deltaMode: 0, ctrlKey: true, bubbles: true, cancelable: true }));
+    c.dispatchEvent(new WheelEvent("wheel", { clientX: 200, clientY: 200, deltaY: -100, deltaMode: 0, ctrlKey: false, bubbles: true, cancelable: true }));
+    return true; })()`);
+  const ctrlWheel = await waitLine(mark, /mods=2\b.*scroll=0\.00,1\.00/, "unfocused Ctrl+wheel");
+  const ctrlIdx = mark + ctrlWheel.lines.indexOf(ctrlWheel.hit);
+  const plainWheel = await waitLine(ctrlIdx + 1, /mods=0\b.*scroll=0\.00,1\.00/, "same-burst plain wheel after Ctrl+wheel");
+  assert(frameOf(plainWheel.hit) > frameOf(ctrlWheel.hit),
+    `plain wheel must arrive after Ctrl+wheel: ctrl=${ctrlWheel.hit}, plain=${plainWheel.hit}`);
+
+  // (c) Unfocused Ctrl+click/drag sees MOD_CTRL on press and release, then clears on plain pointermove.
+  mark = (await mlines()).length;
+  await page.eval(`(() => { const c = document.querySelector('#container canvas');
+    c.dispatchEvent(new PointerEvent("pointerdown", { clientX: 220, clientY: 220, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", ctrlKey: true, bubbles: true }));
+    return true; })()`);
+  await waitLine(mark, /mods=2 clicked=1 down=1\b/, "unfocused Ctrl+pointerdown");
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerup", { clientX: 220, clientY: 220, button: 0, buttons: 0, pointerId: 1, pointerType: "mouse", ctrlKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=2 clicked=0 down=0 released=1\b/, "Ctrl+pointerup");
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointermove", { clientX: 225, clientY: 220, pointerId: 1, pointerType: "mouse", ctrlKey: false, bubbles: true })); true`);
+  await waitLine(mark, /mods=0\b/, "plain pointermove clear after Ctrl+drag");
+
+  // (d) Same-frame pointerup(Shift) + keyup(Shift) preserves MOD_SHIFT on the release/click frame
+  // and delivers the modifier clear on the immediately following frame.
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerdown", { clientX: ${btn.cx}, clientY: ${btn.cy}, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=1 clicked=1 down=1\b/, "Shift+pointerdown on button");
+  mark = (await mlines()).length;
+  await page.eval(`(() => {
+    const c = document.querySelector('#container canvas');
+    const t = document.querySelector('#container textarea');
+    c.dispatchEvent(new PointerEvent("pointerup", { clientX: ${btn.cx}, clientY: ${btn.cy}, button: 0, buttons: 0, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true }));
+    t.dispatchEvent(new KeyboardEvent("keyup", { code: "ShiftLeft", key: "Shift", shiftKey: false, bubbles: true }));
+    return true;
+  })()`);
+  const rel = await waitLine(mark, /released=1 btn=1/, "same-frame Shift+pointerup + keyup(Shift)");
+  assert(/mods=1\b/.test(rel.hit), `release frame lost MOD_SHIFT: ${rel.hit}`);
+  const relIdx = mark + rel.lines.indexOf(rel.hit);
+  const relClear = await waitLine(relIdx + 1, /mods=0\b/, "next-frame MOD_SHIFT clear after release");
+  assert(frameOf(relClear.hit) === frameOf(rel.hit) + 1,
+    `MOD_SHIFT clear must land on immediately following frame: rel=${rel.hit}, clear=${relClear.hit}`);
+
+  // (e) Same-burst Shift+pointerup + textarea blur preserves MOD_SHIFT on the release frame
+  // and clears it on the immediately following frame (CR2-2).
+  mark = (await mlines()).length;
+  await page.eval(`(() => {
+    const c = document.querySelector('#container canvas');
+    const t = document.querySelector('#container textarea');
+    t.focus();
+    c.dispatchEvent(new PointerEvent("pointerdown", { clientX: ${btn.cx}, clientY: ${btn.cy}, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true }));
+    return true;
+  })()`);
+  await waitLine(mark, /mods=1 clicked=1 down=1\b/, "focused Shift+pointerdown before blur");
+  mark = (await mlines()).length;
+  await page.eval(`(() => {
+    const c = document.querySelector('#container canvas');
+    const t = document.querySelector('#container textarea');
+    c.dispatchEvent(new PointerEvent("pointerup", { clientX: ${btn.cx}, clientY: ${btn.cy}, button: 0, buttons: 0, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true }));
+    t.blur();
+    return true;
+  })()`);
+  const blurRel = await waitLine(mark, /released=1 btn=1/, "same-burst Shift+pointerup + blur");
+  assert(/mods=1\b/.test(blurRel.hit), `same-burst blur cleared release MOD_SHIFT early: ${blurRel.hit}`);
+  const blurRelIdx = mark + blurRel.lines.indexOf(blurRel.hit);
+  const blurClear = await waitLine(blurRelIdx + 1, /mods=0\b/, "next-frame blur MOD_SHIFT clear");
+  assert(frameOf(blurClear.hit) === frameOf(blurRel.hit) + 1,
+    `blur clear must land on immediately following frame: rel=${blurRel.hit}, clear=${blurClear.hit}`);
+
+  // (f) Standalone blur clears modifier state immediately so a subsequent unfocused Shift+pointermove re-syncs.
+  mark = (await mlines()).length;
+  await page.eval(`(() => {
+    const t = document.querySelector('#container textarea');
+    t.focus();
+    t.dispatchEvent(new KeyboardEvent("keydown", { code: "ShiftLeft", key: "Shift", shiftKey: true, bubbles: true }));
+    return true;
+  })()`);
+  await waitLine(mark, /mods=1\b/, "focused keydown(Shift)");
+  mark = (await mlines()).length;
+  await page.eval("document.querySelector('#container textarea').blur(); true");
+  await waitLine(mark, /mods=0\b/, "standalone blur clears MOD_SHIFT");
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointermove", { clientX: 230, clientY: 220, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=1\b/, "unfocused Shift+pointermove after blur");
+
+  // (g) CR2-1 host overflow (dom_events max_queue=512): holding Ctrl+pointerdown across host overflow
+  // releases the held button and clears modifiers via FOCUS(false), and a new Alt gesture succeeds.
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerdown", { clientX: 220, clientY: 220, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", ctrlKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=2 clicked=1 down=1\b/, "Ctrl+pointerdown before host overflow");
+  mark = (await mlines()).length;
+  await page.eval(`(() => {
+    const c = document.querySelector('#container canvas');
+    for (let i = 0; i < 560; i++) {
+      c.dispatchEvent(new WheelEvent("wheel", { clientX: 220, clientY: 220, deltaY: -100, deltaMode: 0, ctrlKey: true, bubbles: true, cancelable: true }));
+    }
+    return true;
+  })()`);
+  await waitLine(mark, /mods=0 clicked=0 down=0 released=0 btn=0 scroll=0\.00,0\.00\b/, "host overflow releases held button and clears mods");
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerdown", { clientX: 220, clientY: 220, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", altKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=4 clicked=1 down=1\b/, "fresh Alt+pointerdown after host overflow");
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerup", { clientX: 220, clientY: 220, button: 0, buttons: 0, pointerId: 1, pointerType: "mouse", altKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=4 clicked=0 down=0 released=1\b/, "fresh Alt+pointerup after host overflow");
+
+  // (h) CR2-1 queue saturation (InputQueue 1022 cap without hitting dom_events max_queue=512):
+  // holding Ctrl+pointerdown across 510 alternating wheels (1020 entries) + 2 textarea keydowns (1022)
+  // + 1 Ctrl+wheel hitting overflow inside sync_modifiers releases the button, drops the wheel tail
+  // (scroll=0.00,0.00), and leaves a fresh Shift gesture working cleanly.
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerdown", { clientX: 220, clientY: 220, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", ctrlKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=2 clicked=1 down=1\b/, "Ctrl+pointerdown before queue saturation");
+  mark = (await mlines()).length;
+  await page.eval(`(() => {
+    const c = document.querySelector('#container canvas');
+    const t = document.querySelector('#container textarea');
+    for (let i = 0; i < 510; i++) {
+      c.dispatchEvent(new WheelEvent("wheel", { clientX: 220, clientY: 220, deltaY: -100, deltaMode: 0, ctrlKey: (i % 2) === 1, bubbles: true, cancelable: true }));
+    }
+    t.dispatchEvent(new KeyboardEvent("keydown", { code: "ShiftLeft", key: "Shift", shiftKey: true, bubbles: true }));
+    t.dispatchEvent(new KeyboardEvent("keydown", { code: "ShiftLeft", key: "Shift", shiftKey: true, bubbles: true }));
+    c.dispatchEvent(new WheelEvent("wheel", { clientX: 220, clientY: 220, deltaY: -100, deltaMode: 0, ctrlKey: true, bubbles: true, cancelable: true }));
+    return true;
+  })()`);
+  const sat = await waitLine(mark, /mods=0 clicked=0 down=0 released=0 btn=0 scroll=0\.00,0\.00\b/,
+    "queue saturation releases held button, clears mods, and drops overflowing wheel tail");
+  const satLines = sat.lines;
+  assert(!satLines.some(l => /scroll=0\.00,1\.00/.test(l)),
+    `overflowing wheel leaked scroll tail after saturation: ${satLines.join(" | ")}`);
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerdown", { clientX: 220, clientY: 220, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=1 clicked=1 down=1\b/, "fresh Shift+pointerdown after queue saturation");
+  mark = (await mlines()).length;
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerup", { clientX: 220, clientY: 220, button: 0, buttons: 0, pointerId: 1, pointerType: "mouse", shiftKey: true, bubbles: true })); true`);
+  await waitLine(mark, /mods=1 clicked=0 down=0 released=1\b/, "fresh Shift+pointerup after queue saturation");
+
+  // (i) R2 regression: same-burst Backspace overflow must advance self.base to the observed
+  // textarea snapshot so a following input snapshot "y" emits only "y" with zero spurious Backspace.
+  const tlines = async () => (await out(page)).split("\n").filter(l => l.startsWith("mtext="));
+  const waitText = async (from, re, label) => {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const lines = (await tlines()).slice(from);
+      const hit = lines.find(l => re.test(l));
+      if (hit) return { hit, lines };
+      await sleep(30);
+    }
+    throw new Error(`timeout waiting for ${label}; got: ${(await tlines()).slice(from).join(" | ")}`);
+  };
+  mark = (await mlines()).length;
+  await page.eval(`(() => {
+    const c = document.querySelector('#container canvas');
+    const t = document.querySelector('#container textarea');
+    t.focus();
+    c.dispatchEvent(new PointerEvent("pointermove", { clientX: 220, clientY: 220, pointerId: 1, pointerType: "mouse", bubbles: true }));
+    return true;
+  })()`);
+  await waitLine(mark, /mods=0\b/, "clear modifiers before text overflow regression");
+  await sleep(60);
+  let tmark = (await tlines()).length;
+  await page.eval(`(() => {
+    const c = document.querySelector('#container canvas');
+    const t = document.querySelector('#container textarea');
+    for (let i = 0; i < 510; i++) {
+      c.dispatchEvent(new WheelEvent("wheel", { clientX: 220, clientY: 220, deltaY: -100, deltaMode: 0, ctrlKey: (i % 2) === 0, bubbles: true, cancelable: true }));
+    }
+    t.value = "x";
+    t.dispatchEvent(new InputEvent("input", { data: "x", inputType: "insertText", bubbles: true }));
+    t.value = "";
+    t.dispatchEvent(new InputEvent("input", { data: null, inputType: "deleteContentBackward", bubbles: true }));
+    t.value = "y";
+    t.dispatchEvent(new InputEvent("input", { data: "y", inputType: "insertText", bubbles: true }));
+    return true;
+  })()`);
+  const bsOv = await waitText(tmark, /\btext=y$/, "same-burst input after Backspace overflow");
+  assert(bsOv.lines.every(l => /\bbs=0\b/.test(l)),
+    `spurious Backspace emitted after overflow: ${bsOv.lines.join(" | ")}`);
+
+  // (j) R2 regression: compositionend overflow must still advance self.base by data so a trailing
+  // non-composing input snapshot with base..data does not replay the overflowed composition.
+  await sleep(80);
+  tmark = (await tlines()).length;
+  await page.eval(`(() => {
+    const c = document.querySelector('#container canvas');
+    const t = document.querySelector('#container textarea');
+    for (let i = 0; i < 511; i++) {
+      c.dispatchEvent(new WheelEvent("wheel", { clientX: 220, clientY: 220, deltaY: -100, deltaMode: 0, ctrlKey: (i % 2) === 0, bubbles: true, cancelable: true }));
+    }
+    t.dispatchEvent(new CompositionEvent("compositionstart", { data: "", bubbles: true }));
+    t.value = "z";
+    t.dispatchEvent(new CompositionEvent("compositionend", { data: "z", bubbles: true }));
+    t.dispatchEvent(new InputEvent("input", { data: "z", inputType: "insertCompositionText", isComposing: false, bubbles: true }));
+    t.value = "zw";
+    t.dispatchEvent(new InputEvent("input", { data: "w", inputType: "insertText", isComposing: false, bubbles: true }));
+    return true;
+  })()`);
+  const compOv = await waitText(tmark, /\btext=w$/, "trailing input after compositionend overflow");
+  assert(!compOv.lines.some(l => /text=.*z/.test(l)),
+    `overflowed composition replayed on trailing input: ${compOv.lines.join(" | ")}`);
+  assert(compOv.lines.every(l => /\bbs=0\b/.test(l)),
+    `unexpected Backspace after compositionend overflow: ${compOv.lines.join(" | ")}`);
+
+  return "unfocused sync, ordered Ctrl/plain wheel, pointerup+keyup & pointerup+blur barriers (next-frame exact), and host/queue/text overflow recovery ok";
+});
+
+// titan-cui#7 + titan#477: one compile() bundle runs headlessly with ZERO cui-panel/cui-webgl
+// bindings and ZERO <canvas>/<textarea> elements (both clean CLI return and formatted uncaught
+// cui.Error), then launches the full interactive WebGL2 UI from the exact same wasmModule.
+await run("BW-14:dual-mode-headless", async () => {
+  const html = `<!doctype html><html><head><meta charset="utf-8"></head><body><script type="module">
+    const dec = new TextDecoder();
+    const imgMod = await import(${JSON.stringify(image("bw-probe"))});
+    const bundle = await imgMod.compile();
+    const runHeadless = async (args) => {
+      const out = [];
+      let located = 0;
+      const inst = imgMod.default({
+        ...bundle,
+        locateFile: () => { located++; throw new Error("headless reuse must not locate wasm/trace"); },
+        stdout: b => { out.push(dec.decode(b)); },
+        stderr: () => {},
+      });
+      try {
+        const res = await inst.run(args);
+        return {
+          kind: res.kind,
+          status: res.status,
+          bytes: dec.decode(res.bytes ?? new Uint8Array()),
+          out: out.join(""),
+          located,
+          domCount: document.querySelectorAll("canvas, textarea").length,
+        };
+      } finally {
+        await inst.dispose();
+      }
+    };
+    const cli = await runHeadless(["headless-cli"]);
+    const uncaught = await runHeadless(["uncaught-error"]);
+    // Now launch interactive PANEL UI from the exact same compiled bundle (host-owned canvas + textarea, no PAGE grant).
+    const stage = document.createElement("div");
+    stage.id = "stage";
+    stage.style.cssText = "position:fixed;inset:0;";
+    const canvas = document.createElement("canvas");
+    canvas.style.cssText = "display:block;width:100%;height:100%;";
+    const textarea = document.createElement("textarea");
+    stage.append(canvas, textarea);
+    document.body.appendChild(stage);
+    const [baseMod, panelMod, glMod] = await Promise.all([
+      import(${JSON.stringify(BASE)}),
+      import(${JSON.stringify(PANEL)}),
+      import(${JSON.stringify(WEBGL)}),
+    ]);
+    const roots = { canvas, textarea };
+    const generated = [baseMod, panelMod, glMod].map(m => m.createGenerated(roots, { allowAmbient: m.requestedGlobalAnchors }));
+    const composed = baseMod.composeBindings(generated);
+    const uiOut = [];
+    let uiLocated = 0;
+    let requestedDispose = false;
+    let uiRunError = null;
+    const uiInst = imgMod.default({
+      ...bundle,
+      ...composed,
+      locateFile: () => { uiLocated++; throw new Error("UI reuse must not locate wasm/trace"); },
+      stdout: b => { uiOut.push(dec.decode(b)); },
+      stderr: () => {},
+    });
+    const dispose = () => {
+      requestedDispose = true;
+      return (window.__dualDisposing ??= uiInst.dispose());
+    };
+    window.__dual = {
+      cli, uncaught, uiOut, uiInst,
+      get uiLocated() { return uiLocated; },
+      get uiRunError() { return uiRunError; },
+      dispose,
+    };
+    await uiInst.initialize();
+    uiInst.run([]).then(
+      res => {
+        if (!requestedDispose && res.kind === "failed") {
+          uiRunError = \`UI run failed: \${dec.decode(res.bytes ?? new Uint8Array())}\`;
+        }
+      },
+      err => {
+        if (!requestedDispose) uiRunError = String(err?.stack ?? err);
+      },
+    );
+    window.__dualReady = true;
+  </script></body></html>`;
+  return h.withVirtual("tests/browser/dual-mode.html", html, async () => {
+    const page = await h.open("tests/browser/dual-mode.html", {}, { width: 480, height: 360 });
+    try {
+      await page.waitFor("window.__dualReady === true", 20000, "dual-mode ready");
+      const r = await page.eval("({ cli: window.__dual.cli, uncaught: window.__dual.uncaught, uiLocated: window.__dual.uiLocated })");
+      assert(r.cli.kind === "returned" && r.cli.status === 0, `headless-cli failed: ${JSON.stringify(r.cli)}`);
+      assert(r.cli.out.includes("headless-cli=ok bytes=76800 err=cli.check: ok"), `unexpected headless-cli stdout: ${r.cli.out}`);
+      assert(r.cli.located === 0 && r.cli.domCount === 0, `headless-cli touched locate/DOM: ${JSON.stringify(r.cli)}`);
+      assert(r.uncaught.kind === "failed" && r.uncaught.status === 1, `uncaught-error status: ${JSON.stringify(r.uncaught)}`);
+      assert(r.uncaught.bytes === "probe.fail: formatted uncaught error", `uncaught cui.Error bytes: ${JSON.stringify(r.uncaught.bytes)}`);
+      assert(r.uncaught.located === 0 && r.uncaught.domCount === 0, `uncaught-error touched locate/DOM: ${JSON.stringify(r.uncaught)}`);
+      assert(r.uiLocated === 0, `UI reuse called locateFile ${r.uiLocated} times`);
+      await page.waitFor("window.__dual.uiOut.join('').includes('backend=webgl2')", 20000, "PANEL WebGL2 backend");
+      const btnText = await page.waitFor("window.__dual.uiOut.join('').match(/button=([\\d,]+)/)?.[1] || ''", 20000, "UI button");
+      const [x, y, w, h_] = btnText.split(",").map(Number);
+      await page.click(x + w / 2, y + h_ / 2);
+      await page.waitFor("window.__dual.uiOut.join('').includes('clicks=1')", 8000, "UI click");
+      const runErr = await page.eval("window.__dual.uiRunError");
+      assert(runErr === null, `unexpected UI run error: ${runErr}`);
+      await page.eval("window.__dual.dispose()");
+      const afterDisposeErr = await page.eval("window.__dual.uiRunError");
+      assert(afterDisposeErr === null, `unexpected UI run error after dispose: ${afterDisposeErr}`);
+      page.assertClean();
+      return "1 compile() bundle -> headless CLI (0 DOM, 0 bindings), formatted uncaught cui.Error, and PANEL WebGL2 UI click ok";
+    } finally {
+      await page.eval("window.__dual?.dispose?.()").catch(() => {});
+      await page.close();
+    }
+  });
+});
+
 await glCases({ run, image, mod, shots, sleep, assert, out, rectOf, colorCount, pixel, url });
 await exampleCases({ run, h, deployed, webImage, webMod, shots, sleep, assert, out, rectOf, colorCount, pixel, decodePng });
 

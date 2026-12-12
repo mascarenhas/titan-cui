@@ -4,6 +4,7 @@ local cui = import "cui"
 local controls = import "cui.controls"
 local layout = import "cui.layout"
 local theme = import "cui.theme"
+local strings = import "string"
 local test = import "test"
 local off = import "support.offscreen"
 
@@ -168,4 +169,26 @@ function test_frame_transitions_refused_inside_scopes(_: test.Context)
   ui:begin_frame()
   ui:end_frame()
   test.assert(#ui:render_rgba() == 480 * 360 * 4, "render after the guarded frame")
+end
+
+-- titan#477: cui.Error registers __tostring via string.convertible so tostring,
+-- string.format("%s"), and uncaught error reports format as "operation: message".
+function test_error_tostring_and_format(_: test.Context)
+  const err = cui.Error { operation = "app.create", message = "no display" }
+  test.assert(strings.tostring(err) == "app.create: no display",
+    "tostring(cui.Error): " .. strings.tostring(err))
+  test.assert(strings.format("%s", err) == "app.create: no display",
+    "format(%s, cui.Error): " .. strings.format("%s", err))
+  local caught: value = nil
+  do
+    const ui = off.context()
+    ui:close()
+    ui:begin_frame()
+  catch
+    caught = error
+  end
+  test.assert(caught is cui.Error, "raised error is cui.Error")
+  const text = strings.tostring(caught)
+  test.assert(text == (caught as cui.Error):text() and text == "context.closed: Context:begin_frame on a closed Context",
+    "tostring(raised cui.Error): " .. text)
 end

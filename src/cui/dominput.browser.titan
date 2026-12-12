@@ -166,6 +166,10 @@ local function InputQueue:overflow()
   self.count = 0
   for i = 1, INPUT_CAPACITY do self.texts[i] = nil end
   for b = 1, #self.held do self.held[b] = false end
+  -- Queued focus-out resets CUI's ui->mods to 0 when fed; fed_mods updates when consumed.
+  self.modifiers = 0
+  self.restore_mods = false
+  self.touch_tap = false
   self.touch_count = 0
   self.touch_a_id = -1
   self.touch_b_id = -1
@@ -173,16 +177,18 @@ local function InputQueue:overflow()
   self.pinch_dist = 0.0
   self.composing = false
   self.resync = true
+  self:put(INPUT_FOCUS, 0.0, 0.0, 0, 0, false, nil)
   if self.focused then self:put(INPUT_FOCUS, 0.0, 0.0, 0, 0, true, nil) end
 end
 
 local function InputQueue:push(kind: integer, x: float, y: float, code: integer, mods: integer, down: boolean,
-                               text: string?)
+                               text: string?): boolean
   if self.count >= INPUT_CAPACITY - INPUT_RESERVE then
     self:overflow()
-    return
+    return false
   end
   self:put(kind, x, y, code, mods, down, text)
+  return true
 end
 
 --- The host dropped events (`TITAN_BROWSER_OVERFLOW`): release and reconcile focus.
@@ -326,10 +332,9 @@ local function InputQueue:touch_pointer_event(kind: string, canvas: browser.Brow
     if self.touch_count == 0 and not self.pinch_active then
       self.touch_count = 1
       self.touch_a_id, self.touch_a_x, self.touch_a_y = pointer, x, y
-      self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil)
+      if not self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil) then return end
       if not self.held[1] then
-        self.held[1] = true
-        self:push(INPUT_MOUSE_BUTTON, x, y, 0, 0, true, nil)
+        if self:push(INPUT_MOUSE_BUTTON, x, y, 0, 0, true, nil) then self.held[1] = true end
       end
     elseif self.touch_count == 1 and pointer ~= self.touch_a_id then
       self.touch_count = 2
@@ -340,7 +345,7 @@ local function InputQueue:touch_pointer_event(kind: string, canvas: browser.Brow
       -- Cancel the first finger's press off-canvas so entering a pinch never fires a stray click.
       if self.held[1] then
         self.held[1] = false
-        self:push(INPUT_MOUSE_MOVE, -1.0e6, -1.0e6, 0, 0, false, nil)
+        if not self:push(INPUT_MOUSE_MOVE, -1.0e6, -1.0e6, 0, 0, false, nil) then return end
         self:push(INPUT_MOUSE_BUTTON, -1.0e6, -1.0e6, 0, 0, false, nil)
       end
     end
@@ -362,9 +367,8 @@ local function InputQueue:touch_pointer_event(kind: string, canvas: browser.Brow
           if zoom > PINCH_MAX_DELTA then zoom = PINCH_MAX_DELTA
           elseif zoom < -PINCH_MAX_DELTA then zoom = -PINCH_MAX_DELTA end
           if math.abs(zoom) >= 0.01 then
-            self:push(INPUT_MOUSE_MOVE, mx, my, 0, 0, false, nil)
-            self:push(INPUT_SCROLL, 0.0, zoom, 0, 0, false, nil)
-            self.pinch_dist = d
+            if not self:push(INPUT_MOUSE_MOVE, mx, my, 0, 0, false, nil) then return end
+            if self:push(INPUT_SCROLL, 0.0, zoom, 0, 0, false, nil) then self.pinch_dist = d end
           end
         elseif d >= PINCH_MIN_DIST then
           self.pinch_dist = d
@@ -394,14 +398,14 @@ local function InputQueue:touch_pointer_event(kind: string, canvas: browser.Brow
       self.touch_a_id = -1
       if kind == "pointerup" then
         self.touch_tap = true
-        self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil)
+        if not self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil) then return end
         if self.held[1] then
           self.held[1] = false
           self:push(INPUT_MOUSE_BUTTON, x, y, 0, 0, false, nil)
         end
       elseif self.held[1] then
         self.held[1] = false
-        self:push(INPUT_MOUSE_MOVE, -1.0e6, -1.0e6, 0, 0, false, nil)
+        if not self:push(INPUT_MOUSE_MOVE, -1.0e6, -1.0e6, 0, 0, false, nil) then return end
         self:push(INPUT_MOUSE_BUTTON, -1.0e6, -1.0e6, 0, 0, false, nil)
       end
     end
@@ -410,6 +414,19 @@ local function InputQueue:touch_pointer_event(kind: string, canvas: browser.Brow
       self:push(INPUT_MOUSE_LEAVE, 0.0, 0.0, 0, 0, false, nil)
     end
   end
+end
+
+-- Sync queued modifier state from a pointer/wheel event's modifier flags when
+-- they differ from what CUI will hold (e.g. unfocused Ctrl+Drag, Shift+Click,
+-- or modified wheel with no prior keydown/keyup on the hidden textarea).
+-- Returns false when pushing the update triggered queue overflow, so callers
+-- abort instead of queueing the event tail without its modifier snapshot.
+local function InputQueue:sync_modifiers(mods: integer): boolean
+  if mods ~= self.modifiers then
+    if not self:push(INPUT_KEY, 0.0, 0.0, KEY_NONE, mods, false, nil) then return false end
+    self.modifiers = mods
+  end
+  return true
 end
 
 local function InputQueue:pointer_event(kind: string, canvas: browser.BrowserHandle,
@@ -421,6 +438,11 @@ local function InputQueue:pointer_event(kind: string, canvas: browser.BrowserHan
   const button = dom_button(math.tointeger(dom_num(...[6])) or -1)
   const pointer = math.tointeger(dom_num(...[8])) or 0
   const pointer_type = dom_str(...[9])
+  if kind == "pointerdown" or kind == "pointermove" or kind == "pointerup" then
+    if not self:sync_modifiers(dom_mods(dom_bool(...[10]), dom_bool(...[11]), dom_bool(...[12]), dom_bool(...[13]))) then
+      return
+    end
+  end
   if pointer_type == "touch" then
     self:touch_pointer_event(kind, canvas, pointer, x, y)
     return
@@ -433,13 +455,12 @@ local function InputQueue:pointer_event(kind: string, canvas: browser.BrowserHan
     -- Capture keeps moves and the release coming when the pointer leaves the
     -- canvas; it fails harmlessly when the pointer is already up.
     try_capture(canvas, pointer)
-    self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil)
+    if not self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil) then return end
     if button >= 0 and not self.held[button + 1] then
-      self.held[button + 1] = true
-      self:push(INPUT_MOUSE_BUTTON, x, y, button, 0, true, nil)
+      if self:push(INPUT_MOUSE_BUTTON, x, y, button, 0, true, nil) then self.held[button + 1] = true end
     end
   elseif kind == "pointerup" then
-    self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil)
+    if not self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil) then return end
     if button >= 0 and self.held[button + 1] then
       self.held[button + 1] = false
       self:push(INPUT_MOUSE_BUTTON, x, y, button, 0, false, nil)
@@ -449,7 +470,7 @@ local function InputQueue:pointer_event(kind: string, canvas: browser.BrowserHan
     for b = 1, #self.held do
       if self.held[b] then
         self.held[b] = false
-        self:push(INPUT_MOUSE_BUTTON, x, y, b - 1, 0, false, nil)
+        if not self:push(INPUT_MOUSE_BUTTON, x, y, b - 1, 0, false, nil) then return end
       end
     end
   elseif kind == "pointerleave" then
@@ -464,6 +485,11 @@ end
 -- Wheel family: (type, ts, prevented, dX, dY, dZ, deltaMode, clientX, clientY, shift, ctrl, alt, meta, count).
 local function InputQueue:wheel_event(...: DomValue)
   if #... < 7 then return end
+  if #... >= 13 then
+    if not self:sync_modifiers(dom_mods(dom_bool(...[10]), dom_bool(...[11]), dom_bool(...[12]), dom_bool(...[13]))) then
+      return
+    end
+  end
   local scale = WHEEL_PIXELS_PER_LINE
   const mode = math.tointeger(dom_num(...[7])) or 0
   if mode == 1 then scale = WHEEL_LINES_PER_LINE elseif mode == 2 then scale = 1.0 / WHEEL_PAGE_LINES end
@@ -479,22 +505,22 @@ local function InputQueue:key_event(down: boolean, ...: DomValue)
   const code = dom_str(...[4])
   const key = dom_str(...[5])
   const mods = dom_mods(dom_bool(...[7]), dom_bool(...[8]), dom_bool(...[9]), dom_bool(...[10]))
-  self.modifiers = mods
   if dom_bool(...[11]) or key == "Unidentified" or key == "Process" or key == "Dead" then return end
   -- Paste arrives through the textarea; forwarding primary+V too would paste twice.
   if code == "KeyV" and mods & MOD_CTRL ~= 0 then return end
   const k? = key_code_of(code)
   if k ~= nil then
-    self:push(INPUT_KEY, 0.0, 0.0, k, mods, down, nil)
+    -- CUI only updates ui->mods on key-down for mapped keys (cui_core.c).
+    if self:push(INPUT_KEY, 0.0, 0.0, k, mods, down, nil) and down then self.modifiers = mods end
   else
-    -- Modifier-only (and unmapped) keys still update CUI's modifier state.
-    self:push(INPUT_KEY, 0.0, 0.0, KEY_NONE, mods, down, nil)
+    -- Modifier-only (and unmapped) keys always update CUI's modifier state.
+    if self:push(INPUT_KEY, 0.0, 0.0, KEY_NONE, mods, down, nil) then self.modifiers = mods end
   end
 end
 
-local function InputQueue:press(key: integer)
-  self:push(INPUT_KEY, 0.0, 0.0, key, self.modifiers, true, nil)
-  self:push(INPUT_KEY, 0.0, 0.0, key, self.modifiers, false, nil)
+local function InputQueue:press(key: integer): boolean
+  if not self:push(INPUT_KEY, 0.0, 0.0, key, self.modifiers, true, nil) then return false end
+  return self:push(INPUT_KEY, 0.0, 0.0, key, self.modifiers, false, nil)
 end
 
 -- Commits what the textarea gained since `base` (its snapshot is `value`).
@@ -523,7 +549,10 @@ local function InputQueue:commit_value(value: string, input_type: string)
     const removed = utf8_chars(strings.sub(base, keep + 1))
     local left = removed
     while left > 0 do
-      self:press(KEY_BACKSPACE)
+      if not self:press(KEY_BACKSPACE) then
+        self.base = value
+        return
+      end
       left = left - 1
     end
     self.base = strings.sub(value, 1, keep)
@@ -587,8 +616,8 @@ local function InputQueue:composition_event(kind: string, textarea: browser.Brow
   if data ~= nil and data ~= "" then
     -- The textarea now holds base .. data; commit exactly the composed text. A
     -- trailing non-composing input snapshot (base .. data) then adds nothing.
-    self:push(INPUT_TEXT, 0.0, 0.0, 0, 0, false, data)
     self.base = self.base .. data
+    self:push(INPUT_TEXT, 0.0, 0.0, 0, 0, false, data)
   else
     -- No data on the event: the textarea itself says what was composed.
     self:commit_value(dom_str(textarea:get("value")), "insertCompositionText")
@@ -600,6 +629,8 @@ local function InputQueue:focus_event(focused: boolean)
   self.focused = focused
   if not focused then
     for b = 1, #self.held do self.held[b] = false end
+    -- cui_input_focus(false) clears ui->mods to 0; keep queued state aligned.
+    self.modifiers = 0
     -- A composition cannot outlive the focus (the browser commits it first).
     self.composing = false
   end
@@ -666,7 +697,8 @@ local function canvas_event_specs(webgl: boolean): {browser.DomEventSpec}
     browser.DomEventSpec { type = "pointercancel" },
     browser.DomEventSpec { type = "lostpointercapture" },
     browser.DomEventSpec { type = "pointerleave" },
-    browser.DomEventSpec { type = "wheel", passive = false, prevent_default = true },
+    -- Preserve per-event modifier transitions (e.g. Ctrl+wheel followed by plain wheel).
+    browser.DomEventSpec { type = "wheel", coalesce = "none", passive = false, prevent_default = true },
     browser.DomEventSpec { type = "contextmenu", prevent_default = true },
   }
   if webgl then
@@ -711,17 +743,22 @@ end
 -- - an edit press (caret move, deletion, Enter, Tab, Escape, any shortcut)
 --   after text, or after an edit press of another key or with other modifiers
 --   (presses of one key accumulate, as CUI counts repeats);
--- - a modifier change after a press (a shortcut keeps its modifiers), or one
---   that would make earlier text a shortcut;
+-- - a modifier change (modifier-only key press/release, `KEY_NONE` pointer/wheel
+--   sync, or a key-down carrying a different mask) after a mouse button, scroll,
+--   or edit press (so clicks, releases, scrolls and shortcuts keep their
+--   frame's modifiers), or one that would make earlier text a shortcut;
+-- - a modifier-clearing focus-out (blur) after a modified mouse button, scroll,
+--   or edit press (standalone blur without active frame modifiers is immediate);
 -- - text after a shortcut press (CUI would drop it);
--- - a mouse button after text or a press (a click can move the focus);
--- - a paste after a button, press or text: a paste is CUI's own primary+V
---   reading the platform clipboard, so it ends its frame as well, and the next
---   frame first restores the modifiers CUI had before it;
+-- - a mouse button after text, a press, or an earlier mouse release;
+-- - a pointer move, leave, or scroll after a mouse release (so quick touch taps
+--   and pinch starts keep the release frame clean);
+-- - a paste after a button, scroll, press or text: a paste is CUI's own
+--   primary+V reading the platform clipboard, so it ends its frame as well, and
+--   the next frame first restores the modifiers CUI had before it;
 -- - text past CUI's 255-byte budget for a frame (one longer text is split at a
 --   character boundary across frames).
--- Pointer moves, scrolls, touches, focus changes, key releases and character
--- key presses never wait.
+-- Mapped key releases and unmodified character key presses never wait.
 local function InputQueue:feed(ui: Context, platform: foreign *cui_web_platform): boolean
   if self.restore_mods then
     self.restore_mods = false
@@ -729,6 +766,7 @@ local function InputQueue:feed(ui: Context, platform: foreign *cui_web_platform)
   end
   local ordered = false
   local had_release = false
+  local had_pointer_mod = false
   local text_bytes = 0
   local pressed = KEY_NONE
   local pressed_mods = 0
@@ -736,7 +774,7 @@ local function InputQueue:feed(ui: Context, platform: foreign *cui_web_platform)
     const slot = self.head
     const kind = self.kinds[slot]
     if kind == Q_PASTE then
-      if ordered then return true end
+      if ordered or had_pointer_mod then return true end
       const paste = self.texts[slot] or ""
       self:drop_head()
       if paste ~= "" then
@@ -773,10 +811,12 @@ local function InputQueue:feed(ui: Context, platform: foreign *cui_web_platform)
       const down: boolean = self.downs[slot]
       if kind == INPUT_KEY then
         if code == KEY_NONE then
+          if had_pointer_mod and mods ~= self.fed_mods then return true end
           if pressed ~= KEY_NONE and mods ~= pressed_mods then return true end
           if text_bytes > 0 and shortcut_mods(mods) then return true end
           self.fed_mods = mods
         elseif down then
+          if had_pointer_mod and mods ~= self.fed_mods then return true end
           if edit_press(code, mods) then
             if text_bytes > 0 then return true end
             if pressed ~= KEY_NONE and (code ~= pressed or mods ~= pressed_mods) then return true end
@@ -786,16 +826,26 @@ local function InputQueue:feed(ui: Context, platform: foreign *cui_web_platform)
           end
           self.fed_mods = mods
         end
+      elseif kind == INPUT_FOCUS then
+        if not down then
+          if (had_pointer_mod or pressed ~= KEY_NONE) and self.fed_mods ~= 0 then return true end
+          self.fed_mods = 0
+        end
       elseif kind == INPUT_MOUSE_MOVE then
         if had_release then return true end
       elseif kind == INPUT_MOUSE_BUTTON then
         if had_release or text_bytes > 0 or pressed ~= KEY_NONE then return true end
         ordered = true
+        had_pointer_mod = true
         if not down then had_release = true end
-      elseif kind == INPUT_MOUSE_LEAVE or kind == INPUT_SCROLL then
-        -- Touch taps emit pointerup followed immediately by pointerleave in the same burst,
-        -- and pinch starts cancel a finger off-canvas before scrolling; keep the release frame clean.
+      elseif kind == INPUT_MOUSE_LEAVE then
+        -- Touch taps emit pointerup followed immediately by pointerleave in the same burst;
+        -- keep the release frame clean.
         if had_release then return true end
+      elseif kind == INPUT_SCROLL then
+        -- Pinch starts cancel a finger off-canvas before scrolling; keep the release frame clean.
+        if had_release then return true end
+        had_pointer_mod = true
       end
       self:drop_head()
       input_published(ui, kind, x, y, code, mods, down, nil)
@@ -807,6 +857,9 @@ end
 --- Forgets queued input (retirement).
 local function InputQueue:clear()
   self.count = 0
+  self.modifiers = 0
+  self.fed_mods = 0
+  self.restore_mods = false
   self.touch_count = 0
   self.touch_a_id = -1
   self.touch_b_id = -1

@@ -6,7 +6,7 @@
 luarocks install titan-cui
 ```
 
-The rock needs Titan 0.6.5 or newer (below 0.7). It builds CUI from its vendored sources with the Titan toolchain itself (no CMake, no browser tools) and publishes `cui.so` + `cui.a` (`cui.dll` on Windows) into the Titan SDK, with CUI's license and the notices of the fonts, icons and libraries it embeds. Remove it with `titan-uninstall titan-cui`.
+The rock needs Titan 0.6.6 or newer (below 0.7). It builds CUI from its vendored sources with the Titan toolchain itself (no CMake, no browser tools) and publishes `cui.so` + `cui.a` (`cui.dll` on Windows) into the Titan SDK, with CUI's license and the notices of the fonts, icons and libraries it embeds. Remove it with `titan-uninstall titan-cui`.
 
 On Linux and the BSDs the headless backend is always built. To include Wayland and X11, the build needs `pkg-config`, their development headers and, for Wayland, `wayland-scanner` with wayland-protocols 1.31 or newer. These are build-time files only: programs built with the default provider never link the window systems' libraries, see [Linux window backends](../explanation/linux-backends.md).
 

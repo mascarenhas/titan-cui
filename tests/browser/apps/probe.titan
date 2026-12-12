@@ -362,6 +362,98 @@ local function faillistener(): integer
   return 0
 end
 
+-- titan-cui#7: offscreen/CLI sub-mode that exits cleanly before app.create(),
+-- requiring zero cui-panel/cui-webgl bindings or DOM elements.
+local function headless_cli(): integer
+  const ui = cui.Context.offscreen(160, 120)
+  defer ui:close()
+  ui:frame(function (u: cui.Context)
+    controls.heading(u, "Headless", 2)
+    controls.button { ui = u, label = "Run" }
+  end)
+  const rgba = ui:render_rgba()
+  const err_text = strings.tostring(cui.Error { operation = "cli.check", message = "ok" })
+  io.print(strings.format("headless-cli=ok bytes=%d err=%s", #rgba, err_text))
+  return 0
+end
+
+local function flag01(v: boolean): integer
+  if v then return 1 end
+  return 0
+end
+
+-- titan-cui#6: reports frame-level key_mods, mouse button edges, and scroll
+-- deltas so BW-13 can test unfocused modifier sync and same-frame pointerup+keyup.
+local function mods_probe(a: app.App): integer
+  const ui = a:ui()
+  local saw_release = false
+  local scroll_dx = 0.0
+  local scroll_dy = 0.0
+  local saw_bs = 0
+  local saw_text = ""
+  ui:set_input_hook(function (e: cui.InputEvent): boolean
+    if e.kind == cui.INPUT_MOUSE_BUTTON and e.button == cui.MOUSE_LEFT and not e.down then
+      saw_release = true
+    elseif e.kind == cui.INPUT_SCROLL then
+      scroll_dx = scroll_dx + e.dx
+      scroll_dy = scroll_dy + e.dy
+    elseif e.kind == cui.INPUT_KEY and e.key == cui.KEY_BACKSPACE and e.down then
+      saw_bs = saw_bs + 1
+    elseif e.kind == cui.INPUT_TEXT and e.text ~= nil then
+      saw_text = saw_text .. e.text
+    end
+    return false
+  end)
+  local n = 0
+  local last_mods = -1
+  local last_down = false
+  local btn_rect = ""
+  while a:frame() do
+    n = n + 1
+    local btn_clicked = false
+    layout.column { ui = ui, pad = 24.0, gap = 12.0, width = cui.FILL, body = function ()
+      if controls.button { ui = ui, label = "Mod target", variant = cui.BUTTON_PRIMARY } then
+        btn_clicked = true
+      end
+      const r = ui:last_rect()
+      if r.w > 0.0 and r.h > 0.0 then
+        const rt = strings.format("%d,%d,%d,%d", math.tointeger(math.floor(r.x)) or 0,
+          math.tointeger(math.floor(r.y)) or 0, math.tointeger(math.floor(r.w)) or 0,
+          math.tointeger(math.floor(r.h)) or 0)
+        if rt ~= btn_rect then
+          btn_rect = rt
+          io.print("modbtn=" .. rt)
+        end
+      end
+    end }
+    const mods = ui:key_mods()
+    const clicked = ui:mouse_clicked(cui.MOUSE_LEFT)
+    const down = ui:mouse_down(cui.MOUSE_LEFT)
+    const released = saw_release
+    const sdx = scroll_dx
+    const sdy = scroll_dy
+    const bs = saw_bs
+    const txt = saw_text
+    saw_release = false
+    scroll_dx = 0.0
+    scroll_dy = 0.0
+    saw_bs = 0
+    saw_text = ""
+    if n == 1 then io.print("ready=1") end
+    if n == 1 or mods ~= last_mods or clicked or down ~= last_down or released or btn_clicked or
+       sdx ~= 0.0 or sdy ~= 0.0 then
+      io.print(strings.format("mframe=%d mods=%d clicked=%d down=%d released=%d btn=%d scroll=%.2f,%.2f",
+        n, mods, flag01(clicked), flag01(down), flag01(released), flag01(btn_clicked), sdx, sdy))
+      last_mods = mods
+      last_down = down
+    end
+    if bs > 0 or txt ~= "" then
+      io.print(strings.format("mtext=%d bs=%d text=%s", n, bs, txt))
+    end
+  end
+  return 0
+end
+
 local function denied(): integer
   const a = app.create { title = "denied", width = 320, height = 200 }
   defer a:close()
@@ -388,6 +480,8 @@ end
 function main(args: {string}): integer
   local mode = "basic"
   if #args >= 1 then mode = args[1] end
+  if mode == "headless-cli" then return headless_cli() end
+  if mode == "uncaught-error" then raise cui.Error { operation = "probe.fail", message = "formatted uncaught error" } end
   if mode == "abandon" then return abandon() end
   if mode == "denied" then return denied() end
   if mode == "failclose" then return failclose() end
@@ -395,6 +489,7 @@ function main(args: {string}): integer
   if mode == "faillistener" then return faillistener() end
   const a = app.create { title = "probe", width = 480, height = 360, overlay = mode == "overlay" }
   defer a:close()
+  if mode == "mods" then return mods_probe(a) end
   if mode == "trace" then
     -- Every input CUI receives, as the hook sees it (never consumed). A callback
     -- must not wait, and printing may: the frame loop prints the log.

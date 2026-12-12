@@ -30,7 +30,7 @@ export const SITE = {
     "Titan bindings to CUI, an immediate-mode C99 GUI library: every component as idiomatic, header-free Titan, one program for Wayland, X11, macOS, Windows and the browser.",
   logoSrc: "/assets/titan-logo.svg",
   version: VERSION,
-  // Matches the rockspec constraint (`titan >= 0.6.5, < 0.7`).
+  // Matches the rockspec constraint (`titan >= 0.6.6, < 0.7`).
   titanSeries: SOURCES.cui.titanSeries,
   titanMinimum: SOURCES.cui.titanMinimum,
   versionBadge: `v${VERSION}`,
