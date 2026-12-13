@@ -66,7 +66,7 @@ make browser stage-browser    # the browser provider and its dist/browser payloa
 make lint-browser             # the browser modules for --target browser
 make browser-offscreen-test   # every provider suite that is not native-only, on the browser target in Node
 make browser-test             # the examples and browser test apps in headless Chromium (TITAN_CHROME)
-make vendor-test              # CUI's own suite on the patched sources (CMake; maintainers)
+make vendor-test              # CUI's own suite on the vendored fork sources (CMake; maintainers)
 make self-test                # build script, package-smoke preflight, bindings and component generator checks
 ```
 

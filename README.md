@@ -59,7 +59,7 @@ The manual is in [`doc/`](doc/index.md).
 titan-cui needs Titan 0.6.6 or newer (below 0.7) and LuaRocks for Lua 5.5:
 
 ```sh
-luarocks install titan-cui        # or, from a checkout: luarocks make titan-cui-0.3.3-1.rockspec
+luarocks install titan-cui        # or, from a checkout: luarocks make titan-cui-0.4.0-1.rockspec
 titan-uninstall titan-cui         # removes the rock and the published provider
 ```
 
@@ -183,30 +183,17 @@ matrix runs Linux, macOS and Windows.
 
 ## Vendored CUI
 
-`vendor/cui/` is CUI 1.5.0 (commit `094e16c2`) with the patches in
-[`patches/`](patches/series) applied; [`vendor/cui/VENDOR.md`](vendor/cui/VENDOR.md)
-records the details. The patches are written for upstream submission:
-
-- `0001-platform-headless-backend.patch`: `CUI_PLATFORM=headless`, the app
-  layer with no window system (Linux and the BSDs).
-- `0002-code-titan-lua-highlighting.patch`: Lua and Titan syntax colors in
-  the code block, code editor and diff viewer.
-- `0003-app-split-pump-and-wake.patch`: the frame loop split into present,
-  wait and begin; a thread-safe `cui_app_wake`; and a prepare/dispatch poll
-  protocol so a host event loop (here libuv) does the waiting.
-- `0004-linux-runtime-backends.patch`: `CUI_PLATFORM=linux`, Wayland, X11
-  and headless in one library, chosen at run time, with the system libraries
-  loaded with `dlopen`.
-- `0005-render-gl-shader-sources.patch`: `cui_gl_shader_source`, the OpenGL
-  renderer's shaders for other GL hosts (the browser presenter).
-- `0006-catalog-implicit-int.patch`: the API catalog reads declarations with
-  a bare `unsigned` or `signed` correctly (`gen/cui-api.json`).
-- `0007-contexts-share-no-scratch.patch`: contexts on different threads share
-  no scratch state (the file browser's sort, the signature pad's stroke ends,
-  a month calendar's own month, the glyph and shadow tables).
-- `0008-tree-table-row-clicked.patch`: `cui_tree_table_row_clicked`,
-  reporting clicks on any tree table row (including the row that already has
-  the cursor).
+`vendor/cui/` is vendored from a pinned commit on the
+[`mascarenhas/CUI`](https://github.com/mascarenhas/CUI) fork of
+[`yappologistic/CUI`](https://github.com/yappologistic/CUI) (`scripts/cui_sources.lua`,
+with an empty [`patches/series`](patches/series));
+[`vendor/cui/VENDOR.md`](vendor/cui/VENDOR.md) records the exact commit. The
+fork carries focused upstream-ready topic branches over `yappologistic/CUI`
+(headless and runtime-selected Linux window backends, split frame pump and
+libuv wake protocol, Titan/Lua syntax highlighting, OpenGL shader export and
+context-sharing hooks, per-context scratch isolation, tree-table row clicks,
+touch-scrolling with inertia, slider directional lock and touch density,
+visible `.notdef` glyphs with `cui_font_has_glyph`, and 200 Lucide icons).
 
 Maintainers re-vendor with `make vendor` (or check with `make vendor-verify`),
 which needs git and Python 3; users never do.

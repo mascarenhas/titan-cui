@@ -50,7 +50,7 @@ A native App created outside a Task can call `frame()` outside a Task, where no 
 
 ## A still window
 
-In embedded mode, `frame()` returns only on input, a redraw request, a deadline, or `quit`/`close`. A loop that expects frames without those (a test driving a static scene, a polling loop) must call `app:request_redraw()` first, or create the `App` with `continuous = true`. Ordinary interactive programs need neither: input and their background Tasks' `request_redraw` calls produce the frames they need.
+In embedded mode, `frame()` returns only on input, a redraw request, a deadline, or `quit`/`close`. Active touch-scroll drags and post-release inertia keep `ui:needs_redraw()` true until velocity settles or stops at the scroll bounds, after which the loop returns to sleeping idle with zero redraws. Native window close requests with `app:set_intercept_close(true)` also wake the loop while leaving `frame()` returning `true`, so the frame body can inspect `app:close_requested()` and prompt before calling `app:quit()`. A loop that expects frames without those (a test driving a static scene, a polling loop) must call `app:request_redraw()` first, or create the `App` with `continuous = true`. Ordinary interactive programs need neither: input and their background Tasks' `request_redraw` calls produce the frames they need.
 
 ## The browser
 

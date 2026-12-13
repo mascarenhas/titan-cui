@@ -11,7 +11,7 @@ local cui = import "cui"
 ### `VERSION`
 
 ```titan signature
-const VERSION: string = "0.3.3"
+const VERSION: string = "0.4.0"
 ```
 
 titan-cui version.
@@ -684,9 +684,17 @@ Feed a touch move of slot `finger` (1-based).
 function Context:input_touch_cancel(finger: integer)
 ```
 
-A system gesture stole the finger (slot `finger`, 1-based).
+A system gesture stole the finger (slot `finger`, 1-based). A cancelled touch is tracked distinctly from a normal lift, so cancelling a finger never triggers a tap or click on release.
 
-All `input_*` methods raise `input.reentry` inside a callback (including a helper callback). With an input hook installed, the hook runs inside them and its error is raised from them after the input was delivered.
+### `Context:input_pointer_kind`
+
+```titan signature
+function Context:input_pointer_kind(kind: PointerKind)
+```
+
+Feed the pointer kind (`cui.POINTER_MOUSE`, `cui.POINTER_TOUCH`, or `cui.POINTER_PEN`) for subsequent pointer events (for example, to exercise pen input in offscreen tests). Mouse input sets `cui.POINTER_MOUSE` and touch input sets `cui.POINTER_TOUCH` automatically.
+
+All `input_*` methods raise `input.reentry` inside a callback (including a helper callback). With an input hook installed, the hook runs inside input-event methods (`input_mouse_*`, `input_scroll`, `input_key`, `input_text`, `input_focus`, `input_touch*`) and its error is raised from them after the input was delivered.
 
 ### `Context:set_input_hook`
 
@@ -1073,6 +1081,32 @@ function Context:touch_pos(finger: integer): Vec2
 
 Position of touch slot `finger` (1-based; 0 = the first active touch) in window points. A finger that lifted this frame keeps its last position for that frame, so a tap can be placed. A slot with no touch, or an invalid `finger`, answers (-1000000, -1000000).
 
+### `Context:last_pointer_kind`
+
+```titan signature
+function Context:last_pointer_kind(): PointerKind
+```
+
+Kind of the most recent pointer input (`cui.POINTER_MOUSE`, `cui.POINTER_TOUCH`, or `cui.POINTER_PEN`).
+
+### `Context:set_touch_gestures`
+
+```titan signature
+function Context:set_touch_gestures(enabled: boolean)
+```
+
+Enable or disable CUI's built-in touch-gesture recognizer (single-finger touch-scroll with inertia, 8-point slop deferral inside scrollable areas, axis arbitration, and 2-finger pinch-to-wheel fallback outside [`DrawList:touch_region`](cui-draw.md#drawlisttouch_region)). Enabled by default on `titan-cui` Contexts and Apps.
+
+Use `false` only for raw-touch-only offscreen tests or custom backends that synthesize mouse events themselves. Do not disable touch gestures on browser `App`s: the browser presenter feeds touch strictly through touch slots, so disabling the recognizer makes every widget ignore touch in the browser.
+
+### `Context:claim_touch`
+
+```titan signature
+function Context:claim_touch()
+```
+
+Claim an active pending single-finger touch gesture (for example, a drag handle inside a [`DrawList:touch_region`](cui-draw.md#drawlisttouch_region) with `yield_scroll = true`) so an enclosing scroll area does not steal it. The claim latches for the next frame's `begin_frame`, transitioning the gesture from pending to direct and replaying the press at the touch landing point before hit testing.
+
 ### `Context:title_bar_hit_test`
 
 ```titan signature
@@ -1267,6 +1301,7 @@ Generated from the vendored headers by `tools/gen_cui_bindings.lua`; values come
 | `cui.ControlSize` | `cui.SIZE_MD`, `cui.SIZE_SM`, `cui.SIZE_LG` |
 | `cui.Cursor` | `cui.CURSOR_ARROW`, `cui.CURSOR_HAND`, `cui.CURSOR_TEXT`, `cui.CURSOR_RESIZE_EW`, `cui.CURSOR_RESIZE_NS`, `cui.CURSOR_MOVE`, `cui.CURSOR_NOT_ALLOWED`, `cui.CURSOR_COUNT` |
 | `cui.CurveMode` | `cui.CURVE_SMOOTH`, `cui.CURVE_FREE`, `cui.CURVE_LINEAR`, `cui.CURVE_STEP` |
+| `cui.Density` | `cui.DENSITY_DEFAULT`, `cui.DENSITY_TOUCH` |
 | `cui.DiffMode` | `cui.DIFF_SPLIT`, `cui.DIFF_INLINE` |
 | `cui.DiffRowKind` | `cui.DIFF_ROW_SAME`, `cui.DIFF_ROW_REMOVED`, `cui.DIFF_ROW_ADDED`, `cui.DIFF_ROW_CHANGED`, `cui.DIFF_ROW_FOLD` |
 | `cui.Dir` | `cui.COLUMN`, `cui.ROW`, `cui.STACK`, `cui.GRID` |
@@ -1287,6 +1322,7 @@ Generated from the vendored headers by `tools/gen_cui_bindings.lua`; values come
 | `cui.Mod` | `cui.MOD_SHIFT`, `cui.MOD_CTRL`, `cui.MOD_ALT`, `cui.MOD_SUPER` |
 | `cui.MouseButton` | `cui.MOUSE_LEFT`, `cui.MOUSE_RIGHT`, `cui.MOUSE_MIDDLE` |
 | `cui.Placement` | `cui.PLACE_BOTTOM_START`, `cui.PLACE_BOTTOM`, `cui.PLACE_BOTTOM_END`, `cui.PLACE_TOP_START`, `cui.PLACE_TOP`, `cui.PLACE_TOP_END`, `cui.PLACE_RIGHT_START`, `cui.PLACE_LEFT_START`, `cui.PLACE_RIGHT`, `cui.PLACE_LEFT` |
+| `cui.PointerKind` | `cui.POINTER_MOUSE`, `cui.POINTER_TOUCH`, `cui.POINTER_PEN` |
 | `cui.QueryType` | `cui.QUERY_TEXT`, `cui.QUERY_NUMBER`, `cui.QUERY_CHOICE`, `cui.QUERY_BOOL` |
 | `cui.Severity` | `cui.SEVERITY_ERROR`, `cui.SEVERITY_WARNING`, `cui.SEVERITY_INFO`, `cui.SEVERITY_HINT` |
 | `cui.Side` | `cui.SIDE_RIGHT`, `cui.SIDE_LEFT`, `cui.SIDE_BOTTOM`, `cui.SIDE_TOP` |
