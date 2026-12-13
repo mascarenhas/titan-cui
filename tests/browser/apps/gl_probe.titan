@@ -14,6 +14,7 @@
 --   restorefail  image A, then frames until one raises (the host refuses part of
 --             the rebuild after a context restore): frame-error=, then after=
 --             (the next frame's raise, or "false" when it returns false)
+--   stream    vary the geometry until the host throws on a buffer upload
 --   plain     one heading (renderer selection checks)
 --
 -- Every mode prints backend=, next=x,y,w,h once laid out, and frames= as frames
@@ -215,6 +216,20 @@ local function restore_fails(a: app.App): integer
   return 0
 end
 
+local function stream(a: app.App): integer
+  const ui = a:ui()
+  for i = 1, 6 do
+    if not a:frame() then break end
+    controls.heading(ui, strings.rep("GL", i), 2)
+    a:request_redraw()
+  end
+  io.print("frame-error=none")
+  return 0
+catch
+  io.print("frame-error=" .. operation_of(error))
+  return 0
+end
+
 local function plain(a: app.App): integer
   const ui = a:ui()
   const p = Probe { step = 0, frames = 0, next_rect = "", images = {} }
@@ -237,5 +252,6 @@ function main(args: {string}): integer
   if mode == "epochs" then return epochs(a) end
   if mode == "update" then return update_fails(a) end
   if mode == "restorefail" then return restore_fails(a) end
+  if mode == "stream" then return stream(a) end
   return plain(a)
 end
