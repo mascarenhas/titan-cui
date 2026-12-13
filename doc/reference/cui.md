@@ -692,7 +692,7 @@ A system gesture stole the finger (slot `finger`, 1-based). A cancelled touch is
 function Context:input_pointer_kind(kind: PointerKind)
 ```
 
-Feed the pointer kind (`cui.POINTER_MOUSE`, `cui.POINTER_TOUCH`, or `cui.POINTER_PEN`) for subsequent pointer events (for example, to exercise pen input in offscreen tests). Mouse input sets `cui.POINTER_MOUSE` and touch input sets `cui.POINTER_TOUCH` automatically.
+Set the pointer kind (`cui.POINTER_MOUSE`, `cui.POINTER_TOUCH`, or `cui.POINTER_PEN`; default `cui.POINTER_MOUSE`) that subsequent mouse-API calls (`input_mouse_*`, `input_scroll`) carry. Mouse-API calls never overwrite this kind back to `cui.POINTER_MOUSE`, so calling `input_pointer_kind(cui.POINTER_PEN)` once keeps `cui.POINTER_PEN` across the full `input_mouse_move` and `input_mouse_button` pen stroke until `input_pointer_kind(cui.POINTER_MOUSE)` restores mouse. Touch calls (`input_touch*`) always report `cui.POINTER_TOUCH` for touch events without altering the mouse-API pointer kind.
 
 All `input_*` methods raise `input.reentry` inside a callback (including a helper callback). With an input hook installed, the hook runs inside input-event methods (`input_mouse_*`, `input_scroll`, `input_key`, `input_text`, `input_focus`, `input_touch*`) and its error is raised from them after the input was delivered.
 
