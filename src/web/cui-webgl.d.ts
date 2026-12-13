@@ -22,8 +22,9 @@ declare interface WebGLSampler {}
 
 /**
  * WebGL2 presenter: the calls of CUI's OpenGL ES 3 renderer (cui_render_gl.c),
- * plus getError/getParameter (allocation and upload checks, the texture size
- * limit) and bindSampler (unit 0 samples with the texture's own parameters).
+ * plus getError (App texture creation and updates, not frame geometry),
+ * getParameter (texture size limit), and bindSampler (unit 0 samples with
+ * the texture's own parameters). Build and restore check shader/link status.
  */
 declare interface WebGL2RenderingContext {
   isContextLost(): boolean;

@@ -16,9 +16,9 @@
 --
 -- Acquisition. Every operation that creates GL objects either commits all of
 -- them or deletes each one it acquired exactly once before raising. On the
--- App's own context (`owns_errors`) allocations and uploads are checked with
--- `getError`; a Hud shares the host's context and never reads the host's
--- error state: its textures are checked against MAX_TEXTURE_SIZE instead.
+-- App's own context (`owns_errors`) texture creation and updates are checked
+-- with `getError`. A Hud never reads the host's error state. Both validate
+-- texture sizes against MAX_TEXTURE_SIZE and stream geometry without polling.
 foreign import "cui/cui_web_platform.h"
 
 local type BV = browser.BrowserValue
@@ -883,19 +883,11 @@ local function GlPresenter:render(dd: foreign const *cui_draw_data, x: integer, 
   self:call("uniform2f", opt(self.u_viewport), BV.is_float(W), BV.is_float(H))
   self:call("uniform1i", opt(self.u_tex), BV.is_float(0))
   self:call("bindVertexArray", BV.is_handle(vao))
-  if self.owns_errors then self:drain_errors() end
+  -- Replace both stores every frame without a synchronous GPU round trip.
   self:call("bindBuffer", BV.is_float(GL_ARRAY_BUFFER), BV.is_handle(vbo))
   browser.webgl_buffer_data_ptr(self.gl, GL_ARRAY_BUFFER, dd.vertices, vc * VERTEX_BYTES, GL_STREAM_DRAW)
   self:call("bindBuffer", BV.is_float(GL_ELEMENT_ARRAY_BUFFER), BV.is_handle(ebo))
   browser.webgl_buffer_data_ptr(self.gl, GL_ELEMENT_ARRAY_BUFFER, dd.indices, ic * 4, GL_STREAM_DRAW)
-  if self.owns_errors then
-    const err = self:gl_error()
-    if err == GL_CONTEXT_LOST_WEBGL then return end -- the loss event follows
-    if err ~= GL_NO_ERROR then
-      raise Error { operation = "app.present", message = "WebGL2 could not upload the frame's vertices (GL error " .. hex(err)
-              .. ")" }
-    end
-  end
   const atlas: integer = dd.font_atlas
   local bound = -1
   for i = 0, cc - 1 do

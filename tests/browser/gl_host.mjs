@@ -15,6 +15,8 @@
 //                real limit (window.__gl.realMaxTexture), so a texture between
 //                the two passes the presenter's check and GL itself refuses it
 //   failSub      while window.__gl.failSub is true, texSubImage2D throws
+//   stream       record each presentation separately from texture work, then
+//                throw on the fourth frame's index upload
 //   noWebGL2     a browser without WebGL2: no WebGL2RenderingContext or
 //                WebGLRenderingContext global, and getContext("webgl2" |
 //                "webgl" | "experimental-webgl") returns null
@@ -41,6 +43,38 @@ export default function install(cfg) {
   }
 
   const proto = WebGL2RenderingContext.prototype;
+  if (opts.stream) {
+    gl.frames = [];
+    let frame;
+    const { viewport, useProgram, bufferData, getError, drawElements } = proto;
+    proto.viewport = function (...args) {
+      frame = { vertices: [], indices: [], polls: 0, draws: 0 };
+      gl.frames.push(frame);
+      return viewport.apply(this, args);
+    };
+    proto.useProgram = function (program) {
+      if (program === null) frame = undefined;
+      return useProgram.call(this, program);
+    };
+    proto.bufferData = function (target, bytes, usage) {
+      if (frame && usage === this.STREAM_DRAW) {
+        if (target === this.ARRAY_BUFFER) frame.vertices.push(bytes.byteLength);
+        if (target === this.ELEMENT_ARRAY_BUFFER) {
+          frame.indices.push(bytes.byteLength);
+          if (gl.frames.length === 4) throw new Error("test host: bufferData refused");
+        }
+      }
+      return bufferData.apply(this, arguments);
+    };
+    proto.getError = function () {
+      if (frame) frame.polls++;
+      return getError.call(this);
+    };
+    proto.drawElements = function (...args) {
+      if (frame) frame.draws++;
+      return drawElements.apply(this, args);
+    };
+  }
   if (opts.track) {
     const kinds = [
       ["texture", "createTexture", "deleteTexture"], ["buffer", "createBuffer", "deleteBuffer"],

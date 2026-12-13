@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.3 (2026-12-13)
+
+- Avoid two synchronous WebGL2 `getError` calls per nonempty App frame
+  when streaming vertices and indices (`titan-gpu#3`). A GL flag alone no
+  longer raises `app.present` for these uploads; the frame can be stale or
+  missing until a successful upload. Thrown errors still propagate. Texture
+  creation and updates, shader compilation, linking, and context restoration
+  keep their checks. No new WebGL grants are needed.
+
 ## 0.3.2 (2026-12-12)
 
 Browser modifier synchronization, dual-mode UI/headless browser guidance,

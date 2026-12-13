@@ -1,6 +1,8 @@
 // titan-cui browser gates for the WebGL2 presenter's resource ownership and
 // the shared-context contract (test-only; tests/browser/run.mjs runs them).
 //
+//   GL-3:stream       each App frame uploads vertices and indices without
+//                     polling getError; a thrown upload still raises app.present
 //   GL-3:refusals     BW-3 failure oracle: a createTexture the host refuses and
 //                     a texture GL itself refuses (beyond the real
 //                     MAX_TEXTURE_SIZE) both raise texture.create, leave the
@@ -43,6 +45,21 @@ export async function glCases({ run, image, mod, shots, sleep, assert, out, rect
   const isRed = (r, g, b) => r > 220 && g < 40 && b < 40;
   const isGreen = (r, g, b) => g > 220 && r < 40 && b < 40;
   const isBlue = (r, g, b) => b > 220 && r < 40 && g < 40;
+
+  await run("GL-3:stream", async open => {
+    const page = await open({ image: image("bw-gl_probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport",
+                              preload: PRELOAD, gl: { stream: true }, args: ["stream"] }, { width: 480, height: 360 });
+    assert((await page.waitOutput(/backend=(\w+)/))[1] === "webgl2", "not the WebGL2 presenter");
+    const failure = (await page.waitOutput(/frame-error=([\w.]+)/))[1];
+    const frames = await page.eval("window.__gl.frames");
+    assert(frames.length === 4 && failure === "app.present", `bufferData failure on frame ${frames.length}: ${failure}`);
+    for (const [i, f] of frames.entries()) {
+      assert(f.vertices.length === 1 && f.vertices[0] > 0 && f.indices.length === 1 && f.indices[0] > 0 &&
+             f.polls === 0 && (i === 3 ? f.draws === 0 : f.draws > 0), `frame ${i + 1}: ${JSON.stringify(f)}`);
+    }
+    assert(frames[2].vertices[0] !== frames[1].vertices[0], "the geometry size did not change");
+    return "3 draws with changing geometry: 2 bufferData, 0 getError per frame; thrown index upload raised app.present";
+  });
 
   await run("GL-3:refusals", async open => {
     // The presenter believes the limit is 16384; GL keeps its real one.
