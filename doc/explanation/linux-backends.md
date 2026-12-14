@@ -10,7 +10,7 @@ The single-backend providers remain available (`CUI_PLATFORM=x11`, `wayland`, `h
 
 ## How a backend is chosen
 
-When `cui.app.create` runs, CUI's dispatcher (`cui_platform_multi.c`, from `patches/0004-linux-runtime-backends.patch`) picks the backend:
+When `cui.app.create` runs, CUI's dispatcher (`cui_platform_multi.c`, from the vendored `mascarenhas/CUI` fork; see `vendor/cui/VENDOR.md`) picks the backend:
 
 1. An explicit non-`"auto"` `create{ backend = ... }` option wins, then a non-`"auto"` `CUI_BACKEND`. If the named backend cannot open a window, `create` raises with the reason (for example `wayland: no compositor to connect to`). No other backend is tried: a program that asks for Wayland gets Wayland or an error.
 2. Otherwise (unset, empty, or `"auto"`), automatic mode considers only compiled, environment-indicated displays before headless: Wayland when `WAYLAND_DISPLAY` is set or `$XDG_RUNTIME_DIR/wayland-0` exists, then X11 when `DISPLAY` is set, then headless. The first that opens a window wins. Failed attempts are reported once per reason on stderr, for example `cui: Wayland unavailable (wayland: cannot load libwayland-client.so.0); trying X11`. `CUI_QUIET=1` silences these lines.

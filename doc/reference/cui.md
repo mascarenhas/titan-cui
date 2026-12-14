@@ -684,7 +684,7 @@ Feed a touch move of slot `finger` (1-based).
 function Context:input_touch_cancel(finger: integer)
 ```
 
-A system gesture stole the finger (slot `finger`, 1-based). A cancelled touch is tracked distinctly from a normal lift, so cancelling a finger never triggers a tap or click on release.
+A system gesture stole the finger (slot `finger`, 1-based). CUI's touch-gesture recognizer tracks cancellation distinctly from a normal lift so cancelling a finger never triggers a tap, click, or scroll fling; raw `Context:touch_released(finger)` still returns `true` on the cancellation frame (`0.4.0` does not expose a separate cancelled query).
 
 ### `Context:input_pointer_kind`
 
@@ -692,7 +692,7 @@ A system gesture stole the finger (slot `finger`, 1-based). A cancelled touch is
 function Context:input_pointer_kind(kind: PointerKind)
 ```
 
-Set the pointer kind (`cui.POINTER_MOUSE`, `cui.POINTER_TOUCH`, or `cui.POINTER_PEN`; default `cui.POINTER_MOUSE`) that subsequent mouse-API calls (`input_mouse_*`, `input_scroll`) carry. Mouse-API calls never overwrite this kind back to `cui.POINTER_MOUSE`, so calling `input_pointer_kind(cui.POINTER_PEN)` once keeps `cui.POINTER_PEN` across the full `input_mouse_move` and `input_mouse_button` pen stroke until `input_pointer_kind(cui.POINTER_MOUSE)` restores mouse. Touch calls (`input_touch*`) always report `cui.POINTER_TOUCH` for touch events without altering the mouse-API pointer kind.
+Set the pointer kind (`cui.POINTER_MOUSE`, `cui.POINTER_TOUCH`, or `cui.POINTER_PEN`). Passing `cui.POINTER_MOUSE` or `cui.POINTER_PEN` sets the mouse-API pointer kind (default `cui.POINTER_MOUSE`) carried by subsequent `input_mouse_move` and `input_mouse_button` calls: calling `input_pointer_kind(cui.POINTER_PEN)` once keeps `cui.POINTER_PEN` across the full pen stroke until `input_pointer_kind(cui.POINTER_MOUSE)` restores mouse. Passing `cui.POINTER_TOUCH` sets `last_pointer_kind()` only until the next mouse or touch event and does not change the mouse-API kind. Neither `input_scroll` nor `input_mouse_leave` changes `last_pointer_kind()`. Touch calls (`input_touch*`) report `cui.POINTER_TOUCH` without altering the mouse-API pointer kind, except while a mouse or pen button is held (palm isolation keeps the active `POINTER_MOUSE` or `POINTER_PEN` kind).
 
 All `input_*` methods raise `input.reentry` inside a callback (including a helper callback). With an input hook installed, the hook runs inside input-event methods (`input_mouse_*`, `input_scroll`, `input_key`, `input_text`, `input_focus`, `input_touch*`) and its error is raised from them after the input was delivered.
 
@@ -1071,7 +1071,7 @@ Whether touch slot `finger` (1-based; 0 = the first active touch) landed this fr
 function Context:touch_released(finger: integer): boolean
 ```
 
-Whether touch slot `finger` (1-based; 0 = the first active touch) lifted this frame.
+Whether touch slot `finger` (1-based; 0 = the first active touch) lifted this frame (including when cancelled by `input_touch_cancel`; `0.4.0` does not expose a separate cancelled query).
 
 ### `Context:touch_pos`
 

@@ -380,7 +380,7 @@ Mark a canvas-local rectangle as a raw multi-touch region inside a `draw.canvas`
 
 - `yield_scroll`: Optional (default `false`). When `false`, 1-finger touches stay on the canvas even inside a scroll area. When `true`, 1-finger drags along an enclosing scroll area's axis yield to that scroll area unless the application calls `ui:claim_touch()`.
 
-When not yielded to a scroll area, a 1-finger touch inside a `touch_region` still drives `CanvasResult` pointer fields; canvases reading both `CanvasResult` and raw `ui:touch_*` slots should check `ui:last_pointer_kind()` to avoid handling the same finger twice.
+When not yielded to a scroll area, a 1-finger touch inside a `touch_region` still drives `CanvasResult` pointer fields; canvases reading both `CanvasResult` and raw `ui:touch_*` slots should check `ui:last_pointer_kind()` to avoid handling the same finger twice. Raw `ui:touch_released(finger)` still returns `true` when a system gesture cancels a finger (`input_touch_cancel`); CUI suppresses taps and scroll flings on cancel, and `0.4.0` does not expose a separate cancelled query for raw touch readers.
 
 When sharing the GPU context with `titan-gpu 0.2.0`, `gpu.cui.Viewport:show` builds its own internal `draw.canvas` and keeps the legacy 1-finger and pinch-to-wheel path. To use `DrawList:touch_region` on a GPU viewport, build your own `draw.canvas` whose paint callback calls `vp:paint(...)` and `d:touch_region(...)` and renders via `vp:target_for(...)`.
 

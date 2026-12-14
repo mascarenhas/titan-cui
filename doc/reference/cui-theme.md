@@ -62,7 +62,7 @@ Reduce motion (no travel in animations, and disables touch-scroll fling inertia)
 function set_density(ui: cui.Context, density: cui.Density)
 ```
 
-Set control sizing density: `cui.DENSITY_DEFAULT` (desktop default) or `cui.DENSITY_TOUCH`. Under `cui.DENSITY_TOUCH`, physical control heights floor at 44 pt for `cui.SIZE_SM` and `cui.SIZE_MD` and 48 pt for `cui.SIZE_LG`. Interactive controls (sliders, checkboxes, switches, radios, chips, nav items, pagination, menu items, color buttons, list, accordion, and tree rows, and number inputs) enforce at least 44 pt touch targets (WCAG 2.2 SC 2.5.5).
+Set control sizing density: `cui.DENSITY_DEFAULT` (desktop default) or `cui.DENSITY_TOUCH`. Under `cui.DENSITY_TOUCH`, physical control heights floor at 44 pt for `cui.SIZE_SM` and `cui.SIZE_MD` and 48 pt for `cui.SIZE_LG`. Interactive controls (buttons, sliders, checkboxes, switches, radios, chips, nav items, pagination, menu items, color buttons, and list, accordion, and tree rows) enforce at least 44 pt touch targets (WCAG 2.2 SC 2.5.5). Number-input field boxes floor at 44 pt tall, with 38 pt inline stepper buttons and 36 pt clear and reveal buttons.
 
 ### `density`
 

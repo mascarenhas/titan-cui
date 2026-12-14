@@ -2,13 +2,17 @@
 
 ## 0.4.0 (2026-12-13)
 
-Mobile touch-scrolling with inertia, slider directional lock and `>= 44 pt`
-touch density, visible missing-glyph `.notdef` rendering with
-`theme.has_glyph`, 32 new Lucide icons (`168 → 200`), viewport touch and
-safe-area metadata, virtual-keyboard focus discipline, and window close
-interception. Strictly additive over `0.3.3`: all `0.3.x` declarations,
-`draw.canvas`, `CanvasResult`, `Image`, `Vec2`, `cui.Size`, and `Context`
-fields are unchanged (binary-compatible with `titan-gpu 0.2.0`).
+Mobile touch-scrolling with inertia, slider directional lock and touch density,
+visible missing-glyph `.notdef` rendering with `theme.has_glyph`, 32 new Lucide
+icons (`168 → 200`), viewport touch and safe-area metadata, virtual-keyboard
+focus discipline, and window close interception. Additive Titan API over
+`0.3.3`: all `0.3.x` declarations, `draw.canvas`, `CanvasResult`, `Image`,
+`Vec2`, `cui.Size`, and `Context` fields are unchanged (source-compatible with
+`titan-gpu 0.2.0`). Native `titan-gpu 0.2.0` (`gpu.so`) loads unchanged against
+`cui.so 0.4.0`; on the browser target, reinstall (rebuild) `titan-gpu-browser`
+against `titan-cui-browser 0.4.0` (as its rockspec requires), and installing
+`titan-gpu` alongside `titan-cui 0.4.0` via LuaRocks requires a `titan-gpu`
+patch lifting its `< 0.4` constraint.
 
 ### Touch scrolling, multi-touch routing, and canvas regions
 - Add CUI's touch-gesture recognizer (`Context:set_touch_gestures`, enabled by
@@ -16,18 +20,24 @@ fields are unchanged (binary-compatible with `titan-gpu 0.2.0`).
   `layout.begin_scroll` / `layout.scroll` with frame-rate-independent inertia
   (obeying reduced motion), 8-point slop deferral of child presses and text
   focus, axis arbitration, inertia arrest on tap, RTL horizontal scroll
-  support, touch exclusion of the 12-point overlay scrollbar strip, distinct
-  touch cancellation (`Context:input_touch_cancel`), and off-canvas cancel on
-  focus loss. Note: because touch gestures default to enabled on offscreen
-  `Context`s, offscreen tests that manually feed both mouse and touch events
-  can call `ui:set_touch_gestures(false)` for raw-only mode (do not disable on
-  browser `App`s).
+  support, touch exclusion of the 12-point overlay scrollbar strip, and
+  off-canvas cancel on focus loss. Note: because touch gestures default to
+  enabled on offscreen `Context`s, offscreen tests that manually feed both
+  mouse and touch events can call `ui:set_touch_gestures(false)` for raw-only
+  mode (do not disable on browser `App`s).
+- Change `Context:input_touch_cancel` (present since `0.3.x`) so CUI's gesture
+  recognizer tracks cancelled touches distinctly from normal lifts and never
+  fires a tap, click, or scroll fling on cancel (raw `Context:touch_released`
+  still returns `true` on the cancel frame).
 - Route browser touch events (`pointerType === "touch"`) to CUI's 10 real
   multi-touch slots (`cui_input_touch`, `cui_input_touch_move`,
   `cui_input_touch_cancel`) with `pointermove` `coalesce = "none"`, per-slot
   in-queue move coalescing, slot-reuse and pointer-kind frame barriers, and
   pen/palm isolation (preventing palm touches from hijacking or releasing a pen
-  stroke).
+  stroke). Behavior change for browser `Context:set_input_hook` callbacks:
+  touch input now arrives directly as `INPUT_TOUCH` and `INPUT_TOUCH_MOVE`
+  rather than `0.3.x`'s emulated mouse and scroll events, because pointer
+  presses and pinch-to-wheel are now synthesized inside CUI.
 - Add `DrawList:touch_region(x, y, w, h, yield_scroll?)` and
   `Context:claim_touch()` so canvases can opt into raw 2-finger pinch/pan
   without synthetic pinch-to-wheel double-zoom while existing apps without
@@ -41,9 +51,11 @@ fields are unchanged (binary-compatible with `titan-gpu 0.2.0`).
   changes from float round-trip rounding.
 - Add `cui.Density` (`cui.DENSITY_DEFAULT`, `cui.DENSITY_TOUCH`) with
   `theme.set_density` and `theme.density`: `DENSITY_TOUCH` enforces `>= 44 pt`
-  touch targets (48 pt for `SIZE_LG`) across controls, sliders, toggles, chips,
-  menus, lists, trees, and number inputs (WCAG 2.2 SC 2.5.5) while keeping
-  `DENSITY_DEFAULT` unchanged on desktop.
+  touch targets (48 pt for `SIZE_LG`) across buttons, sliders, toggles, chips,
+  nav items, pagination, menus, color buttons, and list/accordion/tree rows
+  (WCAG 2.2 SC 2.5.5), and sizes number-input field boxes to `>= 44 pt` tall
+  (with `38 pt` inline stepper buttons and `36 pt` clear/reveal buttons), while
+  keeping `DENSITY_DEFAULT` unchanged on desktop.
 - Preserve user-customized control heights (`Theme:set_control_height`) across
   light/dark mode and accent changes.
 
