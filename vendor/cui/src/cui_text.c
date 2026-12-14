@@ -377,7 +377,7 @@ bool cui_font_has_glyph(cui_ctx *ui, cui_font font, uint32_t codepoint) {
 }
 
 static float cui__advance_em(cui_font_data *fd, int gi, uint32_t cp) {
-    if (gi > 0 && cp < 128 && fd->gi_ascii[cp] == gi) return fd->adv_ascii[cp];
+    if (cp < 128 && fd->gi_ascii[cp] == gi) return fd->adv_ascii[cp];
     int adv, lsb;
     stbtt_GetGlyphHMetrics(&fd->info, gi, &adv, &lsb);
     float em = adv / fd->upem;

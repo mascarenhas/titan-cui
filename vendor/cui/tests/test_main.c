@@ -6971,6 +6971,16 @@ static void test_missing_glyph_tofu_and_has_glyph(void) {
     cui_text_metrics icm = cui_measure_text(ui, CUI_FONT_ICONS, 16, "\xEE\xBF\xBF", -1);
     CHECK(icm.width > 10.0f);
 
+    /* Unmapped ASCII control characters keep zero glyph advance (never inherit .notdef width) */
+    CHECK(cui_measure_text(ui, CUI_FONT_BODY, 14, "\t", -1).width <= 0.1f);
+    CHECK(cui_measure_text(ui, CUI_FONT_BODY, 14, "\r", -1).width <= 0.1f);
+    float body_ab = cui_measure_text(ui, CUI_FONT_BODY, 14, "ab", -1).width;
+    CHECK(fabsf(cui_measure_text(ui, CUI_FONT_BODY, 14, "a\tb", -1).width - body_ab) < 0.5f);
+    CHECK(fabsf(cui_measure_text(ui, CUI_FONT_BODY, 14, "ab\r", -1).width - body_ab) < 0.5f);
+    float mono_ab = cui_measure_text(ui, CUI_FONT_MONO, 14, "ab", -1).width;
+    CHECK(fabsf(cui_measure_text(ui, CUI_FONT_MONO, 14, "a\tb", -1).width - mono_ab) < 0.5f);
+    CHECK(fabsf(cui_measure_text(ui, CUI_FONT_MONO, 14, "ab\r", -1).width - mono_ab) < 0.5f);
+
     uint8_t px[240 * 100 * 4];
     cui_set_viewport(ui, 240, 100, 1);
     int iw = 0, ih = 0;

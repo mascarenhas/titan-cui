@@ -8,7 +8,7 @@ parts; distribute these notices with binaries that contain the `cui` provider.
 
 ## CUI
 
-- Upstream: https://github.com/mascarenhas/CUI (commit `c9d0e81e`, fork of https://github.com/yappologistic/CUI `084e6f3`)
+- Upstream: https://github.com/mascarenhas/CUI (commit `0f730c64`, fork of https://github.com/yappologistic/CUI `084e6f3`)
 - Location: `vendor/cui/`
 - License: MIT, reproduced below and in `vendor/cui/LICENSE`
 

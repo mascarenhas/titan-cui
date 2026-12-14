@@ -8,8 +8,8 @@
 return {
    upstream = {
       url = "https://github.com/mascarenhas/CUI",
-      commit = "c9d0e81e",
-      commit_full = "c9d0e81e9105ae24f9454c490700d7f72aa05d00",   -- branch titan-cui-0.4 (fork of yappologistic/CUI 084e6f3)
+      commit = "0f730c64",
+      commit_full = "0f730c648223e0ec679061c142a60cbd04109da8",   -- branch titan-cui-0.4 (fork of yappologistic/CUI 084e6f3)
       version = "1.5.0+titan-cui-0.4",
    },
 

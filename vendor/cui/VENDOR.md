@@ -5,7 +5,7 @@ Change `patches/` (and `patches/series`) and re-run the script instead.
 
 - Upstream: https://github.com/mascarenhas/CUI
 - Version: 1.5.0+titan-cui-0.4
-- Commit: `c9d0e81e`
+- Commit: `0f730c64`
 - License: MIT (`LICENSE`); bundled third-party code and fonts: `THIRD_PARTY.md`
 
 ## Applied patches (in order)
