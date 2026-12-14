@@ -2093,9 +2093,10 @@ end
 
 local SIZE_BUDGET = ROOT .. "/tools/size_budget.lua"
 local BROWSER_GZIP_CEILING = 12 * 1024 * 1024   -- the browser provider's cui.a, gzip -9
--- This release's budget under that ceiling, for the same file: 0.3.0's 12,012,233 bytes plus
--- 50,000 for 0.3.1 mobile touch clicks, virtual-keyboard gating, and pinch-to-zoom. Raise it
--- only with the release that needs it, saying what for.
+-- This release's budget under that ceiling, for the same file: 0.3.1's 12,062,233 bytes plus
+-- 187,767 for 0.4.0 (rebase onto CUI 084e6f3 +13 KiB, core touch-scroll + inertia, touch
+-- density, missing-glyph tofu + has_glyph, 32 Lucide 1.91.0 icons, and viewport metadata).
+-- Raise it only with the release that needs it, saying what for.
 local BROWSER_GZIP_BUDGET, BUDGET_RELEASE = 12250000, "0.4.0"
 local EXAMPLE_GROWTH = 1.10                      -- an example image may grow 10% over its baseline
 

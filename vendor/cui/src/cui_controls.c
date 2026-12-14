@@ -105,7 +105,7 @@ static cui_interact cui__toggle_row(cui_ctx *ui, cui_id id, int kind, bool check
     rn->gap = kind == 1 ? 12 : 10;
     rn->align = has_desc ? CUI_ALIGN_START : CUI_ALIGN_CENTER;
     rn->self_align = CUI__ALIGN_NOSTRETCH;
-    if (ui->density == CUI_DENSITY_TOUCH) { rn->min_h = 44; rn->min_w = 44; }
+    if (ui->touch_cfg.density == CUI_DENSITY_TOUCH) { rn->min_h = 44; rn->min_w = 44; }
     rn->opacity = disabled ? CUI__DISABLED : 1.0f;
     cui__mark_interactive(ui, row, CUI_IF_FOCUSABLE);
     if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
@@ -226,7 +226,7 @@ static void cui__paint_slider(cui_ctx *ui, cui_node *n, void *data) {
     if (p->rtl_out) *p->rtl_out = n->rtl;   /* the next frame reads the pointer the same way */
     /* laid out left to right below; right to left mirrors each rectangle in the track */
 #define CUI__MIRROR(rc) do { if (n->rtl) (rc).x = 2.0f * r.x + r.w - ((rc).x + (rc).w); } while (0)
-    float thumb = ui->density == CUI_DENSITY_TOUCH ? 22.0f : 18.0f;
+    float thumb = ui->touch_cfg.density == CUI_DENSITY_TOUCH ? 22.0f : 18.0f;
     float pad = thumb * 0.5f;
     float x0 = r.x + pad, x1 = r.x + r.w - pad;
     float over = p->over;
@@ -311,7 +311,7 @@ bool cui_slider_ex(cui_ctx *ui, const char *label, float *value, float min, floa
     float t = (*value - min) / (max - min);
     if (!st->init) { st->thumb.x = t; st->init = true; }
     cui_rect pr = cui__prev_rect(ui, track_id);
-    float pad = ui->density == CUI_DENSITY_TOUCH ? 11.0f : 9.0f;
+    float pad = ui->touch_cfg.density == CUI_DENSITY_TOUCH ? 11.0f : 9.0f;
     float x0 = pr.x + pad, x1 = pr.x + pr.w - pad;
     bool jumped = false, edited = false;
     if (r.active && (ui->mdown[0] || ui->mpressed[0]) && pr.w > 0) {
@@ -365,7 +365,7 @@ bool cui_slider_ex(cui_ctx *ui, const char *label, float *value, float min, floa
     const char *fmt = o->format ? o->format : "%.0f";
     if ((label && cui__display_len(label)) || o->show_value)
         cui__slider_header(ui, label, o->show_value ? cui__frame_printf(ui, fmt, (double)v) : NULL);
-    int tr = cui__leaf(ui, track_id, CUI_FILL, CUI_PX(ui->density == CUI_DENSITY_TOUCH ? 44 : 22));
+    int tr = cui__leaf(ui, track_id, CUI_FILL, CUI_PX(ui->touch_cfg.density == CUI_DENSITY_TOUCH ? 44 : 22));
     ui->nodes[tr].self_align = CUI_ALIGN_STRETCH;
     cui__mark_interactive(ui, tr, CUI_IF_FOCUSABLE);
     cui__slider_paint *p = cui__frame_alloc(ui, sizeof *p);
@@ -391,7 +391,7 @@ bool cui_range_slider(cui_ctx *ui, const char *label, float *lo, float *hi, floa
     float ta = (*lo - min) / (max - min), tb = (*hi - min) / (max - min);
     if (!st->init) { st->a.x = ta; st->b.x = tb; st->init = true; }
     cui_rect pr = cui__prev_rect(ui, track_id);
-    float pad = ui->density == CUI_DENSITY_TOUCH ? 11.0f : 9.0f;
+    float pad = ui->touch_cfg.density == CUI_DENSITY_TOUCH ? 11.0f : 9.0f;
     float x0 = pr.x + pad, x1 = pr.x + pr.w - pad;
     bool edited_a = false, edited_b = false;
     if (r.active && (ui->mdown[0] || ui->mpressed[0]) && pr.w > 0) {
@@ -424,7 +424,7 @@ bool cui_range_slider(cui_ctx *ui, const char *label, float *lo, float *hi, floa
     cui__open(ui, col);
     if (ui->slider_no_header) ui->slider_no_header = false;
     else cui__slider_header(ui, label, cui__frame_printf(ui, "%.0f \xe2\x80\x93 %.0f", (double)*lo, (double)*hi));
-    int tr = cui__leaf(ui, track_id, CUI_FILL, CUI_PX(ui->density == CUI_DENSITY_TOUCH ? 44 : 22));
+    int tr = cui__leaf(ui, track_id, CUI_FILL, CUI_PX(ui->touch_cfg.density == CUI_DENSITY_TOUCH ? 44 : 22));
     ui->nodes[tr].self_align = CUI_ALIGN_STRETCH;
     cui__mark_interactive(ui, tr, CUI_IF_FOCUSABLE);
     cui__slider_paint *p = cui__frame_alloc(ui, sizeof *p);
@@ -530,10 +530,10 @@ bool cui_chip_ex(cui_ctx *ui, const char *label, bool *selected, const cui_chip_
     cui__spring(ui, &st->press, r.pressed ? CUI__PRESS : 1.0f, CUI_SPRING_SNAPPY);
     int i = cui__node_new(ui, id);
     cui_node *n = &ui->nodes[i];
-    float chip_h = ui->density == CUI_DENSITY_TOUCH ? 44.0f : 30.0f;
+    float chip_h = ui->touch_cfg.density == CUI_DENSITY_TOUCH ? 44.0f : 30.0f;
     n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 6;
     n->h = CUI_PX(chip_h); n->pad[1] = n->pad[3] = 12;
-    if (ui->density == CUI_DENSITY_TOUCH) n->min_w = 44;
+    if (ui->touch_cfg.density == CUI_DENSITY_TOUCH) n->min_w = 44;
     n->radius = CUI_CORNERS(chip_h * 0.5f);
     n->self_align = CUI__ALIGN_NOSTRETCH;
     cui_color base_bg = cui_mix(cui__rgba(0, 0, 0, 0), CUI_C(ui, HOVER), st->hover);
@@ -845,7 +845,7 @@ bool cui_nav_item_ex(cui_ctx *ui, const char *label, const cui_nav_opts *o) {
     }
     cui_node *n = &ui->nodes[i];
     n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 10;
-    n->h = CUI_PX(ui->density == CUI_DENSITY_TOUCH ? 44 : 32);
+    n->h = CUI_PX(ui->touch_cfg.density == CUI_DENSITY_TOUCH ? 44 : 32);
     n->pad[1] = 10; n->pad[3] = 10;
     n->w = CUI_FILL;
     n->self_align = CUI_ALIGN_STRETCH;
@@ -948,7 +948,7 @@ int cui_breadcrumb(cui_ctx *ui, const char *const *items, int count) {
 static bool cui__page_button(cui_ctx *ui, cui_id id, const char *text, bool selected) {
     cui_interact r = cui__interact(ui, id, CUI_IF_FOCUSABLE);
     float hv_v = cui__hover_fade(ui, id, r.hovered, CUI__T_HOVER), *hv = &hv_v;
-    float pg_sz = ui->density == CUI_DENSITY_TOUCH ? 44.0f : 32.0f;
+    float pg_sz = ui->touch_cfg.density == CUI_DENSITY_TOUCH ? 44.0f : 32.0f;
     int i = cui__node_new(ui, id);
     cui_node *n = &ui->nodes[i];
     n->w = CUI_PX(pg_sz); n->h = CUI_PX(pg_sz);

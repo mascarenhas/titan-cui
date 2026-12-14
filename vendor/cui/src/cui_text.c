@@ -377,7 +377,7 @@ bool cui_font_has_glyph(cui_ctx *ui, cui_font font, uint32_t codepoint) {
 }
 
 static float cui__advance_em(cui_font_data *fd, int gi, uint32_t cp) {
-    if (cp < 128 && fd->gi_ascii[cp] == gi) return fd->adv_ascii[cp];
+    if (gi > 0 && cp < 128 && fd->gi_ascii[cp] == gi) return fd->adv_ascii[cp];
     int adv, lsb;
     stbtt_GetGlyphHMetrics(&fd->info, gi, &adv, &lsb);
     float em = adv / fd->upem;
@@ -871,7 +871,7 @@ static cui_glyph *cui__glyph_get(cui_ctx *ui, cui_font font, int gi, float px_si
         /* Embedded fonts carry an empty .notdef outline: synthesize a pixel-snapped hollow box
          * inside the glyph's existing advance so missing characters remain visible. */
         float em_px = sq / 4.0f;
-        float adv_px = cui__advance_em(fd, 0, 0) * em_px;
+        float adv_px = cui__advance_em(fd, 0, 0xFFFFu) * em_px;
         float cap = fd->cap_height > 0.1f ? fd->cap_height : 0.72f;
         hgt = (int)roundf(cap * em_px);
         if (hgt < 4) hgt = 4;

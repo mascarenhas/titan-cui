@@ -976,27 +976,20 @@ await run("BW-15:mobile-touch-and-viewport", async open => {
   const ditem1 = rectOf(await page.waitOutput(/ditem1=([\d,]+)/));
   const rawpad = rectOf(await page.waitOutput(/rawpad=([\d,]+)/));
   const ibtn = rectOf(await page.waitOutput(/intercept_btn=([\d,]+)/));
+  const qbtn = rectOf(await page.waitOutput(/quit_btn=([\d,]+)/));
   assert(ditem1.h >= 44 && dslider.h >= 44, `DENSITY_TOUCH target height < 44: item=${ditem1.h}, slider=${dslider.h}`);
 
-  // Live safe_area ResizeObserver update + 180 deg landscape flip via the two hidden probe divs.
-  await page.eval(`(() => {
-    const divs = [...document.querySelectorAll('#container > div')];
-    if (divs.length !== 2) throw new Error('expected 2 safe-area probes, got ' + divs.length);
-    divs[0].style.width = '0px'; divs[0].style.height = '47px';
-    divs[1].style.width = '0px'; divs[1].style.height = '34px';
-    return true;
-  })()`);
-  await page.waitOutput(/meta=coarse:1,safe:47,0,34,0,glyphs:0,1/);
-  await page.eval(`(() => {
-    const divs = [...document.querySelectorAll('#container > div')];
-    divs[0].style.width = '0px'; divs[0].style.height = '0px';
-    divs[1].style.width = '47px'; divs[1].style.height = '21px';
-    return true;
-  })()`);
+  // Live safe_area ResizeObserver update + 180 deg landscape flip via real CSS env(safe-area-inset-*)
+  // driven by CDP Emulation.setSafeAreaInsetsOverride (requires viewport-fit=cover in page.html).
+  await page.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, right: 0, bottom: 21, left: 47 } });
+  await page.waitOutput(/meta=coarse:1,safe:0,0,21,47,glyphs:0,1/);
+  await page.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, right: 47, bottom: 21, left: 0 } });
   await page.waitOutput(/meta=coarse:1,safe:0,47,21,0,glyphs:0,1/);
+  await page.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, right: 0, bottom: 0, left: 0 } });
+  await sleep(50);
 
   // Vertical swipe starting on the text field inside the scroll drawer scrolls with inertia,
-  // zero textarea focus, zero child clicks, and zero slider drift.
+  // zero textarea focus (checked AFTER sync_touch_keyboard runs), zero child clicks, zero slider drift.
   const yBefore = ditem1.y;
   await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: dfield.cx, y: dfield.cy, id: 1 }] });
   await sleep(16);
@@ -1005,9 +998,9 @@ await run("BW-15:mobile-touch-and-viewport", async open => {
     await sleep(16);
   }
   await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await sleep(220);
   const activeAfterScroll = await page.eval("document.activeElement?.tagName || ''");
   assert(activeAfterScroll !== "TEXTAREA", `touch scroll over input focused textarea (${activeAfterScroll})`);
-  await sleep(220);
   const allY = [...(await out(page)).matchAll(/item1_y=(-?\d+)/g)].map(m => Number(m[1]));
   assert(allY.length >= 2 && allY[allY.length - 1] < yBefore - 80, `drawer did not touch-scroll: before=${yBefore}, trace=${allY.join(",")}`);
   assert(!(await out(page)).includes("item_clicks="), "touch-scroll fired a stray item click");
@@ -1072,12 +1065,24 @@ await run("BW-15:mobile-touch-and-viewport", async open => {
   const prevOff = await page.eval("(() => { const ev = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; })()");
   assert(prevOff === false, `expected beforeunload defaultPrevented=false when intercept=false, got ${prevOff}`);
 
+  // Re-arm close interception, then call App:quit(): quit() must detach beforeunload cleanly.
+  await page.click(ibtn.cx, ibtn.cy);
+  await page.waitOutput(/intercept=1,req=0[\s\S]*intercept=0,req=0[\s\S]*intercept=1,req=0/);
+  assert((await page.listenersOf("window")).filter(l => l === "beforeunload").length >= 1, "re-arming intercept did not attach beforeunload");
+  await page.click(qbtn.cx, qbtn.cy);
+  await page.waitOutput(/quit_called=1/);
+  await sleep(60);
+  const buQuit = (await page.listenersOf("window")).filter(l => l === "beforeunload").length;
+  assert(buQuit === 0, `expected 0 beforeunload listeners after App:quit(), got ${buQuit}`);
+  const prevQuit = await page.eval("(() => { const ev = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; })()");
+  assert(prevQuit === false, `expected beforeunload defaultPrevented=false after App:quit(), got ${prevQuit}`);
+
   // Confined PANEL mount degrades cleanly to desktop defaults (coarse=0, safe=0,0,0,0).
   const panel = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PANEL], mount: "panel", args: ["mobile"] }, { width: 390, height: 700 });
   await panel.waitOutput(/meta=coarse:0,safe:0,0,0,0,glyphs:0,1/);
   await panel.close();
 
-  return `coarse+safe_area flip ok, touch-scroll+inertia ok (0 kb/clicks), slider=${sm[1]}, raw 2-finger ok (0 wheel), pen+palm ok, beforeunload ${buOn}->${buOff}, panel=0`;
+  return `coarse+safe_area flip ok (real env), touch-scroll+inertia ok (0 kb/clicks), slider=${sm[1]}, raw 2-finger ok (0 wheel), pen+palm ok, beforeunload ${buOn}->${buOff}->quit:${buQuit}, panel=0`;
 });
 
 await glCases({ run, image, mod, shots, sleep, assert, out, rectOf, colorCount, pixel, url });

@@ -259,7 +259,7 @@ bool cui_menu_item_ex(cui_ctx *ui, const char *label, const cui_menu_item_opts *
     cui__item_state *st = cui_state(ui, id, sizeof *st);
     cui__tween(ui, &st->hover, hl ? 1.0f : 0.0f, CUI__T_HIGHLIGHT);
     int i = cui__node_new(ui, id);
-    float item_h = ui->density == CUI_DENSITY_TOUCH ? 44.0f : 32.0f;
+    float item_h = ui->touch_cfg.density == CUI_DENSITY_TOUCH ? 44.0f : 32.0f;
     cui_node *n = &ui->nodes[i];
     n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 10;
     n->h = CUI_PX(item_h);
@@ -1572,7 +1572,7 @@ bool cui_color_picker(cui_ctx *ui, const char *id_str, cui_color *value) {
     float *hv = cui_state(ui, id ^ 1u, sizeof(float));
     cui__tween(ui, hv, r.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
     int i = cui__node_new(ui, id);
-    float cp_h = ui->density == CUI_DENSITY_TOUCH ? 44.0f : 36.0f;
+    float cp_h = ui->touch_cfg.density == CUI_DENSITY_TOUCH ? 44.0f : 36.0f;
     cui_node *n = &ui->nodes[i];
     n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 8;
     n->h = CUI_PX(cp_h); n->pad[1] = CUI__FIELD_PAD; n->pad[3] = 6;

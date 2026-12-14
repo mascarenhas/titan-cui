@@ -649,6 +649,8 @@ struct cui_ctx {
         uint8_t state;             /* 0=IDLE, 1=PENDING, 2=SCROLLING, 3=DIRECT, 4=CANCELLED, 5=RAW_ONLY */
         uint8_t lock_axis;         /* 1=X, 2=Y, 3=both */
         int8_t primary_slot;
+        int8_t rollover_slot;      /* finger landed on the same frame primary lifted */
+        bool rollover_lifted;      /* deferred rollover finger also lifted on that frame */
         uint8_t mouse_kind;        /* kind carried by mouse-API events (MOUSE or PEN) */
         uint8_t pointer_kind;      /* kind of the most recent pointer input */
         bool mdown_from_touch;     /* mdown[0] was synthesized by the touch recognizer */
@@ -664,6 +666,7 @@ struct cui_ctx {
         bool tcancelled[CUI_TOUCH_MAX];
         float pinch_dist;
         float start_x, start_y, prev_x, prev_y;
+        float rollover_x, rollover_y;
         float vel_x, vel_y;        /* scroll-space velocity (points/sec) */
         double last_move_time;
         cui_id scroll_id;
@@ -680,7 +683,7 @@ struct cui_ctx {
     cui_theme target_theme;
     cui_theme_mode mode;
     cui_accent accent;
-    cui_density density;
+    struct { cui_density density; } touch_cfg;
     bool reduced_motion;
     float theme_t;              /* theme transition progress */
     cui_theme from_theme;

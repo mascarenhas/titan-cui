@@ -256,6 +256,7 @@ cui_ctx *cui_create(const cui_ctx_desc *desc) {
     ui->state_free = -1;
     ui->window_focused = true;
     ui->tg.primary_slot = -1;
+    ui->tg.rollover_slot = -1;
     ui->wakeup = -1;
     ui->settle_frames = 2;
     ui->toast_next_handle = 1;
@@ -570,6 +571,8 @@ void cui_set_touch_gestures(cui_ctx *ui, bool enabled) {
         ui->tg.state = 0;
         ui->tg.scroll_id = 0;
         ui->tg.primary_slot = -1;
+        ui->tg.rollover_slot = -1;
+        ui->tg.rollover_lifted = false;
         ui->tg.pinch_active = false;
         ui->tg.raw_pinch = false;
         ui->tg.claim_requested = false;
@@ -628,7 +631,7 @@ void cui_input_mouse_button(cui_ctx *ui, cui_mouse_button b, bool down) {
     const cui_input_event event = { .kind = CUI_INPUT_MOUSE_BUTTON, .button = b, .down = down };
     if (cui__input_handled(ui, &event)) return;
     cui__poke(ui);
-    if (down && (ui->tg.mdown_from_touch || ui->tg.state == 1 || ui->tg.state == 2 || ui->tg.state == 4)) {
+    if (down && (ui->tg.mdown_from_touch || ui->tg.state == 1 || ui->tg.state == 2 || ui->tg.state == 4 || ui->tg.rollover_slot >= 0)) {
         /* A real mouse or pen press supersedes any active or pending touch gesture cleanly. */
         if (ui->tg.mdown_from_touch) {
             ui->active = 0;
@@ -641,6 +644,8 @@ void cui_input_mouse_button(cui_ctx *ui, cui_mouse_button b, bool down) {
         ui->tg.state = cui_touch_count(ui) > 0 ? 5 : 0;
         ui->tg.scroll_id = 0;
         ui->tg.primary_slot = -1;
+        ui->tg.rollover_slot = -1;
+        ui->tg.rollover_lifted = false;
         ui->tg.pinch_active = false;
         ui->tg.raw_pinch = false;
         ui->tg.claim_requested = false;
@@ -856,6 +861,8 @@ void cui_input_focus(cui_ctx *ui, bool focused) {
         ui->tg.state = 0;
         ui->tg.scroll_id = 0;
         ui->tg.primary_slot = -1;
+        ui->tg.rollover_slot = -1;
+        ui->tg.rollover_lifted = false;
         ui->tg.pinch_active = false;
         ui->tg.raw_pinch = false;
         ui->tg.claim_requested = false;
@@ -1017,6 +1024,25 @@ static void cui__tg_pinch_step(cui_ctx *ui) {
     }
 }
 
+/* If another finger landed on the same frame the active finger lifted, preserve it for the
+ * next frame's IDLE landing so the lifting finger's release/click completes without clobbering
+ * and the new finger's tap or hold is never dropped. */
+static void cui__tg_latch_rollover(cui_ctx *ui, int lifted_slot) {
+    int next = -1;
+    for (int i = 0; i < CUI_TOUCH_MAX; i++) {
+        if (i == lifted_slot || !ui->tpressed[i] || ui->tg.tcancelled[i]) continue;
+        if (next < 0 || ui->tland[i] < ui->tland[next]) next = i;
+    }
+    if (next >= 0) {
+        ui->tg.rollover_slot = (int8_t)next;
+        ui->tg.rollover_lifted = !ui->tdown[next];
+        ui->tg.rollover_x = ui->tx[next];
+        ui->tg.rollover_y = ui->ty[next];
+        ui->tg.clear_hover_next = false;
+        ui->animating = true;
+    }
+}
+
 static void cui__tg_begin(cui_ctx *ui) {
     ui->tg.tapped_commit = false;
     ui->tg.tapped_edit = false;
@@ -1061,6 +1087,7 @@ static void cui__tg_begin(cui_ctx *ui) {
             ui->tg.raw_pinch = false;
             ui->tg.primary_slot = -1;
             ui->tg.clear_hover_next = true;
+            cui__tg_latch_rollover(ui, -1);
         } else {
             ui->tg.pinch_active = false;
         }
@@ -1068,6 +1095,8 @@ static void cui__tg_begin(cui_ctx *ui) {
     }
 
     if (n_down >= 2) {
+        ui->tg.rollover_slot = -1;
+        ui->tg.rollover_lifted = false;
         if (cui__tg_non_touch_held(ui)) {
             ui->tg.state = CUI__TG_RAW_ONLY;
             ui->tg.primary_slot = -1;
@@ -1099,14 +1128,35 @@ static void cui__tg_begin(cui_ctx *ui) {
     }
 
     if (ui->tg.state == CUI__TG_IDLE) {
-        if (first_press < 0 || ui->tg.tcancelled[first_press]) return;
+        int f = first_press;
+        bool from_rollover = false;
+        float sx = 0.0f, sy = 0.0f, cx = 0.0f, cy = 0.0f;
+        bool f_down = false;
+        if (ui->tg.rollover_slot >= 0) {
+            int rs = ui->tg.rollover_slot;
+            bool rl = ui->tg.rollover_lifted;
+            float rx = ui->tg.rollover_x, ry = ui->tg.rollover_y;
+            ui->tg.rollover_slot = -1;
+            ui->tg.rollover_lifted = false;
+            if (!ui->tg.tcancelled[rs] && (ui->tdown[rs] || rl || ui->treleased[rs])) {
+                f = rs;
+                from_rollover = true;
+                sx = rx; sy = ry;
+                f_down = ui->tdown[rs];
+                cx = (f_down || ui->treleased[rs]) ? ui->tx[rs] : rx;
+                cy = (f_down || ui->treleased[rs]) ? ui->ty[rs] : ry;
+            }
+        }
+        if (!from_rollover) {
+            if (f < 0 || ui->tg.tcancelled[f]) return;
+            sx = cx = ui->tx[f]; sy = cy = ui->ty[f];
+            f_down = ui->tdown[f];
+        }
         if (cui__tg_non_touch_held(ui)) {
             ui->tg.state = CUI__TG_RAW_ONLY;
             ui->tg.primary_slot = -1;
             return;
         }
-        int f = first_press;
-        float sx = ui->tx[f], sy = ui->ty[f];
         ui->tg.primary_slot = (int8_t)f;
         ui->tg.start_x = ui->tg.prev_x = sx;
         ui->tg.start_y = ui->tg.prev_y = sy;
@@ -1152,19 +1202,21 @@ static void cui__tg_begin(cui_ctx *ui) {
             ui->active = 0; ui->active_clicked = false;
             ui->tg.state = CUI__TG_DIRECT;
             ui->tg.touch_press_active = true;
-            ui->mx = sx; ui->my = sy; ui->mouse_inside = true;
+            ui->tg.hot_use_start = (cx != sx || cy != sy);
+            ui->mx = cx; ui->my = cy; ui->mouse_inside = true;
             ui->mpressed[CUI_MOUSE_LEFT] = true;
             ui->press_x = sx; ui->press_y = sy;
             cui__tg_record_tap_click(ui, sx, sy);
-            if (!ui->tdown[f]) {
+            if (!f_down) {
                 ui->mdown[CUI_MOUSE_LEFT] = false;
                 ui->mreleased[CUI_MOUSE_LEFT] = true;
-                ui->release_x = sx; ui->release_y = sy;
+                ui->release_x = cx; ui->release_y = cy;
                 ui->tg.mdown_from_touch = false;
                 ui->tg.tapped_commit = true;
                 ui->tg.clear_hover_next = true;
                 ui->tg.state = CUI__TG_IDLE;
                 ui->tg.primary_slot = -1;
+                cui__tg_latch_rollover(ui, f);
             } else {
                 ui->mdown[CUI_MOUSE_LEFT] = true;
                 ui->tg.mdown_from_touch = true;
@@ -1174,10 +1226,11 @@ static void cui__tg_begin(cui_ctx *ui) {
         if (arrested_id != 0 && arrested_axis != 0) {
             ui->mouse_inside = false;
             ui->hot = 0;
-            if (!ui->tdown[f]) {
+            if (!f_down) {
                 ui->tg.state = CUI__TG_IDLE;
                 ui->tg.primary_slot = -1;
                 ui->tg.clear_hover_next = true;
+                cui__tg_latch_rollover(ui, f);
             } else {
                 ui->tg.state = CUI__TG_SCROLLING;
                 ui->tg.scroll_id = arrested_id;
@@ -1190,8 +1243,8 @@ static void cui__tg_begin(cui_ctx *ui) {
         ui->tg.state = CUI__TG_PENDING;
         ui->mouse_inside = false;
         ui->hot = 0;
-        if (ui->tdown[f]) return;
-        /* same-frame press + release inside a scroll area: fall through to PENDING lift */
+        if (f_down && (!from_rollover || (cx - sx) * (cx - sx) + (cy - sy) * (cy - sy) < CUI__TG_SLOP * CUI__TG_SLOP)) return;
+        /* same-frame press+release (or rollover that already crossed slop): fall through to PENDING */
     }
 
     if (ui->tg.state == CUI__TG_PENDING) {
@@ -1200,6 +1253,7 @@ static void cui__tg_begin(cui_ctx *ui) {
             ui->tg.state = CUI__TG_IDLE;
             ui->tg.primary_slot = -1;
             ui->tg.claim_requested = false;
+            cui__tg_latch_rollover(ui, f);
             return;
         }
         float x = ui->tx[f], y = ui->ty[f];
@@ -1222,6 +1276,7 @@ static void cui__tg_begin(cui_ctx *ui) {
                 ui->tg.clear_hover_next = true;
                 ui->tg.state = CUI__TG_IDLE;
                 ui->tg.primary_slot = -1;
+                cui__tg_latch_rollover(ui, f);
             } else {
                 ui->mdown[CUI_MOUSE_LEFT] = true;
                 ui->tg.mdown_from_touch = true;
@@ -1244,6 +1299,7 @@ static void cui__tg_begin(cui_ctx *ui) {
             ui->tg.clear_hover_next = true;
             ui->tg.state = CUI__TG_IDLE;
             ui->tg.primary_slot = -1;
+            cui__tg_latch_rollover(ui, f);
             return;
         }
         float dx = x - ui->tg.start_x, dy = y - ui->tg.start_y;
@@ -1321,6 +1377,7 @@ static void cui__tg_begin(cui_ctx *ui) {
             ui->tg.state = CUI__TG_IDLE;
             ui->tg.scroll_id = 0;
             ui->tg.primary_slot = -1;
+            cui__tg_latch_rollover(ui, f);
             return;
         }
         cui_scroll_state *ss = cui__state_lazy(ui, ui->tg.scroll_id, sizeof *ss, false);
@@ -1328,6 +1385,7 @@ static void cui__tg_begin(cui_ctx *ui) {
             ui->tg.state = CUI__TG_IDLE;
             ui->tg.scroll_id = 0;
             ui->tg.primary_slot = -1;
+            cui__tg_latch_rollover(ui, f);
             return;
         }
         ui->mouse_inside = false;
@@ -1368,6 +1426,7 @@ static void cui__tg_begin(cui_ctx *ui) {
             ui->tg.scroll_id = 0;
             ui->tg.primary_slot = -1;
             ui->tg.clear_hover_next = true;
+            cui__tg_latch_rollover(ui, f);
         } else {
             ui->animating = true;
         }
@@ -1385,6 +1444,7 @@ static void cui__tg_begin(cui_ctx *ui) {
             ui->tg.mdown_from_touch = false;
             ui->tg.state = CUI__TG_IDLE;
             ui->tg.primary_slot = -1;
+            cui__tg_latch_rollover(ui, f);
             return;
         }
         float x = ui->tx[f], y = ui->ty[f];
@@ -1399,6 +1459,7 @@ static void cui__tg_begin(cui_ctx *ui) {
             ui->tg.clear_hover_next = true;
             ui->tg.state = CUI__TG_IDLE;
             ui->tg.primary_slot = -1;
+            cui__tg_latch_rollover(ui, f);
         } else {
             ui->mdown[CUI_MOUSE_LEFT] = true;
             ui->tg.mdown_from_touch = true;

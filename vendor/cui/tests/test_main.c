@@ -6910,17 +6910,34 @@ static void test_virtual_list(void) {
 
 static void build_empty(cui_ctx *ui, void *u) { (void)u; cui_text(ui, "x"); }
 
+typedef struct {
+    const char *text;
+    cui_font font;
+    float size;
+} tofu_sample;
+
 static void build_tofu_sample(cui_ctx *ui, void *u) {
-    const char *text = u;
-    cui_text(ui, text);
+    const tofu_sample *s = u;
+    cui_text(ui, s->text, .font = s->font, .size = s->size);
 }
 
-static int count_nonbg_pixels(const uint8_t *px, int w, int h) {
+static int count_nonbg_pixels(const uint8_t *px, int w, int h, int *out_ink_w, int *out_ink_h) {
     uint8_t r0 = px[0], g0 = px[1], b0 = px[2];
-    int n = 0;
-    for (int i = 0; i < w * h; i++) {
-        if (px[i * 4] != r0 || px[i * 4 + 1] != g0 || px[i * 4 + 2] != b0) n++;
+    int n = 0, min_x = w, max_x = -1, min_y = h, max_y = -1;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int i = y * w + x;
+            if (px[i * 4] != r0 || px[i * 4 + 1] != g0 || px[i * 4 + 2] != b0) {
+                n++;
+                if (x < min_x) min_x = x;
+                if (x > max_x) max_x = x;
+                if (y < min_y) min_y = y;
+                if (y > max_y) max_y = y;
+            }
+        }
     }
+    if (out_ink_w) *out_ink_w = max_x >= min_x ? (max_x - min_x + 1) : 0;
+    if (out_ink_h) *out_ink_h = max_y >= min_y ? (max_y - min_y + 1) : 0;
     return n;
 }
 
@@ -6954,24 +6971,54 @@ static void test_missing_glyph_tofu_and_has_glyph(void) {
     cui_text_metrics icm = cui_measure_text(ui, CUI_FONT_ICONS, 16, "\xEE\xBF\xBF", -1);
     CHECK(icm.width > 10.0f);
 
-    uint8_t px[240 * 80 * 4];
-    /* Missing visible code point (unshaped) renders visible tofu pixels */
+    uint8_t px[240 * 100 * 4];
+    cui_set_viewport(ui, 240, 100, 1);
+    int iw = 0, ih = 0;
+
+    /* Missing visible code point (unshaped) renders a proportional tofu box (>= 0.4 em wide) at 14 and 56 */
+    tofu_sample s14 = { "\xE4\xB8\xAD", CUI_FONT_BODY, 14.0f };
     memset(px, 0, sizeof px);
-    run(ui, build_tofu_sample, "\xE4\xB8\xAD", 2);
-    cui_sw_render(sw, cui_get_draw_data(ui), px, 240, 80, 240 * 4, CUI_SW_RGBA);
-    CHECK(count_nonbg_pixels(px, 240, 80) > 12);
+    run(ui, build_tofu_sample, &s14, 2);
+    cui_sw_render(sw, cui_get_draw_data(ui), px, 240, 100, 240 * 4, CUI_SW_RGBA);
+    CHECK(count_nonbg_pixels(px, 240, 100, &iw, &ih) > 12);
+    CHECK((float)iw >= 14.0f * 0.4f && (float)ih >= 14.0f * 0.5f);
+
+    tofu_sample s56 = { "\xE4\xB8\xAD", CUI_FONT_BODY, 56.0f };
+    memset(px, 0, sizeof px);
+    run(ui, build_tofu_sample, &s56, 2);
+    cui_sw_render(sw, cui_get_draw_data(ui), px, 240, 100, 240 * 4, CUI_SW_RGBA);
+    CHECK(count_nonbg_pixels(px, 240, 100, &iw, &ih) > 100);
+    CHECK((float)iw >= 56.0f * 0.4f && (float)ih >= 56.0f * 0.5f);
+
+    /* Icon font missing PUA code point also renders a proportional tofu box (uses 1.0 em fallback) */
+    tofu_sample sic = { "\xEE\xBF\xBF", CUI_FONT_ICONS, 56.0f };
+    memset(px, 0, sizeof px);
+    run(ui, build_tofu_sample, &sic, 2);
+    cui_sw_render(sw, cui_get_draw_data(ui), px, 240, 100, 240 * 4, CUI_SW_RGBA);
+    CHECK(count_nonbg_pixels(px, 240, 100, &iw, &ih) > 100);
+    CHECK((float)iw >= 56.0f * 0.4f && (float)ih >= 56.0f * 0.5f);
 
     /* RTL + missing code point exercises shaped path when CUI_TEXT_SHAPING is on */
+    tofu_sample srtl14 = { "\xE2\x80\x8F\xE4\xB8\xAD", CUI_FONT_BODY, 14.0f };
     memset(px, 0, sizeof px);
-    run(ui, build_tofu_sample, "\xE2\x80\x8F\xE4\xB8\xAD", 2);
-    cui_sw_render(sw, cui_get_draw_data(ui), px, 240, 80, 240 * 4, CUI_SW_RGBA);
-    CHECK(count_nonbg_pixels(px, 240, 80) > 12);
+    run(ui, build_tofu_sample, &srtl14, 2);
+    cui_sw_render(sw, cui_get_draw_data(ui), px, 240, 100, 240 * 4, CUI_SW_RGBA);
+    CHECK(count_nonbg_pixels(px, 240, 100, &iw, &ih) > 12);
+    CHECK((float)iw >= 14.0f * 0.4f && (float)ih >= 14.0f * 0.5f);
+
+    tofu_sample srtl56 = { "\xE2\x80\x8F\xE4\xB8\xAD", CUI_FONT_BODY, 56.0f };
+    memset(px, 0, sizeof px);
+    run(ui, build_tofu_sample, &srtl56, 2);
+    cui_sw_render(sw, cui_get_draw_data(ui), px, 240, 100, 240 * 4, CUI_SW_RGBA);
+    CHECK(count_nonbg_pixels(px, 240, 100, &iw, &ih) > 100);
+    CHECK((float)iw >= 56.0f * 0.4f && (float)ih >= 56.0f * 0.5f);
 
     /* Invisible characters (CRLF, ZWSP, ZWJ, VS16, BOM, soft hyphen, NNBSP, tag) draw 0 tofu */
+    tofu_sample sinv = { "\r\xC2\xAD\xE2\x80\x8B\xE2\x80\x8D\xE2\x80\xAF\xEF\xB8\x8F\xEF\xBB\xBF\xF3\xA0\x81\xA7", CUI_FONT_BODY, 14.0f };
     memset(px, 0, sizeof px);
-    run(ui, build_tofu_sample, "\r\xC2\xAD\xE2\x80\x8B\xE2\x80\x8D\xE2\x80\xAF\xEF\xB8\x8F\xEF\xBB\xBF\xF3\xA0\x81\xA7", 2);
-    cui_sw_render(sw, cui_get_draw_data(ui), px, 240, 80, 240 * 4, CUI_SW_RGBA);
-    CHECK(count_nonbg_pixels(px, 240, 80) == 0);
+    run(ui, build_tofu_sample, &sinv, 2);
+    cui_sw_render(sw, cui_get_draw_data(ui), px, 240, 100, 240 * 4, CUI_SW_RGBA);
+    CHECK(count_nonbg_pixels(px, 240, 100, NULL, NULL) == 0);
     cui_destroy(ui);
     cui_sw_destroy(sw);
 }
@@ -7143,6 +7190,32 @@ static void build_tg_plain_canvas(cui_ctx *ui, void *u) {
     cui_vec2 wd;
     if (cui_wheel_take(ui, cui_make_id(ui, "tg_canvas"), &wd)) { s->wheel_events++; s->wheel_sum += wd.y; }
     if (cui_button(ui, "PadBtn")) s->clicks++;
+}
+
+typedef struct {
+    bool in_scroll;
+    int a_clicks, b_clicks;
+    cui_rect a_r, b_r;
+} tg_rollover_scene;
+
+static void build_tg_rollover_scene(cui_ctx *ui, void *u) {
+    tg_rollover_scene *s = u;
+    if (s->in_scroll) {
+        cui_scroll_opts so = { .id = "ro_scroll", .width = CUI_PX(240), .height = CUI_PX(120) };
+        cui_scroll_begin(ui, &so);
+    }
+    if (cui_button(ui, "Btn A")) s->a_clicks++;
+    s->a_r = cui_last_rect(ui);
+    if (cui_button(ui, "Btn B")) s->b_clicks++;
+    s->b_r = cui_last_rect(ui);
+    if (s->in_scroll) {
+        for (int i = 0; i < 8; i++) {
+            char lbl[24];
+            snprintf(lbl, sizeof lbl, "Filler %d", i);
+            cui_button(ui, lbl);
+        }
+        cui_scroll_end(ui);
+    }
 }
 
 static void test_touch_gestures(void) {
@@ -7429,6 +7502,48 @@ static void test_touch_gestures(void) {
     run(ui_rtl, build_tg_scroll_scene, &hs, 6);
     CHECK(hs.first_item_r.x - rtl_x1 > 5.0f);
     cui_destroy(ui_rtl);
+
+    /* 13. Same-frame lift-A + land-B rollover (outside and inside scroll; hold, two-thumb overlap, and tap) */
+    for (int mode = 0; mode < 2; mode++) {
+        cui_ctx *ui_ro = new_ctx();
+        cui_set_touch_gestures(ui_ro, true);
+        tg_rollover_scene ro;
+        memset(&ro, 0, sizeof ro);
+        ro.in_scroll = (mode == 1);
+        run(ui_ro, build_tg_rollover_scene, &ro, 2);
+        float ax = ro.a_r.x + 10.0f, ay = ro.a_r.y + 10.0f;
+        float bx = ro.b_r.x + 10.0f, by = ro.b_r.y + 10.0f;
+        /* Finger 0 down on A, then same-frame finger 0 up + finger 1 down on B (held, then released) */
+        cui_input_touch(ui_ro, 0, true, ax, ay);
+        run(ui_ro, build_tg_rollover_scene, &ro, 1);
+        cui_input_touch(ui_ro, 0, false, ax, ay);
+        cui_input_touch(ui_ro, 1, true, bx, by);
+        run(ui_ro, build_tg_rollover_scene, &ro, 1);
+        run(ui_ro, build_tg_rollover_scene, &ro, 1);
+        cui_input_touch(ui_ro, 1, false, bx, by);
+        run(ui_ro, build_tg_rollover_scene, &ro, 1);
+        CHECK(ro.a_clicks == 1 && ro.b_clicks == 1);
+        /* Two-thumb overlap: finger 1 lands BEFORE finger 0 lifts in the same frame */
+        ro.a_clicks = 0; ro.b_clicks = 0;
+        cui_input_touch(ui_ro, 0, true, ax, ay);
+        run(ui_ro, build_tg_rollover_scene, &ro, 1);
+        cui_input_touch(ui_ro, 1, true, bx, by);
+        cui_input_touch(ui_ro, 0, false, ax, ay);
+        run(ui_ro, build_tg_rollover_scene, &ro, 1);
+        cui_input_touch(ui_ro, 1, false, bx, by);
+        run(ui_ro, build_tg_rollover_scene, &ro, 1);
+        CHECK(ro.a_clicks == 1 && ro.b_clicks == 1);
+        /* Same-frame lift-A + land-B + lift-B (single-frame rollover tap) */
+        ro.a_clicks = 0; ro.b_clicks = 0;
+        cui_input_touch(ui_ro, 0, true, ax, ay);
+        run(ui_ro, build_tg_rollover_scene, &ro, 1);
+        cui_input_touch(ui_ro, 0, false, ax, ay);
+        cui_input_touch(ui_ro, 1, true, bx, by);
+        cui_input_touch(ui_ro, 1, false, bx, by);
+        run(ui_ro, build_tg_rollover_scene, &ro, 2);
+        CHECK(ro.a_clicks == 1 && ro.b_clicks == 1);
+        cui_destroy(ui_ro);
+    }
 
     cui_destroy(ui);
 }

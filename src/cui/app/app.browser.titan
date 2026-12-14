@@ -1355,6 +1355,9 @@ end
 function App:quit()
   self:live("App:quit")
   self.quit_requested = true
+  const bu? = self.hold.beforeunload
+  self.hold.beforeunload = nil
+  close_request(bu)
   self:wake()
 end
 

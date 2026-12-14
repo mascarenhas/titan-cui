@@ -512,6 +512,11 @@ local function mobile_probe(a: app.App): integer
           io.print(strings.format("intercept=%d,req=%d", intercept and 1 or 0, a:close_requested() and 1 or 0))
         end
         print_rect(s, "intercept_btn", ui:last_rect())
+        if controls.button { ui = ui, label = "Quit" } then
+          a:quit()
+          io.print("quit_called=1")
+        end
+        print_rect(s, "quit_btn", ui:last_rect())
       end }
       layout.scroll { ui = ui, id = "mdrawer", width = cui.FILL, height = cui.px(240.0), pad = 8.0, gap = 8.0,
         body = function ()

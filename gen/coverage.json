@@ -12742,6 +12742,7 @@
           "cui.Context:frame",
           "cui.app.App:close",
           "cui.app.App:frame",
+          "cui.app.App:quit",
           "cui.app.App:run",
           "cui.app.App:screenshot",
           "cui.app.App:set_intercept_close",
