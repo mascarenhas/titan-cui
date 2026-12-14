@@ -7,10 +7,10 @@
 
 return {
    upstream = {
-      url = "https://github.com/yappologistic/CUI",
-      commit = "094e16c2",
-      commit_full = "094e16c24242dcfa8880da2f735ca89785846b82",   -- for shallow fetches by hash
-      version = "1.5.0",
+      url = "https://github.com/mascarenhas/CUI",
+      commit = "0f730c64",
+      commit_full = "0f730c648223e0ec679061c142a60cbd04109da8",   -- branch titan-cui-0.4 (fork of yappologistic/CUI 084e6f3)
+      version = "1.5.0+titan-cui-0.4",
    },
 
    -- The provider's logical modules, in build order. The rockspec repeats this

@@ -2093,10 +2093,11 @@ end
 
 local SIZE_BUDGET = ROOT .. "/tools/size_budget.lua"
 local BROWSER_GZIP_CEILING = 12 * 1024 * 1024   -- the browser provider's cui.a, gzip -9
--- This release's budget under that ceiling, for the same file: 0.3.0's 12,012,233 bytes plus
--- 50,000 for 0.3.1 mobile touch clicks, virtual-keyboard gating, and pinch-to-zoom. Raise it
--- only with the release that needs it, saying what for.
-local BROWSER_GZIP_BUDGET, BUDGET_RELEASE = 12062233, "0.3.1"
+-- This release's budget under that ceiling, for the same file: 0.3.1's 12,062,233 bytes plus
+-- 187,767 for 0.4.0 (rebase onto CUI 084e6f3 +13 KiB, core touch-scroll + inertia, touch
+-- density, missing-glyph tofu + has_glyph, 32 Lucide 1.91.0 icons, and viewport metadata).
+-- Raise it only with the release that needs it, saying what for.
+local BROWSER_GZIP_BUDGET, BUDGET_RELEASE = 12250000, "0.4.0"
 local EXAMPLE_GROWTH = 1.10                      -- an example image may grow 10% over its baseline
 
 local function file_size(path)
@@ -2134,7 +2135,7 @@ local BUDGET_HEADER = [[
 -- Every example program (each entry: orbital-hud-hud too) needs a baseline and fails the
 -- report more than 10% over it; a --static program is checked when it has one. The
 -- provider's files are reported against theirs, and the production browser cui.a must
--- stay within the release's gzip -9 budget (0.3.1: 12,062,233 bytes, BROWSER_GZIP_BUDGET in
+-- stay within the release's gzip -9 budget (0.4.0: 12,250,000 bytes, BROWSER_GZIP_BUDGET in
 -- scripts/build_cui.lua) and under 12 MiB gzip -9 (CI checks the validation profile it
 -- builds against its own baselines).
 ]]

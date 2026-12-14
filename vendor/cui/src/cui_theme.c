@@ -286,6 +286,9 @@ static void cui__theme_retarget(cui_ctx *ui) {
     ui->target_theme.radius_control = keep.radius_control;
     ui->target_theme.radius_panel = keep.radius_panel;
     ui->target_theme.radius_surface = keep.radius_surface;
+    ui->target_theme.control_sm = keep.control_sm;
+    ui->target_theme.control_md = keep.control_md;
+    ui->target_theme.control_lg = keep.control_lg;
     ui->target_theme.motion = keep.motion;
     ui->target_theme.font_scale = keep.font_scale;
     ui->theme_t = 0;
@@ -304,6 +307,15 @@ void cui_set_accent(cui_ctx *ui, cui_accent accent) {
     cui__theme_retarget(ui);
 }
 cui_accent cui_get_accent(cui_ctx *ui) { return ui->accent; }
+
+void cui_set_density(cui_ctx *ui, cui_density density) {
+    if (!ui) return;
+    cui_density d = density == CUI_DENSITY_TOUCH ? CUI_DENSITY_TOUCH : CUI_DENSITY_DEFAULT;
+    if (ui->touch_cfg.density == d) return;
+    ui->touch_cfg.density = d;
+    cui_request_redraw(ui);
+}
+cui_density cui_get_density(cui_ctx *ui) { return ui ? ui->touch_cfg.density : CUI_DENSITY_DEFAULT; }
 
 cui_theme *cui_theme_get(cui_ctx *ui) { return &ui->theme; }
 

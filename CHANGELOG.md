@@ -1,5 +1,106 @@
 # Changelog
 
+## 0.4.0 (2026-12-13)
+
+Mobile touch-scrolling with inertia, slider directional lock and touch density,
+visible missing-glyph `.notdef` rendering with `theme.has_glyph`, 32 new Lucide
+icons (`168 → 200`), viewport touch and safe-area metadata, virtual-keyboard
+focus discipline, and window close interception. Additive Titan API over
+`0.3.3`: all `0.3.x` declarations, `draw.canvas`, `CanvasResult`, `Image`,
+`Vec2`, `cui.Size`, and `Context` fields are unchanged (source-compatible with
+`titan-gpu 0.2.0`). Native `titan-gpu 0.2.0` (`gpu.so`) loads unchanged against
+`cui.so 0.4.0`; on the browser target, reinstall (rebuild) `titan-gpu-browser`
+against `titan-cui-browser 0.4.0` (as its rockspec requires), and installing
+`titan-gpu` alongside `titan-cui 0.4.0` via LuaRocks requires a `titan-gpu`
+patch lifting its `< 0.4` constraint.
+
+### Touch scrolling, multi-touch routing, and canvas regions
+- Add CUI's touch-gesture recognizer (`Context:set_touch_gestures`, enabled by
+  default on `titan-cui` Contexts and Apps): single-finger touch-scrolling on
+  `layout.begin_scroll` / `layout.scroll` with frame-rate-independent inertia
+  (obeying reduced motion), 8-point slop deferral of child presses and text
+  focus, axis arbitration, inertia arrest on tap, RTL horizontal scroll
+  support, touch exclusion of the 12-point overlay scrollbar strip, and
+  off-canvas cancel on focus loss. Note: because touch gestures default to
+  enabled on offscreen `Context`s, offscreen tests that manually feed both
+  mouse and touch events can call `ui:set_touch_gestures(false)` for raw-only
+  mode (do not disable on browser `App`s).
+- Change `Context:input_touch_cancel` (present since `0.3.x`) so CUI's gesture
+  recognizer tracks cancelled touches distinctly from normal lifts and never
+  fires a tap, click, or scroll fling on cancel (raw `Context:touch_released`
+  still returns `true` on the cancel frame).
+- Route browser touch events (`pointerType === "touch"`) to CUI's 10 real
+  multi-touch slots (`cui_input_touch`, `cui_input_touch_move`,
+  `cui_input_touch_cancel`) with `pointermove` `coalesce = "none"`, per-slot
+  in-queue move coalescing, slot-reuse and pointer-kind frame barriers, and
+  pen/palm isolation (preventing palm touches from hijacking or releasing a pen
+  stroke). Behavior change for browser `Context:set_input_hook` callbacks:
+  touch input now arrives directly as `INPUT_TOUCH` and `INPUT_TOUCH_MOVE`
+  rather than `0.3.x`'s emulated mouse and scroll events, because pointer
+  presses and pinch-to-wheel are now synthesized inside CUI.
+- Add `DrawList:touch_region(x, y, w, h, yield_scroll?)` and
+  `Context:claim_touch()` so canvases can opt into raw 2-finger pinch/pan
+  without synthetic pinch-to-wheel double-zoom while existing apps without
+  `touch_region` keep `0.3.x` touch and pinch-to-wheel behavior.
+
+### Sliders and touch target density
+- Add directional lock for `controls.slider` and `controls.range_slider` inside
+  vertical scroll areas (horizontal drags capture live; vertical drags yield to
+  the enclosing scroll area without mutating the value), plus a zero-drift
+  `*value` write guard so untouched sliders no longer report spurious frame-1
+  changes from float round-trip rounding.
+- Add `cui.Density` (`cui.DENSITY_DEFAULT`, `cui.DENSITY_TOUCH`) with
+  `theme.set_density` and `theme.density`: `DENSITY_TOUCH` enforces `>= 44 pt`
+  touch targets (48 pt for `SIZE_LG`) across buttons, sliders, toggles, chips,
+  nav items, pagination, menus, color buttons, and list/accordion/tree rows
+  (WCAG 2.2 SC 2.5.5), and sizes number-input field boxes to `>= 44 pt` tall
+  (with `38 pt` inline stepper buttons and `36 pt` clear/reveal buttons), while
+  keeping `DENSITY_DEFAULT` unchanged on desktop.
+- Preserve user-customized control heights (`Theme:set_control_height`) across
+  light/dark mode and accent changes.
+
+### Missing glyphs and Lucide icon expansion
+- Rasterize a pixel-snapped hollow `.notdef` rectangle for visible code points
+  missing from the font stack (in both unshaped and shaped text paths,
+  including zero-advance `.notdef` fallback for the icon font) while keeping
+  invisible/control code points (CR, soft hyphen, ZWJ, BOM, variation
+  selectors, bidi marks, and Unicode space separators) blank.
+- Add `theme.has_glyph(ui, codepoint, font?)` to test whether the active font
+  stack maps a code point to a real glyph (excluding `.notdef`).
+- Expand `cui.icons` from 168 to 200 canonical Lucide 1.91.0 icons, adding 32
+  editor and RPG/token icons (`MOUSE_POINTER_2`, `MOUSE_POINTER`, `PAINTBRUSH`,
+  `PAINT_BUCKET`, `ERASER`, `PIPETTE`, `FLAME`, `DOOR_OPEN`, `DOOR_CLOSED`,
+  `WAVES`, `BAN`, `HAND`, `LIGHTBULB`, `FLIP_HORIZONTAL`, `FLIP_HORIZONTAL_2`,
+  `FLIP_VERTICAL`, `ROTATE_CW`, `SQUARE_DASHED`, `GRID_2X2`, `TOGGLE_LEFT`,
+  `TOGGLE_RIGHT`, `FOOTPRINTS`, `PERSON_STANDING`, `ARROW_UP_FROM_LINE`,
+  `WIND`, `SKULL`, `BED`, `MOON_STAR`, `SWORDS`, `MOUNTAIN`, `CROSSHAIR`,
+  `WAND_SPARKLES`). Note: upgrading the bundled icon font to Lucide 1.91.0
+  refreshes the outlines of 6 existing icons (`CIRCLE_HELP`, `EYE_OFF`, `LINK`,
+  `SEND`, `STAR`, `BADGE_CHECK`).
+
+### Viewport touch metadata, keyboard discipline, and close interception
+- Add `cui.PointerKind` (`cui.POINTER_MOUSE`, `cui.POINTER_TOUCH`,
+  `cui.POINTER_PEN`), `Context:last_pointer_kind()`, and
+  `Context:input_pointer_kind(kind)`.
+- Add `App:has_coarse_pointer()`, `cui.app.SafeArea`, and `App:safe_area()`
+  (backed under browser `cui-page` by a cached `matchMedia("(pointer: coarse)")`
+  query and two hidden `position: fixed` ResizeObserver probe divs that track
+  `env(safe-area-inset-*)` across resizes and 180° landscape flips; requires
+  `viewport-fit=cover`; returns `false` / zeros on desktop and confined
+  `cui-panel`).
+- Tighten browser virtual-keyboard focus discipline: neither touch nor pen
+  `pointerdown` focuses the hidden `<textarea>`; post-frame reconciliation on
+  touch/pen focuses only when `wants_keyboard()` rises or a committed tap lands
+  on the focused edit widget, and blurs when focus leaves with no buttons or
+  touch slots held.
+- Add `App:set_intercept_close(intercept)` and `App:close_requested()` (read-once
+  native latch backed by upstream CUI close interception; browser `cui-page`
+  attaches a `beforeunload` listener and `close_requested()` always returns
+  `false` because the browser's own prompt serves as the confirmation dialog).
+- Rebase vendored CUI onto the `mascarenhas/CUI` fork of `yappologistic/CUI`
+  (`084e6f3`), consolidating prior `patches/0001`–`0009` and the `0.4.0` CUI
+  changes into focused fork commits with an empty `patches/series`.
+
 ## 0.3.3 (2026-12-13)
 
 - Avoid two synchronous WebGL2 `getError` calls per nonempty App frame

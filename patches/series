@@ -1,11 +1,4 @@
-# Applied in order to yappologistic/CUI 094e16c2 by scripts/vendor_cui.lua.
-# Each patch is a self-contained `git format-patch` file meant for upstream.
-0001-platform-headless-backend.patch
-0002-code-titan-lua-highlighting.patch
-0003-app-split-pump-and-wake.patch
-0004-linux-runtime-backends.patch
-0005-render-gl-shader-sources.patch
-0006-catalog-implicit-int.patch
-0007-contexts-share-no-scratch.patch
-0008-tree-table-row-clicked.patch
-0009-render-gl-share.patch
+# Patches carried for titan-cui are maintained as clean upstream-PR topic
+# branches on https://github.com/mascarenhas/CUI (assembled on `titan-cui-0.4`
+# atop yappologistic/CUI 084e6f3). Leave this file empty unless an emergency
+# local patch is needed before updating the pinned fork commit.

@@ -36,6 +36,18 @@ function accent_name(accent: cui.Accent): string
   return p as string
 end
 
+--- Control sizing density (`cui.DENSITY_DEFAULT` desktop, `cui.DENSITY_TOUCH` >= 44 pt touch targets).
+-- @cui_origin include/cui/cui.h::cui_set_density
+function set_density(ui: cui.Context, density: cui.Density)
+  ffi.cui_set_density(cui.raw_live(ui), density)
+end
+
+--- Current control sizing density.
+-- @cui_origin include/cui/cui.h::cui_get_density
+function density(ui: cui.Context): cui.Density
+  return ffi.cui_get_density(cui.raw_live(ui))
+end
+
 --- Reduce motion (no travel in animations).
 -- @cui_origin include/cui/cui.h::cui_set_reduced_motion
 function set_reduced_motion(ui: cui.Context, reduced: boolean)
@@ -119,6 +131,15 @@ end
 -- @cui_origin include/cui/cui.h::cui_font_add_fallback
 function add_font_fallback(ui: cui.Context, font: integer, fallback: integer)
   ffi.cui_font_add_fallback(cui.raw_live(ui), font, fallback)
+end
+
+--- Whether `font` (default `cui.FONT_BODY`) or its fallback chain maps Unicode code point
+-- `codepoint` to a real glyph (excluding `.notdef` and invisible/control code points).
+-- @cui_origin include/cui/cui.h::cui_font_has_glyph
+function has_glyph(ui: cui.Context, codepoint: integer, font: integer?): boolean
+  const raw = cui.raw_live(ui)
+  if codepoint < 0 or codepoint > 0x10FFFF then return false end
+  return ffi.cui_font_has_glyph(raw, font or cui.FONT_BODY, codepoint)
 end
 
 --- Use an emoji font from bytes (bitmap sbix or CBDT, layered COLR version 0, or a plain

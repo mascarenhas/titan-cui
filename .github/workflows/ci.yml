@@ -44,7 +44,7 @@ jobs:
             packages: libx11-dev xvfb xauth clang
             full: true
             browser: false
-          # headless: no X11 at all (patches/0001); window tests need no display.
+          # headless: no X11 at all; window tests need no display.
           - platform: headless
             packages: clang
             full: true
@@ -308,7 +308,7 @@ jobs:
       # This job builds with the validation profile: its browser cui.a (raw, gzip -9, the
       # largest members) and every example program's .wasm against the validation baselines
       # in tools/size_budget.lua (missing baselines fail; 10% growth fails). The production
-      # provider's gzip -9 limits (the release budget, 12,062,233 bytes for 0.3.1, under the
+      # provider's gzip -9 limits (the release budget, 12,250,000 bytes for 0.4.0, under the
       # 12 MiB ceiling) are checked where it is built: TITAN_BUILD_PROFILE=production make
       # browser browser-examples size-report-browser (T2, release).
       - name: Browser size report
@@ -682,7 +682,7 @@ jobs:
           make -C "$RUNNER_TEMP/lua" -j4 linux-readline
           echo "LUA=$RUNNER_TEMP/lua/src/lua" >> "$GITHUB_ENV"
 
-      # vendor/cui must equal upstream 094e16c2 + patches/series, and
+      # vendor/cui must equal the pinned mascarenhas/CUI commit + patches/series, and
       # gen/cui-api.json must equal what the vendored exporter writes.
       - name: Re-derive vendor/cui and gen/cui-api.json
         run: '"$LUA" scripts/vendor_cui.lua --verify'

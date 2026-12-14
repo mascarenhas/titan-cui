@@ -63,12 +63,12 @@ Pure-Titan modules over the bindings, shared on both native and browser targets,
 | Module | Contents |
 | --- | --- |
 | [`cui`](reference/cui.md) | `Color` and semantic tokens, `Size`, `Vec2`/`Rect`, state cells, `TextBuffer`, `Context`, `Error`, enum constants, shared records |
-| [`cui.app`](reference/cui-app.md) | Windows and the frame loop: `create`, `frame`, `run`, `screenshot`, `close` |
-| [`cui.layout`](reference/cui-layout.md) | `box`, `row`, `column`, `card`, `scroll`, `split`, `virtual_list`, spacing |
-| [`cui.theme`](reference/cui-theme.md) | Light and dark, accents, token resolution, color math, fonts, strings, the `Theme` view |
-| [`cui.draw`](reference/cui-draw.md) | Custom painting with `canvas` and `DrawList`, textures with `Image`, render targets shared with another GPU renderer, animation, custom components |
+| [`cui.app`](reference/cui-app.md) | Windows and the frame loop: `create`, `frame`, `run`, `screenshot`, viewport touch and safe-area metadata, close interception, `close` |
+| [`cui.layout`](reference/cui-layout.md) | `box`, `row`, `column`, `card`, `scroll` (with touch-scroll and inertia), `split`, `virtual_list`, spacing |
+| [`cui.theme`](reference/cui-theme.md) | Light and dark, accents, touch density, token resolution, color math, fonts, glyph coverage (`has_glyph`), strings, the `Theme` view |
+| [`cui.draw`](reference/cui-draw.md) | Custom painting with `canvas` and `DrawList` (including `wheel_region` and `touch_region`), textures with `Image`, render targets shared with another GPU renderer, animation, custom components |
 | [`cui.files`](reference/cui-files.md) | Path-based helpers: PNG files, images and fonts from disk (native only) |
-| [`cui.icons`](reference/cui-icons.md) | 168 Lucide icon strings |
+| [`cui.icons`](reference/cui-icons.md) | 200 Lucide icon strings |
 | [`cui.web`](reference/cui-web.md) | A CUI overlay drawn into a host page's own WebGL2 context (browser only) |
 | [`cui.hud`](reference/cui-hud.md) | A CUI overlay drawn into a host application's own OpenGL 3.3 core / ES 3 context (native only) |
 | [`cui.controls`](reference/cui-controls.md) | Basics, actions, selection and feedback: text, buttons, checkboxes, sliders, badges, alerts, spinners |

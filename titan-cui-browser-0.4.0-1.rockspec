@@ -1,9 +1,9 @@
 rockspec_format = "3.0"
 package = "titan-cui-browser"
-version = "0.3.3-1"
+version = "0.4.0-1"
 source = {
    url = "git+https://github.com/mascarenhas/titan-cui.git",
-   tag = "v0.3.3",
+   tag = "v0.4.0",
 }
 description = {
    summary = "Browser (WebAssembly) provider of the titan-cui modules",
@@ -26,7 +26,7 @@ build needs (wasi-sdk 34); the native rock, titan-cui, never does.
 }
 dependencies = {
    "lua ~> 5.5",
-   "titan-cui == 0.3.3",
+   "titan-cui == 0.4.0",
    "titan-browser >= 0.6.6, < 0.7",
 }
 

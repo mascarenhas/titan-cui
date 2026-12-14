@@ -449,6 +449,30 @@
       ],
       "variadic": false
     },
+    "cui_app_close_requested": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "True once after a close request while interception is on; requests before the call\ncount as one.",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui_app.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "app",
+          "type": "cui_app *"
+        }
+      ],
+      "returns": "bool",
+      "section": "The app window",
+      "summary": "True once after a close request while interception is on; requests before the call count as one.",
+      "symbols": [
+        "cui_app_close_requested"
+      ],
+      "variadic": false
+    },
     "cui_app_create": {
       "block": false,
       "category": null,
@@ -1225,6 +1249,66 @@
       "summary": "Switches between the native caption (false) and a caption drawn with cui_title_bar (true) on the existing window.",
       "symbols": [
         "cui_app_set_custom_title_bar"
+      ],
+      "variadic": false
+    },
+    "cui_app_set_intercept_close": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "Lets the app ask before the window closes, for unsaved work. With intercept on, a request\nto close (the close button, Alt+F4, Cmd-Q, cui_title_bar's close button) keeps the loop\nrunning; cui_app_close_requested then returns true once, and cui_app_quit closes. Turning\nit off drops a pending request. Call on the window thread.",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui_app.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "app",
+          "type": "cui_app *"
+        },
+        {
+          "name": "intercept",
+          "type": "bool"
+        }
+      ],
+      "returns": "void",
+      "section": "The app window",
+      "summary": "Lets the app ask before the window closes, for unsaved work.",
+      "symbols": [
+        "cui_app_set_intercept_close"
+      ],
+      "variadic": false
+    },
+    "cui_app_set_live_frame": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "The loop form's frame function for the time the system holds the loop, as it does while\nthe user drags the window's edge on Windows and macOS (and with the SDL3 backend). CUI\nbegins a frame, calls frame(ui, user) and presents it, so the content follows the new\nsize instead of stretching the last frame. Pass the function the loop builds its\ncomponents with: live frames are ordinary frames, and components frame leaves out lose\ntheir state during a long drag. NULL, the default, shows the last frame again;\ncui_app_run sets its own frame function here. cui_app_frame called from frame\nreturns whether the app runs and starts no frame; frame must not destroy the app. Call\non the window thread.",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui_app.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "app",
+          "type": "cui_app *"
+        },
+        {
+          "name": "frame",
+          "type": "void (*)(cui_ctx *ui, void *user)"
+        },
+        {
+          "name": "user",
+          "type": "void *"
+        }
+      ],
+      "returns": "void",
+      "section": "The app window",
+      "summary": "The loop form's frame function for the time the system holds the loop, as it does while the user drags the window's edge on Windows and macOS (and with the SDL3 backend).",
+      "symbols": [
+        "cui_app_set_live_frame"
       ],
       "variadic": false
     },
@@ -3336,7 +3420,7 @@
       "block": true,
       "category": null,
       "deprecated": false,
-      "doc": "Override click-on-press for the following widgets until the matching\ncui_pop_click_on_press (or use cui_click_on_press_scope). Overrides work in\nboth directions (true inside false, or false inside true).",
+      "doc": "Override click-on-press for the following widgets until the matching\ncui_pop_click_on_press (or use cui_click_on_press_scope). Overrides work in\nboth directions (true inside false, or false inside true). Up to 32 overrides\nfit; further pushes keep the current mode and still require matching pops.",
       "end": null,
       "fixed": [],
       "header": "include/cui/cui.h",
@@ -4774,7 +4858,7 @@
       "block": true,
       "category": "overlays",
       "deprecated": false,
-      "doc": "Modal dialog. Shown while *open is true; closing sets it to false.\nEscape leaves a focused text field before it can dismiss the dialog.",
+      "doc": "Modal dialog. Shown while *open is true; closing sets it to false.\nEscape leaves a focused text field before it can dismiss the dialog.\nClosing gives the focus back to the control that had it on opening, unless\nthe focus left the dialog or another modal is open over that control.",
       "end": null,
       "fixed": [],
       "header": "include/cui/cui.h",
@@ -4807,7 +4891,7 @@
       "block": false,
       "category": "overlays",
       "deprecated": false,
-      "doc": "Modal dialog. Shown while *open is true; closing sets it to false.\nEscape leaves a focused text field before it can dismiss the dialog.",
+      "doc": "Modal dialog. Shown while *open is true; closing sets it to false.\nEscape leaves a focused text field before it can dismiss the dialog.\nClosing gives the focus back to the control that had it on opening, unless\nthe focus left the dialog or another modal is open over that control.",
       "end": "cui_dialog_end",
       "fixed": [],
       "header": "include/cui/cui.h",
@@ -5124,7 +5208,7 @@
       "block": true,
       "category": null,
       "deprecated": false,
-      "doc": "",
+      "doc": "Disable the following widgets until the matching cui_pop_disabled (or use\ncui_disabled_scope); inside a disabled scope everything is disabled. Up to 32\nscopes nest; a push past that keeps the state around it and still needs its pop.",
       "end": null,
       "fixed": [],
       "header": "include/cui/cui.h",
@@ -5142,7 +5226,7 @@
       ],
       "returns": "void",
       "section": "Identity",
-      "summary": "",
+      "summary": "Disable the following widgets until the matching cui_pop_disabled (or use cui_disabled_scope); inside a disabled scope everything is disabled.",
       "symbols": [
         "cui_push_disabled",
         "cui_pop_disabled"
@@ -7266,6 +7350,38 @@
       ],
       "variadic": false
     },
+    "cui_font_has_glyph": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "Whether `font` (or its fallback chain, matching text lookup) maps `codepoint` to a real glyph.\nControl, invisible format, and unmapped code points return false.",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "font",
+          "type": "cui_font"
+        },
+        {
+          "name": "codepoint",
+          "type": "uint32_t"
+        }
+      ],
+      "returns": "bool",
+      "section": "Fonts",
+      "summary": "Whether `font` (or its fallback chain, matching text lookup) maps `codepoint` to a real glyph.",
+      "symbols": [
+        "cui_font_has_glyph"
+      ],
+      "variadic": false
+    },
     "cui_font_load_file": {
       "block": false,
       "category": null,
@@ -7735,6 +7851,30 @@
       "summary": "",
       "symbols": [
         "cui_get_cursor"
+      ],
+      "variadic": false
+    },
+    "cui_get_density": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "cui_density",
+      "section": "Theme",
+      "summary": "",
+      "symbols": [
+        "cui_get_density"
       ],
       "variadic": false
     },
@@ -8875,7 +9015,7 @@
       "block": true,
       "category": "actions",
       "deprecated": false,
-      "doc": "",
+      "doc": "Make the ids that follow, until the matching cui_pop_id, from this scope (or\nuse cui_id_scope). Up to 64 scopes nest; ids under a push past that are made\nas in the 64th, and its pop still matches it.",
       "end": null,
       "fixed": [],
       "header": "include/cui/cui.h",
@@ -8893,7 +9033,7 @@
       ],
       "returns": "void",
       "section": "Identity",
-      "summary": "",
+      "summary": "Make the ids that follow, until the matching cui_pop_id, from this scope (or use cui_id_scope).",
       "symbols": [
         "cui_push_id",
         "cui_pop_id"
@@ -9065,6 +9205,46 @@
       "summary": "UTF-8 path, PNG/JPEG via stb_image",
       "symbols": [
         "cui_image_load"
+      ],
+      "variadic": false
+    },
+    "cui_image_load_memory": {
+      "block": false,
+      "category": "basics",
+      "deprecated": false,
+      "doc": "The same from the bytes of an image file in memory, such as one that came over the network.\nReads the formats cui_image_load does and keeps nothing of data after it returns.",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": "image",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "data",
+          "type": "const void *"
+        },
+        {
+          "name": "size",
+          "type": "size_t"
+        },
+        {
+          "name": "w",
+          "type": "int *"
+        },
+        {
+          "name": "h",
+          "type": "int *"
+        }
+      ],
+      "returns": "cui_texture",
+      "section": "Data display",
+      "summary": "The same from the bytes of an image file in memory, such as one that came over the network.",
+      "symbols": [
+        "cui_image_load_memory"
       ],
       "variadic": false
     },
@@ -9461,6 +9641,34 @@
       "summary": "",
       "symbols": [
         "cui_input_mouse_move"
+      ],
+      "variadic": false
+    },
+    "cui_input_pointer_kind": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "kind",
+          "type": "cui_pointer_kind"
+        }
+      ],
+      "returns": "void",
+      "section": "Input (called by the platform layer)",
+      "summary": "",
+      "symbols": [
+        "cui_input_pointer_kind"
       ],
       "variadic": false
     },
@@ -10414,6 +10622,30 @@
       "summary": "The id and rectangle of the most recent component (for tooltips, popovers).",
       "symbols": [
         "cui_last_id"
+      ],
+      "variadic": false
+    },
+    "cui_last_pointer_kind": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "cui_pointer_kind",
+      "section": "Input (called by the platform layer)",
+      "summary": "",
+      "symbols": [
+        "cui_last_pointer_kind"
       ],
       "variadic": false
     },
@@ -13553,7 +13785,7 @@
       "block": false,
       "category": null,
       "deprecated": false,
-      "doc": "Override click-on-press for the following widgets until the matching\ncui_pop_click_on_press (or use cui_click_on_press_scope). Overrides work in\nboth directions (true inside false, or false inside true).",
+      "doc": "Override click-on-press for the following widgets until the matching\ncui_pop_click_on_press (or use cui_click_on_press_scope). Overrides work in\nboth directions (true inside false, or false inside true). Up to 32 overrides\nfit; further pushes keep the current mode and still require matching pops.",
       "end": "cui_pop_click_on_press",
       "fixed": [],
       "header": "include/cui/cui.h",
@@ -13609,7 +13841,7 @@
       "block": false,
       "category": null,
       "deprecated": false,
-      "doc": "",
+      "doc": "Disable the following widgets until the matching cui_pop_disabled (or use\ncui_disabled_scope); inside a disabled scope everything is disabled. Up to 32\nscopes nest; a push past that keeps the state around it and still needs its pop.",
       "end": "cui_pop_disabled",
       "fixed": [],
       "header": "include/cui/cui.h",
@@ -13627,7 +13859,7 @@
       ],
       "returns": "void",
       "section": "Identity",
-      "summary": "",
+      "summary": "Disable the following widgets until the matching cui_pop_disabled (or use cui_disabled_scope); inside a disabled scope everything is disabled.",
       "symbols": [
         "cui_push_disabled"
       ],
@@ -13669,7 +13901,7 @@
       "block": false,
       "category": null,
       "deprecated": false,
-      "doc": "",
+      "doc": "Make the ids that follow, until the matching cui_pop_id, from this scope (or\nuse cui_id_scope). Up to 64 scopes nest; ids under a push past that are made\nas in the 64th, and its pop still matches it.",
       "end": "cui_pop_id",
       "fixed": [],
       "header": "include/cui/cui.h",
@@ -13687,7 +13919,7 @@
       ],
       "returns": "void",
       "section": "Identity",
-      "summary": "",
+      "summary": "Make the ids that follow, until the matching cui_pop_id, from this scope (or use cui_id_scope).",
       "symbols": [
         "cui_push_id"
       ],
@@ -15613,6 +15845,34 @@
       ],
       "variadic": false
     },
+    "cui_set_density": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "density",
+          "type": "cui_density"
+        }
+      ],
+      "returns": "void",
+      "section": "Theme",
+      "summary": "",
+      "symbols": [
+        "cui_set_density"
+      ],
+      "variadic": false
+    },
     "cui_set_input_hook": {
       "block": false,
       "category": null,
@@ -15782,6 +16042,34 @@
       "summary": "",
       "symbols": [
         "cui_set_theme"
+      ],
+      "variadic": false
+    },
+    "cui_set_touch_gestures": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "Opt-in touch gesture recognizer: synthesizes primary pointer taps/drags,\ntouch-scroll with inertia inside scrollable areas, axis disambiguation, and\n2-finger pinch-to-wheel fallback outside cui_touch_region areas.\nDefault false so backends that already feed mouse alongside touch stay unchanged.",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "enabled",
+          "type": "bool"
+        }
+      ],
+      "returns": "void",
+      "section": "Input (called by the platform layer)",
+      "summary": "Opt-in touch gesture recognizer: synthesizes primary pointer taps/drags, touch-scroll with inertia inside scrollable areas, axis disambiguation, and 2-finger pinch-to-wheel fallback outside cui_touch_region areas.",
+      "symbols": [
+        "cui_set_touch_gestures"
       ],
       "variadic": false
     },
@@ -17321,7 +17609,7 @@
       "block": false,
       "category": null,
       "deprecated": false,
-      "doc": "Number of worker threads (1 = single threaded, default: number of cores up to 8).",
+      "doc": "Number of worker threads (1 = single threaded, default: number of cores up to 8).\nThe extra threads are started by the first frame big enough to share and then\nwait between frames, until the thread count changes or cui_sw_destroy.",
       "end": null,
       "fixed": [],
       "header": "include/cui/cui_render.h",
@@ -17548,14 +17836,14 @@
     },
     "cui_table_cell_text": {
       "block": false,
-      "category": null,
+      "category": "data",
       "deprecated": false,
       "doc": "",
       "end": null,
       "fixed": [],
       "header": "include/cui/cui.h",
       "opts_struct": null,
-      "page": null,
+      "page": "table",
       "params": [
         {
           "name": "ui",
@@ -17601,6 +17889,34 @@
         "cui_table_cell_textf"
       ],
       "variadic": true
+    },
+    "cui_table_group_row": {
+      "block": false,
+      "category": "data",
+      "deprecated": false,
+      "doc": "Inside a cui_table block: a group header row whose cells follow, as after\ncui_table_row. It draws a chevron at the start of its first cell, before the\ncells you add (the group's name, its totals). A click, Enter or Space toggles\n*open; Right opens and Left closes (the other way round right to left). It\nalways takes keyboard focus, whatever `selectable` says, and is never drawn\nselected. It takes no row number, so cui_table_reveal_row counts only\ncui_table_row calls, and the stripes start again after it. Add the group's\nrows only while *open is true, sorted as you like. Returns true on the frame\n*open changes. The keys it acts on are taken: cui_key_pressed reports Left,\nRight, Enter and Space as not pressed after it, also when *open was already\nas asked. Ctrl, Alt and Super chords neither fold it nor are taken.",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui.h",
+      "opts_struct": "cui_table_group_row_opts",
+      "page": "table",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "open",
+          "type": "bool *"
+        }
+      ],
+      "returns": "bool",
+      "section": "Data display",
+      "summary": "Inside a cui_table block: a group header row whose cells follow, as after cui_table_row.",
+      "symbols": [
+        "cui_table_group_row_ex"
+      ],
+      "variadic": false
     },
     "cui_table_reveal_row": {
       "block": false,
@@ -19125,6 +19441,30 @@
       ],
       "variadic": false
     },
+    "cui_touch_claim": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "Claim the active pending single-finger touch gesture (e.g. a handle inside a\nyield_scroll cui_touch_region); promoted at the next cui_begin_frame before hit testing.",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "void",
+      "section": "Input (called by the platform layer)",
+      "summary": "Claim the active pending single-finger touch gesture (e.g. a handle inside a yield_scroll cui_touch_region); promoted at the next cui_begin_frame before hit testing.",
+      "symbols": [
+        "cui_touch_claim"
+      ],
+      "variadic": false
+    },
     "cui_touch_count": {
       "block": false,
       "category": null,
@@ -19233,6 +19573,38 @@
       ],
       "variadic": false
     },
+    "cui_touch_region": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "Mark a rectangle inside a canvas paint callback as a raw multi-touch region.\nDisables synthetic 2-finger pinch-to-wheel so raw cui_touch_* slots own pinch/pan.\nWhen yield_scroll is true, 1-finger drags along an enclosing scroll axis yield to\nthe scroll area unless the app calls cui_touch_claim().",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "rect",
+          "type": "cui_rect"
+        },
+        {
+          "name": "yield_scroll",
+          "type": "bool"
+        }
+      ],
+      "returns": "void",
+      "section": "Custom drawing",
+      "summary": "Mark a rectangle inside a canvas paint callback as a raw multi-touch region.",
+      "symbols": [
+        "cui_touch_region"
+      ],
+      "variadic": false
+    },
     "cui_touch_released": {
       "block": false,
       "category": null,
@@ -19258,6 +19630,30 @@
       "summary": "lifted this frame",
       "symbols": [
         "cui_touch_released"
+      ],
+      "variadic": false
+    },
+    "cui_touch_tapped_edit": {
+      "block": false,
+      "category": null,
+      "deprecated": false,
+      "doc": "True on the frame a touch or pen tap landed on the already-focused edit widget.",
+      "end": null,
+      "fixed": [],
+      "header": "include/cui/cui.h",
+      "opts_struct": null,
+      "page": null,
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "bool",
+      "section": "Input (called by the platform layer)",
+      "summary": "True on the frame a touch or pen tap landed on the already-focused edit widget.",
+      "symbols": [
+        "cui_touch_tapped_edit"
       ],
       "variadic": false
     },
@@ -26789,6 +27185,22 @@
         }
       ]
     },
+    "cui_density": {
+      "doc": "Control sizing density: DEFAULT keeps desktop geometry unchanged; TOUCH\nfloors interactive control targets to >= 44 pt (WCAG 2.2 SC 2.5.5).",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_DENSITY_DEFAULT",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_DENSITY_TOUCH",
+          "value": 1
+        }
+      ]
+    },
     "cui_diff_mode": {
       "doc": "Diff viewer: compares two versions of a text line by line, side by side or\ninline, with changed words marked inside changed lines. The texts are yours\n(UTF-8, read during the call); the view keeps a copy and diffs again only\nwhen one of them changes, so it is cheap to call every frame.\n\n    static cui_diff_mode mode = CUI_DIFF_SPLIT;\n    static int change = 0;                       (the selected change, -1 none)\n    cui_diff_result r = cui_diff_view(ui, \"diff\", before, after, .mode = mode, .current = &change,\n                                      .language = \"c\", .old_title = \"parser.c (main)\", .new_title = \"parser.c\");\n    if (cui_icon_button(ui, CUI_ICON_ARROW_DOWN, .tooltip = \"Next change\", .shortcut = \"N\"))\n        change = CUI_MIN(change + 1, r.changes - 1);   (or any index: the view scrolls to it)\n    cui_textf(ui, \"+%d -%d\", r.added, r.removed);\n\nThe line diff is Myers' algorithm (the shortest edit script, in linear\nmemory). Very different large texts are capped: past about 16 million search\nsteps the remaining parts are shown as replaced, still a correct diff but\nnot the shortest (r.approximate). Insertions and deletions slide to end on\na blank line where they can, the way an added function reads best. Paired\nchanged lines get word marks when they have enough in common.\n\nSplit shows the old text on the left and the new on the right, rows aligned\nwith a blank filler opposite added or removed lines; narrower than\nsplit_min_width (560 points) it shows inline instead (r.mode says which).\nEach side has its line numbers and a + or - sign. Unchanged stretches keep\n.context lines (3) beside each change; longer ones fold into a \"42 unchanged\nlines\" row that opens on a click. Lines longer than the view scroll\nsideways, both sides together; the first 1024 bytes of a line are drawn.\n\nWith the view focused: N or Alt+Down goes to the next change, P or Alt+Up to\nthe previous one, arrows and Page Up/Down scroll, E opens every fold and\nShift+E folds them again, Esc clears the selected change. A click on a\nchange selects it. Only the rows in sight are built.",
       "header": "include/cui/cui.h",
@@ -27767,6 +28179,27 @@
           "doc": "",
           "name": "CUI_PLACE_LEFT",
           "value": 9
+        }
+      ]
+    },
+    "cui_pointer_kind": {
+      "doc": "Pointer kind of the most recent input event. Calling cui_input_pointer_kind\nsets the kind carried by subsequent mouse-API events (MOUSE or PEN; default MOUSE).",
+      "header": "include/cui/cui.h",
+      "values": [
+        {
+          "doc": "",
+          "name": "CUI_POINTER_MOUSE",
+          "value": 0
+        },
+        {
+          "doc": "",
+          "name": "CUI_POINTER_TOUCH",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "CUI_POINTER_PEN",
+          "value": 2
         }
       ]
     },
@@ -28926,6 +29359,21 @@
       "summary": "Name of the active backend: \"win32\", \"cocoa\", \"x11\", \"wayland\", \"headless\", \"sdl2\", \"glfw\".",
       "variadic": false
     },
+    "cui_app_close_requested": {
+      "deprecated": false,
+      "doc": "True once after a close request while interception is on; requests before the call\ncount as one.",
+      "header": "include/cui/cui_app.h",
+      "params": [
+        {
+          "name": "app",
+          "type": "cui_app *"
+        }
+      ],
+      "returns": "bool",
+      "section": "The app window",
+      "summary": "True once after a close request while interception is on; requests before the call count as one.",
+      "variadic": false
+    },
     "cui_app_create": {
       "deprecated": false,
       "doc": "",
@@ -29442,6 +29890,48 @@
       "returns": "bool",
       "section": "The app window",
       "summary": "Switches between the native caption (false) and a caption drawn with cui_title_bar (true) on the existing window.",
+      "variadic": false
+    },
+    "cui_app_set_intercept_close": {
+      "deprecated": false,
+      "doc": "Lets the app ask before the window closes, for unsaved work. With intercept on, a request\nto close (the close button, Alt+F4, Cmd-Q, cui_title_bar's close button) keeps the loop\nrunning; cui_app_close_requested then returns true once, and cui_app_quit closes. Turning\nit off drops a pending request. Call on the window thread.",
+      "header": "include/cui/cui_app.h",
+      "params": [
+        {
+          "name": "app",
+          "type": "cui_app *"
+        },
+        {
+          "name": "intercept",
+          "type": "bool"
+        }
+      ],
+      "returns": "void",
+      "section": "The app window",
+      "summary": "Lets the app ask before the window closes, for unsaved work.",
+      "variadic": false
+    },
+    "cui_app_set_live_frame": {
+      "deprecated": false,
+      "doc": "The loop form's frame function for the time the system holds the loop, as it does while\nthe user drags the window's edge on Windows and macOS (and with the SDL3 backend). CUI\nbegins a frame, calls frame(ui, user) and presents it, so the content follows the new\nsize instead of stretching the last frame. Pass the function the loop builds its\ncomponents with: live frames are ordinary frames, and components frame leaves out lose\ntheir state during a long drag. NULL, the default, shows the last frame again;\ncui_app_run sets its own frame function here. cui_app_frame called from frame\nreturns whether the app runs and starts no frame; frame must not destroy the app. Call\non the window thread.",
+      "header": "include/cui/cui_app.h",
+      "params": [
+        {
+          "name": "app",
+          "type": "cui_app *"
+        },
+        {
+          "name": "frame",
+          "type": "void (*)(cui_ctx *ui, void *user)"
+        },
+        {
+          "name": "user",
+          "type": "void *"
+        }
+      ],
+      "returns": "void",
+      "section": "The app window",
+      "summary": "The loop form's frame function for the time the system holds the loop, as it does while the user drags the window's edge on Windows and macOS (and with the SDL3 backend).",
       "variadic": false
     },
     "cui_app_set_position": {
@@ -31906,7 +32396,7 @@
     },
     "cui_dialog_begin": {
       "deprecated": false,
-      "doc": "Modal dialog. Shown while *open is true; closing sets it to false.\nEscape leaves a focused text field before it can dismiss the dialog.",
+      "doc": "Modal dialog. Shown while *open is true; closing sets it to false.\nEscape leaves a focused text field before it can dismiss the dialog.\nClosing gives the focus back to the control that had it on opening, unless\nthe focus left the dialog or another modal is open over that control.",
       "header": "include/cui/cui.h",
       "params": [
         {
@@ -33634,6 +34124,29 @@
       "summary": "Glyphs missing from `font` are looked up in `fallback` (e.g.",
       "variadic": false
     },
+    "cui_font_has_glyph": {
+      "deprecated": false,
+      "doc": "Whether `font` (or its fallback chain, matching text lookup) maps `codepoint` to a real glyph.\nControl, invisible format, and unmapped code points return false.",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "font",
+          "type": "cui_font"
+        },
+        {
+          "name": "codepoint",
+          "type": "uint32_t"
+        }
+      ],
+      "returns": "bool",
+      "section": "Fonts",
+      "summary": "Whether `font` (or its fallback chain, matching text lookup) maps `codepoint` to a real glyph.",
+      "variadic": false
+    },
     "cui_font_load_file": {
       "deprecated": false,
       "doc": "",
@@ -33980,6 +34493,21 @@
       ],
       "returns": "cui_cursor",
       "section": "Input (called by the platform layer)",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_get_density": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "cui_density",
+      "section": "Theme",
       "summary": "",
       "variadic": false
     },
@@ -34921,6 +35449,37 @@
       "summary": "UTF-8 path, PNG/JPEG via stb_image",
       "variadic": false
     },
+    "cui_image_load_memory": {
+      "deprecated": false,
+      "doc": "The same from the bytes of an image file in memory, such as one that came over the network.\nReads the formats cui_image_load does and keeps nothing of data after it returns.",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "data",
+          "type": "const void *"
+        },
+        {
+          "name": "size",
+          "type": "size_t"
+        },
+        {
+          "name": "w",
+          "type": "int *"
+        },
+        {
+          "name": "h",
+          "type": "int *"
+        }
+      ],
+      "returns": "cui_texture",
+      "section": "Data display",
+      "summary": "The same from the bytes of an image file in memory, such as one that came over the network.",
+      "variadic": false
+    },
     "cui_image_update": {
       "deprecated": false,
       "doc": "Update a rectangle within an existing RGBA8 texture and request a redraw. stride is\nthe byte distance between source rows: at least w * 4, or 0 for tightly packed.",
@@ -35223,6 +35782,25 @@
         {
           "name": "y",
           "type": "float"
+        }
+      ],
+      "returns": "void",
+      "section": "Input (called by the platform layer)",
+      "summary": "",
+      "variadic": false
+    },
+    "cui_input_pointer_kind": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "kind",
+          "type": "cui_pointer_kind"
         }
       ],
       "returns": "void",
@@ -35888,6 +36466,21 @@
       "returns": "cui_id",
       "section": "Identity",
       "summary": "The id and rectangle of the most recent component (for tooltips, popovers).",
+      "variadic": false
+    },
+    "cui_last_pointer_kind": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "cui_pointer_kind",
+      "section": "Input (called by the platform layer)",
+      "summary": "",
       "variadic": false
     },
     "cui_last_rect": {
@@ -38119,7 +38712,7 @@
     },
     "cui_push_click_on_press": {
       "deprecated": false,
-      "doc": "Override click-on-press for the following widgets until the matching\ncui_pop_click_on_press (or use cui_click_on_press_scope). Overrides work in\nboth directions (true inside false, or false inside true).",
+      "doc": "Override click-on-press for the following widgets until the matching\ncui_pop_click_on_press (or use cui_click_on_press_scope). Overrides work in\nboth directions (true inside false, or false inside true). Up to 32 overrides\nfit; further pushes keep the current mode and still require matching pops.",
       "header": "include/cui/cui.h",
       "params": [
         {
@@ -38157,7 +38750,7 @@
     },
     "cui_push_disabled": {
       "deprecated": false,
-      "doc": "",
+      "doc": "Disable the following widgets until the matching cui_pop_disabled (or use\ncui_disabled_scope); inside a disabled scope everything is disabled. Up to 32\nscopes nest; a push past that keeps the state around it and still needs its pop.",
       "header": "include/cui/cui.h",
       "params": [
         {
@@ -38171,7 +38764,7 @@
       ],
       "returns": "void",
       "section": "Identity",
-      "summary": "",
+      "summary": "Disable the following widgets until the matching cui_pop_disabled (or use cui_disabled_scope); inside a disabled scope everything is disabled.",
       "variadic": false
     },
     "cui_push_focus_scope": {
@@ -38199,7 +38792,7 @@
     },
     "cui_push_id": {
       "deprecated": false,
-      "doc": "",
+      "doc": "Make the ids that follow, until the matching cui_pop_id, from this scope (or\nuse cui_id_scope). Up to 64 scopes nest; ids under a push past that are made\nas in the 64th, and its pop still matches it.",
       "header": "include/cui/cui.h",
       "params": [
         {
@@ -38213,7 +38806,7 @@
       ],
       "returns": "void",
       "section": "Identity",
-      "summary": "",
+      "summary": "Make the ids that follow, until the matching cui_pop_id, from this scope (or use cui_id_scope).",
       "variadic": false
     },
     "cui_push_id_int": {
@@ -39639,6 +40232,25 @@
       "summary": "Request a cursor during component submission or painting.",
       "variadic": false
     },
+    "cui_set_density": {
+      "deprecated": false,
+      "doc": "",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "density",
+          "type": "cui_density"
+        }
+      ],
+      "returns": "void",
+      "section": "Theme",
+      "summary": "",
+      "variadic": false
+    },
     "cui_set_input_hook": {
       "deprecated": false,
       "doc": "NULL unregisters. Install before input delivery; do not change inside hook.",
@@ -39755,6 +40367,25 @@
       "returns": "void",
       "section": "Theme",
       "summary": "",
+      "variadic": false
+    },
+    "cui_set_touch_gestures": {
+      "deprecated": false,
+      "doc": "Opt-in touch gesture recognizer: synthesizes primary pointer taps/drags,\ntouch-scroll with inertia inside scrollable areas, axis disambiguation, and\n2-finger pinch-to-wheel fallback outside cui_touch_region areas.\nDefault false so backends that already feed mouse alongside touch stay unchanged.",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "enabled",
+          "type": "bool"
+        }
+      ],
+      "returns": "void",
+      "section": "Input (called by the platform layer)",
+      "summary": "Opt-in touch gesture recognizer: synthesizes primary pointer taps/drags, touch-scroll with inertia inside scrollable areas, axis disambiguation, and 2-finger pinch-to-wheel fallback outside cui_touch_region areas.",
       "variadic": false
     },
     "cui_set_viewport": {
@@ -40844,7 +41475,7 @@
     },
     "cui_sw_set_threads": {
       "deprecated": false,
-      "doc": "Number of worker threads (1 = single threaded, default: number of cores up to 8).",
+      "doc": "Number of worker threads (1 = single threaded, default: number of cores up to 8).\nThe extra threads are started by the first frame big enough to share and then\nwait between frames, until the thread count changes or cui_sw_destroy.",
       "header": "include/cui/cui_render.h",
       "params": [
         {
@@ -41070,6 +41701,29 @@
       "returns": "void",
       "section": "Data display",
       "summary": "",
+      "variadic": false
+    },
+    "cui_table_group_row_ex": {
+      "deprecated": false,
+      "doc": "Inside a cui_table block: a group header row whose cells follow, as after\ncui_table_row. It draws a chevron at the start of its first cell, before the\ncells you add (the group's name, its totals). A click, Enter or Space toggles\n*open; Right opens and Left closes (the other way round right to left). It\nalways takes keyboard focus, whatever `selectable` says, and is never drawn\nselected. It takes no row number, so cui_table_reveal_row counts only\ncui_table_row calls, and the stripes start again after it. Add the group's\nrows only while *open is true, sorted as you like. Returns true on the frame\n*open changes. The keys it acts on are taken: cui_key_pressed reports Left,\nRight, Enter and Space as not pressed after it, also when *open was already\nas asked. Ctrl, Alt and Super chords neither fold it nor are taken.",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "open",
+          "type": "bool *"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_table_group_row_opts *"
+        }
+      ],
+      "returns": "bool",
+      "section": "Data display",
+      "summary": "Inside a cui_table block: a group header row whose cells follow, as after cui_table_row.",
       "variadic": false
     },
     "cui_table_reveal_row": {
@@ -42174,6 +42828,21 @@
       "summary": "Tooltip for the previous component.",
       "variadic": false
     },
+    "cui_touch_claim": {
+      "deprecated": false,
+      "doc": "Claim the active pending single-finger touch gesture (e.g. a handle inside a\nyield_scroll cui_touch_region); promoted at the next cui_begin_frame before hit testing.",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "void",
+      "section": "Input (called by the platform layer)",
+      "summary": "Claim the active pending single-finger touch gesture (e.g. a handle inside a yield_scroll cui_touch_region); promoted at the next cui_begin_frame before hit testing.",
+      "variadic": false
+    },
     "cui_touch_count": {
       "deprecated": false,
       "doc": "Touches this frame: count, per-finger state and position; finger -1 reads\nthe first active touch (the one that landed earliest), and on the frame the\nlast finger lifts, that finger. A finger that lifted this frame keeps its\nlast position in cui_touch_pos for that frame, so a tap can be placed.",
@@ -42246,6 +42915,29 @@
       "summary": "landed this frame",
       "variadic": false
     },
+    "cui_touch_region": {
+      "deprecated": false,
+      "doc": "Mark a rectangle inside a canvas paint callback as a raw multi-touch region.\nDisables synthetic 2-finger pinch-to-wheel so raw cui_touch_* slots own pinch/pan.\nWhen yield_scroll is true, 1-finger drags along an enclosing scroll axis yield to\nthe scroll area unless the app calls cui_touch_claim().",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "rect",
+          "type": "cui_rect"
+        },
+        {
+          "name": "yield_scroll",
+          "type": "bool"
+        }
+      ],
+      "returns": "void",
+      "section": "Custom drawing",
+      "summary": "Mark a rectangle inside a canvas paint callback as a raw multi-touch region.",
+      "variadic": false
+    },
     "cui_touch_released": {
       "deprecated": false,
       "doc": "lifted this frame",
@@ -42263,6 +42955,21 @@
       "returns": "bool",
       "section": "Input (called by the platform layer)",
       "summary": "lifted this frame",
+      "variadic": false
+    },
+    "cui_touch_tapped_edit": {
+      "deprecated": false,
+      "doc": "True on the frame a touch or pen tap landed on the already-focused edit widget.",
+      "header": "include/cui/cui.h",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "returns": "bool",
+      "section": "Input (called by the platform layer)",
+      "summary": "True on the frame a touch or pen tap landed on the already-focused edit widget.",
       "variadic": false
     },
     "cui_tour_ex": {
@@ -44340,6 +45047,166 @@
       "codepoint": 58714,
       "lucide": "audio-lines",
       "name": "CUI_ICON_AUDIO_LINES"
+    },
+    {
+      "codepoint": 57795,
+      "lucide": "mouse-pointer-2",
+      "name": "CUI_ICON_MOUSE_POINTER_2"
+    },
+    {
+      "codepoint": 57631,
+      "lucide": "mouse-pointer",
+      "name": "CUI_ICON_MOUSE_POINTER"
+    },
+    {
+      "codepoint": 58087,
+      "lucide": "paintbrush",
+      "name": "CUI_ICON_PAINTBRUSH"
+    },
+    {
+      "codepoint": 58086,
+      "lucide": "paint-bucket",
+      "name": "CUI_ICON_PAINT_BUCKET"
+    },
+    {
+      "codepoint": 57999,
+      "lucide": "eraser",
+      "name": "CUI_ICON_ERASER"
+    },
+    {
+      "codepoint": 57659,
+      "lucide": "pipette",
+      "name": "CUI_ICON_PIPETTE"
+    },
+    {
+      "codepoint": 57554,
+      "lucide": "flame",
+      "name": "CUI_ICON_FLAME"
+    },
+    {
+      "codepoint": 58326,
+      "lucide": "door-open",
+      "name": "CUI_ICON_DOOR_OPEN"
+    },
+    {
+      "codepoint": 58325,
+      "lucide": "door-closed",
+      "name": "CUI_ICON_DOOR_CLOSED"
+    },
+    {
+      "codepoint": 57987,
+      "lucide": "waves",
+      "name": "CUI_ICON_WAVES"
+    },
+    {
+      "codepoint": 57425,
+      "lucide": "ban",
+      "name": "CUI_ICON_BAN"
+    },
+    {
+      "codepoint": 57815,
+      "lucide": "hand",
+      "name": "CUI_ICON_HAND"
+    },
+    {
+      "codepoint": 57794,
+      "lucide": "lightbulb",
+      "name": "CUI_ICON_LIGHTBULB"
+    },
+    {
+      "codepoint": 58205,
+      "lucide": "flip-horizontal",
+      "name": "CUI_ICON_FLIP_HORIZONTAL"
+    },
+    {
+      "codepoint": 58206,
+      "lucide": "flip-horizontal-2",
+      "name": "CUI_ICON_FLIP_HORIZONTAL_2"
+    },
+    {
+      "codepoint": 58207,
+      "lucide": "flip-vertical",
+      "name": "CUI_ICON_FLIP_VERTICAL"
+    },
+    {
+      "codepoint": 57673,
+      "lucide": "rotate-cw",
+      "name": "CUI_ICON_ROTATE_CW"
+    },
+    {
+      "codepoint": 57803,
+      "lucide": "square-dashed",
+      "name": "CUI_ICON_SQUARE_DASHED"
+    },
+    {
+      "codepoint": 58623,
+      "lucide": "grid-2x2",
+      "name": "CUI_ICON_GRID_2X2"
+    },
+    {
+      "codepoint": 57739,
+      "lucide": "toggle-left",
+      "name": "CUI_ICON_TOGGLE_LEFT"
+    },
+    {
+      "codepoint": 57740,
+      "lucide": "toggle-right",
+      "name": "CUI_ICON_TOGGLE_RIGHT"
+    },
+    {
+      "codepoint": 58297,
+      "lucide": "footprints",
+      "name": "CUI_ICON_FOOTPRINTS"
+    },
+    {
+      "codepoint": 57886,
+      "lucide": "person-standing",
+      "name": "CUI_ICON_PERSON_STANDING"
+    },
+    {
+      "codepoint": 58458,
+      "lucide": "arrow-up-from-line",
+      "name": "CUI_ICON_ARROW_UP_FROM_LINE"
+    },
+    {
+      "codepoint": 57776,
+      "lucide": "wind",
+      "name": "CUI_ICON_WIND"
+    },
+    {
+      "codepoint": 57889,
+      "lucide": "skull",
+      "name": "CUI_ICON_SKULL"
+    },
+    {
+      "codepoint": 58049,
+      "lucide": "bed",
+      "name": "CUI_ICON_BED"
+    },
+    {
+      "codepoint": 58384,
+      "lucide": "moon-star",
+      "name": "CUI_ICON_MOON_STAR"
+    },
+    {
+      "codepoint": 58036,
+      "lucide": "swords",
+      "name": "CUI_ICON_SWORDS"
+    },
+    {
+      "codepoint": 57905,
+      "lucide": "mountain",
+      "name": "CUI_ICON_MOUNTAIN"
+    },
+    {
+      "codepoint": 57516,
+      "lucide": "crosshair",
+      "name": "CUI_ICON_CROSSHAIR"
+    },
+    {
+      "codepoint": 58199,
+      "lucide": "wand-sparkles",
+      "name": "CUI_ICON_WAND_SPARKLES"
     }
   ],
   "opts_structs": {
@@ -47417,6 +48284,18 @@
           "doc": "number of `colors`; 0 or less: the six series colors",
           "name": "color_count",
           "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "nonzero: span time 0 is this Unix time and the ruler reads the local clock, as the trace viewer's",
+          "name": "clock_epoch",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "with `clock_epoch`: the ruler reads UTC instead of local time",
+          "name": "utc",
+          "type": "bool"
         }
       ],
       "header": "include/cui/cui.h"
@@ -50925,6 +51804,18 @@
       ],
       "header": "include/cui/cui.h"
     },
+    "cui_table_group_row_opts": {
+      "doc": "Inside a cui_table block: a group header row whose cells follow, as after\ncui_table_row. It draws a chevron at the start of its first cell, before the\ncells you add (the group's name, its totals). A click, Enter or Space toggles\n*open; Right opens and Left closes (the other way round right to left). It\nalways takes keyboard focus, whatever `selectable` says, and is never drawn\nselected. It takes no row number, so cui_table_reveal_row counts only\ncui_table_row calls, and the stripes start again after it. Add the group's\nrows only while *open is true, sorted as you like. Returns true on the frame\n*open changes. The keys it acts on are taken: cui_key_pressed reports Left,\nRight, Enter and Space as not pressed after it, also when *open was already\nas asked. Ctrl, Alt and Super chords neither fold it nor are taken.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "cannot be toggled or focused; the chevron is dimmed",
+          "name": "disabled",
+          "type": "bool"
+        }
+      ],
+      "header": "include/cui/cui.h"
+    },
     "cui_table_opts": {
       "doc": "",
       "fields": [
@@ -51755,6 +52646,18 @@
           "doc": "number of `colors`; 0 or less: the six series colors",
           "name": "color_count",
           "type": "int"
+        },
+        {
+          "default": null,
+          "doc": "nonzero: span time 0 is this Unix time (seconds) and the ruler reads the local clock - \"14:00\", \"Sat, Nov 15\" - on whole clock steps, where it counts durations otherwise",
+          "name": "clock_epoch",
+          "type": "double"
+        },
+        {
+          "default": null,
+          "doc": "with `clock_epoch`: the ruler reads UTC instead of local time",
+          "name": "utc",
+          "type": "bool"
         }
       ],
       "header": "include/cui/cui.h"

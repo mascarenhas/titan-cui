@@ -428,3 +428,15 @@ function DrawList:wheel_region(id: integer, x: float, y: float, w: float, h: flo
   const raw = self:check()
   ffi.cui_wheel_region(raw, id, self:rect_at(x, y, w, h))
 end
+
+--- Mark a canvas-local rectangle as a raw multi-touch region inside a `draw.canvas` paint
+-- callback. Disables synthetic 2-finger pinch-to-wheel for touches starting in this region so
+-- the app can read raw `ui:touch_*` slots directly. With `yield_scroll` omitted or false,
+-- 1-finger touches stay on the canvas even inside a scroll area; with `yield_scroll` true,
+-- 1-finger drags along an enclosing scroll axis yield to the scroll area unless the app calls
+-- `ui:claim_touch()`.
+-- @cui_origin include/cui/cui.h::cui_touch_region
+function DrawList:touch_region(x: float, y: float, w: float, h: float, yield_scroll: boolean?)
+  const raw = self:check()
+  ffi.cui_touch_region(raw, self:rect_at(x, y, w, h), yield_scroll or false)
+end

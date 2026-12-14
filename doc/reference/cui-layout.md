@@ -179,7 +179,7 @@ function begin_scroll(ui: cui.Context, id: string?, width: cui.Size?, height: cu
                       pad: float?, gap: float?, fade_edges: boolean, fade_color: cui.Color?)
 ```
 
-Open a scroll area with smooth scrolling and overlay scrollbars. Pair with `end_scroll`.
+Open a scroll area with smooth scrolling, overlay scrollbars, and single-finger touch-scrolling with frame-rate-independent inertia (obeying reduced motion). While a touch stays within the 8-point slop threshold, child widget presses and text-input focus wait so dragging scrolls cleanly without focusing inputs or mutating sliders. Inside a vertical-only scroll area, a horizontal drag replays the press at the landing point so horizontal controls such as `controls.slider` capture live. Tapping a coasting scroll area stops inertia without activating child widgets, and touch hits skip the 12-point overlay scrollbar strip. Pair with `end_scroll`.
 
 ### `end_scroll`
 
@@ -196,7 +196,7 @@ function scroll(ui: cui.Context, body: function(), id: string?, width: cui.Size?
                 horizontal: boolean, pad: float?, gap: float?, fade_edges: boolean, fade_color: cui.Color?)
 ```
 
-Scroll area around `body`.
+Scroll area around `body`, with the same touch-scroll, inertia, and child-gesture disambiguation behavior as `begin_scroll`.
 
 ### `scroll_to`
 

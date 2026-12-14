@@ -39,6 +39,8 @@ return {
     cui_app_set_position = "App:set_position is a no-op (the page lays the canvas out)",
     cui_app_placement = "App:placement reports the canvas box at 0, 0 with has_position false",
     cui_app_file_dialog = "App:file_dialog returns nil (no file dialog authority is granted)",
+    cui_app_set_intercept_close = "App:set_intercept_close attaches/detaches a window beforeunload listener under cui-page (no-op under cui-panel)",
+    cui_app_close_requested = "App:close_requested is always false in the browser (the browser's own beforeunload prompt confirms closing)",
     cui_app_open_url = "app.open_url returns false (opening windows from deferred events is not allowed)",
     -- cui.files (native-only module: paths name host files)
     cui_font_load_file = "cui.files is native-only; load font bytes with theme.load_font",

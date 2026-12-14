@@ -256,6 +256,17 @@
       ],
       "variadic": false
     },
+    "cui_app_close_requested": {
+      "header": "cui_app.h",
+      "returns": "bool",
+      "params": [
+        {
+          "name": "app",
+          "type": "cui_app *"
+        }
+      ],
+      "variadic": false
+    },
     "cui_app_create": {
       "header": "cui_app.h",
       "returns": "cui_app *",
@@ -654,6 +665,40 @@
         {
           "name": "custom",
           "type": "bool"
+        }
+      ],
+      "variadic": false
+    },
+    "cui_app_set_intercept_close": {
+      "header": "cui_app.h",
+      "returns": "void",
+      "params": [
+        {
+          "name": "app",
+          "type": "cui_app *"
+        },
+        {
+          "name": "intercept",
+          "type": "bool"
+        }
+      ],
+      "variadic": false
+    },
+    "cui_app_set_live_frame": {
+      "header": "cui_app.h",
+      "returns": "void",
+      "params": [
+        {
+          "name": "app",
+          "type": "cui_app *"
+        },
+        {
+          "name": "frame",
+          "type": "void (*)(cui_ctx *, void *)"
+        },
+        {
+          "name": "user",
+          "type": "void *"
         }
       ],
       "variadic": false
@@ -4156,6 +4201,25 @@
       ],
       "variadic": false
     },
+    "cui_font_has_glyph": {
+      "header": "cui.h",
+      "returns": "bool",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "font",
+          "type": "cui_font"
+        },
+        {
+          "name": "codepoint",
+          "type": "uint32_t"
+        }
+      ],
+      "variadic": false
+    },
     "cui_font_load_file": {
       "header": "cui.h",
       "returns": "cui_font",
@@ -4437,6 +4501,17 @@
     "cui_get_cursor": {
       "header": "cui.h",
       "returns": "cui_cursor",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "variadic": false
+    },
+    "cui_get_density": {
+      "header": "cui.h",
+      "returns": "cui_density",
       "params": [
         {
           "name": "ui",
@@ -5215,6 +5290,33 @@
       ],
       "variadic": false
     },
+    "cui_image_load_memory": {
+      "header": "cui.h",
+      "returns": "cui_texture",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "data",
+          "type": "const void *"
+        },
+        {
+          "name": "size",
+          "type": "size_t"
+        },
+        {
+          "name": "w",
+          "type": "int *"
+        },
+        {
+          "name": "h",
+          "type": "int *"
+        }
+      ],
+      "variadic": false
+    },
     "cui_image_update": {
       "header": "cui.h",
       "returns": "void",
@@ -5476,6 +5578,21 @@
         {
           "name": "y",
           "type": "float"
+        }
+      ],
+      "variadic": false
+    },
+    "cui_input_pointer_kind": {
+      "header": "cui.h",
+      "returns": "void",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "kind",
+          "type": "cui_pointer_kind"
         }
       ],
       "variadic": false
@@ -6004,6 +6121,17 @@
     "cui_last_id": {
       "header": "cui.h",
       "returns": "cui_id",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "variadic": false
+    },
+    "cui_last_pointer_kind": {
+      "header": "cui.h",
+      "returns": "cui_pointer_kind",
       "params": [
         {
           "name": "ui",
@@ -9157,6 +9285,21 @@
       ],
       "variadic": false
     },
+    "cui_set_density": {
+      "header": "cui.h",
+      "returns": "void",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "density",
+          "type": "cui_density"
+        }
+      ],
+      "variadic": false
+    },
     "cui_set_input_hook": {
       "header": "cui.h",
       "returns": "void",
@@ -9247,6 +9390,21 @@
         {
           "name": "mode",
           "type": "cui_theme_mode"
+        }
+      ],
+      "variadic": false
+    },
+    "cui_set_touch_gestures": {
+      "header": "cui.h",
+      "returns": "void",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "enabled",
+          "type": "bool"
         }
       ],
       "variadic": false
@@ -10357,6 +10515,25 @@
       ],
       "variadic": false
     },
+    "cui_table_group_row_ex": {
+      "header": "cui.h",
+      "returns": "bool",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "open",
+          "type": "bool *"
+        },
+        {
+          "name": "opts",
+          "type": "const cui_table_group_row_opts *"
+        }
+      ],
+      "variadic": false
+    },
     "cui_table_reveal_row": {
       "header": "cui.h",
       "returns": "void",
@@ -11275,6 +11452,17 @@
       ],
       "variadic": false
     },
+    "cui_touch_claim": {
+      "header": "cui.h",
+      "returns": "void",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        }
+      ],
+      "variadic": false
+    },
     "cui_touch_count": {
       "header": "cui.h",
       "returns": "int",
@@ -11331,6 +11519,25 @@
       ],
       "variadic": false
     },
+    "cui_touch_region": {
+      "header": "cui.h",
+      "returns": "void",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
+        },
+        {
+          "name": "rect",
+          "type": "cui_rect"
+        },
+        {
+          "name": "yield_scroll",
+          "type": "bool"
+        }
+      ],
+      "variadic": false
+    },
     "cui_touch_released": {
       "header": "cui.h",
       "returns": "bool",
@@ -11342,6 +11549,17 @@
         {
           "name": "finger",
           "type": "int"
+        }
+      ],
+      "variadic": false
+    },
+    "cui_touch_tapped_edit": {
+      "header": "cui.h",
+      "returns": "bool",
+      "params": [
+        {
+          "name": "ui",
+          "type": "cui_ctx *"
         }
       ],
       "variadic": false
@@ -16071,6 +16289,14 @@
         {
           "name": "color_count",
           "type": "int"
+        },
+        {
+          "name": "clock_epoch",
+          "type": "double"
+        },
+        {
+          "name": "utc",
+          "type": "bool"
         }
       ]
     },
@@ -20556,6 +20782,20 @@
         }
       ]
     },
+    "cui_table_group_row_opts": {
+      "header": "cui.h",
+      "tag": "struct",
+      "members": [
+        {
+          "name": "_",
+          "type": "int"
+        },
+        {
+          "name": "disabled",
+          "type": "bool"
+        }
+      ]
+    },
     "cui_table_opts": {
       "header": "cui.h",
       "tag": "struct",
@@ -21947,6 +22187,14 @@
         {
           "name": "color_count",
           "type": "int"
+        },
+        {
+          "name": "clock_epoch",
+          "type": "double"
+        },
+        {
+          "name": "utc",
+          "type": "bool"
         }
       ]
     },
@@ -23510,6 +23758,19 @@
         }
       ]
     },
+    "cui_density": {
+      "header": "cui.h",
+      "constants": [
+        {
+          "name": "CUI_DENSITY_DEFAULT",
+          "value": 0
+        },
+        {
+          "name": "CUI_DENSITY_TOUCH",
+          "value": 1
+        }
+      ]
+    },
     "cui_diff_mode": {
       "header": "cui.h",
       "constants": [
@@ -24296,6 +24557,23 @@
         {
           "name": "CUI_PLACE_LEFT",
           "value": 9
+        }
+      ]
+    },
+    "cui_pointer_kind": {
+      "header": "cui.h",
+      "constants": [
+        {
+          "name": "CUI_POINTER_MOUSE",
+          "value": 0
+        },
+        {
+          "name": "CUI_POINTER_TOUCH",
+          "value": 1
+        },
+        {
+          "name": "CUI_POINTER_PEN",
+          "value": 2
         }
       ]
     },

@@ -318,6 +318,51 @@ end
 
 What `App:placement` returns. `x`, `y`: the content's top-left corner in desktop coordinates (0 when `has_position` is false). `width`, `height`: the normal size in logical points. `state`: `app.WINDOW_MAXIMIZED` when the window is, or comes back, maximized; otherwise `app.WINDOW_NORMAL` (or `app.WINDOW_MINIMIZED`). `has_position`: false where the system picks the place (Wayland, the browser).
 
+### `SafeArea`
+
+```titan signature
+record SafeArea
+  const top: float
+  const right: float
+  const bottom: float
+  const left: float
+end
+```
+
+Viewport safe-area insets in logical points (for display cutouts, rounded corners, and home indicators). Always zero on desktop windows and confined `cui-panel` browser mounts. In a browser page using `cui-page`, the host HTML must include `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">` for the browser to report non-zero insets; values are relative to the browser viewport (matching CSS `env(safe-area-inset-*)`).
+
+### `App:has_coarse_pointer`
+
+```titan signature
+function App:has_coarse_pointer(): boolean
+```
+
+Whether the primary pointer is coarse (such as a touchscreen). In the browser under `cui-page`, queries `window.matchMedia("(pointer: coarse)")` through a cached `MediaQueryList`. Returns `false` on desktop native backends and under confined `cui-panel` mounts.
+
+### `App:safe_area`
+
+```titan signature
+function App:safe_area(): SafeArea
+```
+
+Current viewport safe-area insets in logical points. Under `cui-page` in the browser, tracked live via two hidden `position: fixed` ResizeObserver probe elements so insets update across resizes and 180° landscape flips. Returns `SafeArea(0.0, 0.0, 0.0, 0.0)` on desktop native backends and confined `cui-panel` mounts.
+
+### `App:set_intercept_close`
+
+```titan signature
+function App:set_intercept_close(intercept: boolean)
+```
+
+Enable or disable window close interception so the application can confirm unsaved changes before closing. On native backends, closing the window while interception is enabled sets `close_requested()` instead of ending the frame loop; call `quit()` once the user confirms. In the browser under `cui-page`, enabling interception attaches a `beforeunload` listener that calls `preventDefault()` (disabling, `quit()`, or `close()` detaches it); under confined `cui-panel`, this is a no-op.
+
+### `App:close_requested`
+
+```titan signature
+function App:close_requested(): boolean
+```
+
+Whether the user requested to close the window while close interception is enabled. On native backends this is a read-once latch: it returns `true` once per close request and `false` on subsequent calls until another request arrives. In the browser this always returns `false`, because the browser's own native `beforeunload` dialog serves as the confirmation prompt.
+
 ### `App:file_dialog`
 
 ```titan signature

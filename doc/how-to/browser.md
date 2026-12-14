@@ -39,7 +39,7 @@ The app reaches the page only through the host bindings the page composes. Each 
 | `cui.bindings.mjs` | drawing and input on the canvas and textarea: style, focus, pointer capture, `getBoundingClientRect`, canvas size and contexts, the Canvas 2D calls the software presenter makes | always |
 | `cui-webgl.bindings.mjs` | the WebGL2 calls the WebGL2 presenter makes (including `getParameter`, used for `MAX_TEXTURE_SIZE`; shared host HUD contexts operate under a same-trust GL boundary) | wherever `globalThis.WebGL2RenderingContext` exists |
 | `cui-panel.bindings.mjs` | event delivery from a page-owned `canvas` and `textarea` (roots) | confined apps: no document access |
-| `cui-page.bindings.mjs` | a container `root` the app fills with its own canvas and textarea: `ownerDocument`, `createElement`, `appendChild`, `remove` | trusted full-page apps |
+| `cui-page.bindings.mjs` | a container `root` the app fills with its own canvas and textarea: `ownerDocument`, `createElement` (canvas, textarea, and safe-area probe `div`), `appendChild`, `remove`, plus `Document.defaultView` (`Window.matchMedia` and `beforeunload`) for `App:has_coarse_pointer()`, `App:safe_area()`, and `App:set_intercept_close()` | trusted full-page and mobile apps |
 | `cui-capture.bindings.mjs` | `readPixels` | `App:screenshot()` under WebGL2 |
 | `cui-clipboard.bindings.mjs` | `Clipboard.writeText` on a `clipboard` root | copy and cut to the system clipboard |
 | `cui-hud.bindings.mjs` | event observation and synchronous `preventDefault` on the page's `hudtarget` element only (root), read with [`cui.web.hud_target`](../reference/cui-web.md#hud_target) | pages that embed a HUD with `cui.web.attach_hud` |
@@ -108,7 +108,17 @@ if (globalThis.WebGL2RenderingContext) {
 const composed = cui.composeBindings(generated);
 ```
 
-This profile grants document authority (`createElement`, `appendChild`, and `ownerDocument` on any reachable node). Use it for pages that trust the app.
+This profile grants document and viewport authority (`createElement`, `appendChild`, `ownerDocument`, and `defaultView` for `matchMedia` and `beforeunload`). Use it for pages that trust the app, including mobile full-viewport apps that read `App:has_coarse_pointer()`, `App:safe_area()`, or `App:set_intercept_close()`. Re-copy `cui/` from the installed `titan-cui-browser` rock when upgrading `titan-cui-browser`; older copied binding files degrade cleanly to desktop defaults (`false`, zero insets, no-op close interception).
+
+### Mobile touch and safe-area insets
+
+If your page targets phones or tablets, use the `cui-page` profile and add `viewport-fit=cover` to the HTML viewport meta tag so the browser exposes non-zero display-cutout insets to CSS `env(safe-area-inset-*)`:
+
+```html
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+```
+
+`App:safe_area()` reports those viewport-relative insets in logical points (updating live on resize and 180° landscape flips), and `App:has_coarse_pointer()` reports whether the primary pointer is coarse. Switch to touch-sized (`>= 44 pt`) targets with `theme.set_density(ui, cui.DENSITY_TOUCH)` when `window:has_coarse_pointer()` is true or `ui:last_pointer_kind() == cui.POINTER_TOUCH`. For custom canvases that handle raw two-finger pinch and pan directly instead of CUI's pinch-to-wheel fallback, mark the area with [`DrawList:touch_region`](../reference/cui-draw.md#drawlisttouch_region). Under confined `cui-panel`, `has_coarse_pointer()` returns `false` and `safe_area()` returns all zeros, while `ui:last_pointer_kind()` and touch-scrolling work in both profiles.
 
 ### Your own container
 
@@ -218,6 +228,7 @@ If an interactive image never exits on its own, `--timeout` aborts it and report
 
 - One `App` at a time, as natively. `title`, `min_width`, `fixed_size`, `hidden`, `no_vsync`, `app_id`, `custom_title_bar`, `backdrop` and `backend` are accepted and ignored; `set_title`, `maximize`, `minimize` and `restore` do nothing.
 - `App:file_dialog` returns `nil` and `cui.app.open_url` returns `false`: the page grants neither.
+- `App:set_intercept_close(true)` attaches a `beforeunload` listener under `cui-page` (no-op under `cui-panel`). `App:close_requested()` always returns `false` in the browser because the browser's native `beforeunload` prompt serves as the confirmation dialog.
 - `cui.files` (paths on disk) is native-only; load images and fonts from bytes (`draw.create_image`, `theme.load_font`).
 - The mouse wheel over the canvas scrolls the app, never the page; the context menu is suppressed over the canvas.
 - Input reaches CUI in order. Pointer and wheel events synchronize `ui:key_mods()` even when no prior `keydown` reached the canvas (such as unfocused `Ctrl+Drag`, `Shift+Click`, or modified wheel zoom). CUI applies one frame's input by kind (caret moves, then copy, cut and paste, then deletions, then text), so the app ends a frame early wherever that would reorder what the user did: text and a following Backspace or paste land in successive frames, and a modifier change after a shortcut, mouse button press/release, or scroll lands on the next frame so release-time modifiers stay intact during that frame. Fast typing and long IME commits (past 255 bytes) can therefore take a few frames.

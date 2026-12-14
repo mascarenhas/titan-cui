@@ -54,7 +54,23 @@ Name of an accent ("neutral", "violet", ...).
 function set_reduced_motion(ui: cui.Context, reduced: boolean)
 ```
 
-Reduce motion (no travel in animations).
+Reduce motion (no travel in animations, and disables touch-scroll fling inertia).
+
+### `set_density`
+
+```titan signature
+function set_density(ui: cui.Context, density: cui.Density)
+```
+
+Set control sizing density: `cui.DENSITY_DEFAULT` (desktop default) or `cui.DENSITY_TOUCH`. Under `cui.DENSITY_TOUCH`, physical control heights floor at 44 pt for `cui.SIZE_SM` and `cui.SIZE_MD` and 48 pt for `cui.SIZE_LG`. Interactive controls (buttons, sliders, checkboxes, switches, radios, chips, nav items, pagination, menu items, color buttons, and list, accordion, and tree rows) enforce at least 44 pt touch targets (WCAG 2.2 SC 2.5.5). Number-input field boxes floor at 44 pt tall, with 38 pt inline stepper buttons and 36 pt clear and reveal buttons.
+
+### `density`
+
+```titan signature
+function density(ui: cui.Context): cui.Density
+```
+
+Current control sizing density (`cui.DENSITY_DEFAULT` or `cui.DENSITY_TOUCH`).
 
 ### `resolve`
 
@@ -149,6 +165,21 @@ function add_font_fallback(ui: cui.Context, font: integer, fallback: integer)
 ```
 
 Look up glyphs missing from `font` in `fallback`.
+
+### `has_glyph`
+
+```titan signature
+function has_glyph(ui: cui.Context, codepoint: integer, font: integer?): boolean
+```
+
+Whether `font` (default `cui.FONT_BODY`) or its fallback chain maps Unicode code point `codepoint` to a real glyph (excluding `.notdef`). Returns `false` for invalid font ids, surrogate code points (`0xD800`..`0xDFFF`), values above `0x10FFFF`, and invisible or control code points (except ASCII space `0x20` when mapped).
+
+Visible code points absent from the font stack render as a pixel-snapped hollow `.notdef` rectangle rather than blank space, while invisible or control code points (such as CR, soft hyphen, ZWJ, BOM, and variation selectors) draw nothing. Ordinary text labels do not use the color emoji renderer; check color emoji support with `emoji_supported` instead.
+
+- `codepoint`: Unicode scalar value.
+- `font`: Font role or user font id (default `cui.FONT_BODY`).
+
+Returns: True when the font stack has a real glyph for `codepoint`.
 
 ### `Theme`
 
@@ -245,7 +276,7 @@ Control height for `cui.SIZE_SM`, `cui.SIZE_MD`, or `cui.SIZE_LG` (30/36/44).
 function Theme:set_control_height(size: cui.ControlSize, v: float)
 ```
 
-Set a control height.
+Set a control height. Custom heights persist across light/dark mode and accent changes.
 
 ### `Theme:text_size`
 

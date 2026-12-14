@@ -9,7 +9,7 @@
 --   set_size, set_title, is_software, backend, wake_mode, maximize, minimize, restore,
 --   window_state, follow_system_theme, set_backdrop, backdrop, backdrop_opacity,
 --   set_backdrop_opacity, custom_title_bar, set_custom_title_bar, set_position, placement,
---   file_dialog; open_url(url)
+--   file_dialog, has_coarse_pointer, safe_area, set_intercept_close, close_requested; open_url(url)
 --
 -- Parameters with no meaning on a target are accepted and ignored there:
 -- `mount`/`overlay` natively, `min_width`/`backdrop`/`custom_title_bar`/`app_id`/`backend`
@@ -42,6 +42,14 @@ record Screenshot
   const height: integer
   --- Pixel bytes, rows top to bottom.
   const rgba: string
+end
+
+--- Viewport safe-area insets in logical points (0 on desktop windows and confined panels).
+record SafeArea
+  const top: float
+  const right: float
+  const bottom: float
+  const left: float
 end
 
 --- A window's normal size and place (`App:placement`), also while it is maximized or minimized.

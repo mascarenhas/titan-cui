@@ -2,7 +2,7 @@
 
 export const requestedImports = Object.freeze([]);
 export const requestedRoots = Object.freeze(["roots.root"]);
-export const requestedGlobalAnchors = Object.freeze(["Document", "Element", "Node"]);
+export const requestedGlobalAnchors = Object.freeze(["Document", "Element", "MediaQueryList", "Node", "Window"]);
 export const requiredCustomBindings = Object.freeze([]);
 
 const __dts_ENVELOPE = Symbol.for("titan.browser.bindingsEnvelope");
@@ -195,7 +195,9 @@ export function createReflection(roots = {}, options = {}) {
   const brands = [
     { id: "Node", prototype: __dts_resolveProto(roots, options, "Node"), get: ["ownerDocument"], invoke: ["appendChild"] },
     { id: "Element", prototype: __dts_resolveProto(roots, options, "Element"), invoke: ["remove"] },
-    { id: "Document", prototype: __dts_resolveProto(roots, options, "Document"), invoke: [{ name: "createElement", returnCaps: ["domObserve", "domPrevent"] }] },
+    { id: "Document", prototype: __dts_resolveProto(roots, options, "Document"), get: [{ name: "defaultView", returnCaps: ["domObserve", "domPrevent"] }], invoke: [{ name: "createElement", returnCaps: ["domObserve", "domPrevent"] }] },
+    { id: "MediaQueryList", prototype: __dts_resolveProto(roots, options, "MediaQueryList"), get: ["matches"] },
+    { id: "Window", prototype: __dts_resolveProto(roots, options, "Window"), invoke: [{ name: "matchMedia", own: true }] },
   ];
   const bindingCaps = { __proto__: null,
     ["__dts_cui_2epage_root_root"]: { caps: ["domObserve", "domPrevent"] },

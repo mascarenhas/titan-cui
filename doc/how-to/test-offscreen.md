@@ -30,7 +30,8 @@ end
 ## What you can drive
 
 - Frames: `ui:frame(body)` or `ui:begin_frame()` / `ui:end_frame()`. Widgets raise `frame.closed` outside a frame.
-- Input between frames: `input_mouse_move`, `input_mouse_button`, `input_scroll`, `input_key`, `input_text`, `input_focus`, touch.
+- Input between frames: `input_mouse_move`, `input_mouse_button`, `input_scroll`, `input_key`, `input_text`, `input_focus`, `input_touch`, `input_touch_move`, `input_touch_cancel`, and `input_pointer_kind`. CUI's touch-gesture recognizer (touch-scroll, inertia, slop deferral, pinch-to-wheel) is enabled by default on offscreen contexts; call `ui:set_touch_gestures(false)` only in raw-touch-only tests that feed both touch and mouse events manually.
+- Glyph coverage: `theme.has_glyph(ui, codepoint, font?)` verifies that every visible character in a label or catalog exists in the active font stack without rendering a `.notdef` fallback rectangle.
 - Pixels: `ui:render_rgba()` returns straight RGBA bytes of the last ended frame (repeatable); `ui:render_size()` gives its size; `files.save_png` writes a PNG.
 - Rectangles: `ui:last_rect()` after a component, or `ui:rect_of(id)` with the id a container returns (give the box an explicit `id`).
 

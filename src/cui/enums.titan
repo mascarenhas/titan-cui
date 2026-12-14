@@ -170,6 +170,12 @@ const CURVE_LINEAR: CurveMode = ffi.CUI_CURVE_LINEAR
 --- hold this value until the next key
 const CURVE_STEP: CurveMode = ffi.CUI_CURVE_STEP
 
+--- Control sizing density: DEFAULT keeps desktop geometry unchanged; TOUCH
+-- floors interactive control targets to >= 44 pt (WCAG 2.2 SC 2.5.5).
+type Density = integer
+const DENSITY_DEFAULT: Density = ffi.CUI_DENSITY_DEFAULT
+const DENSITY_TOUCH: Density = ffi.CUI_DENSITY_TOUCH
+
 --- Diff viewer: compares two versions of a text line by line, side by side or
 -- inline, with changed words marked inside changed lines. The texts are yours
 -- (UTF-8, read during the call); the view keeps a copy and diffs again only
@@ -501,6 +507,13 @@ const PLACE_RIGHT_START: Placement = ffi.CUI_PLACE_RIGHT_START
 const PLACE_LEFT_START: Placement = ffi.CUI_PLACE_LEFT_START
 const PLACE_RIGHT: Placement = ffi.CUI_PLACE_RIGHT
 const PLACE_LEFT: Placement = ffi.CUI_PLACE_LEFT
+
+--- Pointer kind of the most recent input event. Calling cui_input_pointer_kind
+-- sets the kind carried by subsequent mouse-API events (MOUSE or PEN; default MOUSE).
+type PointerKind = integer
+const POINTER_MOUSE: PointerKind = ffi.CUI_POINTER_MOUSE
+const POINTER_TOUCH: PointerKind = ffi.CUI_POINTER_TOUCH
+const POINTER_PEN: PointerKind = ffi.CUI_POINTER_PEN
 
 --- Conditions joined by "all" or "any", in groups you can nest: the filter of
 -- an issue tracker, a log search or a database view. You own the nodes, in

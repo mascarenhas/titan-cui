@@ -508,3 +508,99 @@ const RADIO: string = "\u{E142}"
 
 --- Lucide `audio-lines`.
 const AUDIO_LINES: string = "\u{E55A}"
+
+--- Lucide `mouse-pointer-2`.
+const MOUSE_POINTER_2: string = "\u{E1C3}"
+
+--- Lucide `mouse-pointer`.
+const MOUSE_POINTER: string = "\u{E11F}"
+
+--- Lucide `paintbrush`.
+const PAINTBRUSH: string = "\u{E2E7}"
+
+--- Lucide `paint-bucket`.
+const PAINT_BUCKET: string = "\u{E2E6}"
+
+--- Lucide `eraser`.
+const ERASER: string = "\u{E28F}"
+
+--- Lucide `pipette`.
+const PIPETTE: string = "\u{E13B}"
+
+--- Lucide `flame`.
+const FLAME: string = "\u{E0D2}"
+
+--- Lucide `door-open`.
+const DOOR_OPEN: string = "\u{E3D6}"
+
+--- Lucide `door-closed`.
+const DOOR_CLOSED: string = "\u{E3D5}"
+
+--- Lucide `waves`.
+const WAVES: string = "\u{E283}"
+
+--- Lucide `ban`.
+const BAN: string = "\u{E051}"
+
+--- Lucide `hand`.
+const HAND: string = "\u{E1D7}"
+
+--- Lucide `lightbulb`.
+const LIGHTBULB: string = "\u{E1C2}"
+
+--- Lucide `flip-horizontal`.
+const FLIP_HORIZONTAL: string = "\u{E35D}"
+
+--- Lucide `flip-horizontal-2`.
+const FLIP_HORIZONTAL_2: string = "\u{E35E}"
+
+--- Lucide `flip-vertical`.
+const FLIP_VERTICAL: string = "\u{E35F}"
+
+--- Lucide `rotate-cw`.
+const ROTATE_CW: string = "\u{E149}"
+
+--- Lucide `square-dashed`.
+const SQUARE_DASHED: string = "\u{E1CB}"
+
+--- Lucide `grid-2x2`.
+const GRID_2X2: string = "\u{E4FF}"
+
+--- Lucide `toggle-left`.
+const TOGGLE_LEFT: string = "\u{E18B}"
+
+--- Lucide `toggle-right`.
+const TOGGLE_RIGHT: string = "\u{E18C}"
+
+--- Lucide `footprints`.
+const FOOTPRINTS: string = "\u{E3B9}"
+
+--- Lucide `person-standing`.
+const PERSON_STANDING: string = "\u{E21E}"
+
+--- Lucide `arrow-up-from-line`.
+const ARROW_UP_FROM_LINE: string = "\u{E45A}"
+
+--- Lucide `wind`.
+const WIND: string = "\u{E1B0}"
+
+--- Lucide `skull`.
+const SKULL: string = "\u{E221}"
+
+--- Lucide `bed`.
+const BED: string = "\u{E2C1}"
+
+--- Lucide `moon-star`.
+const MOON_STAR: string = "\u{E410}"
+
+--- Lucide `swords`.
+const SWORDS: string = "\u{E2B4}"
+
+--- Lucide `mountain`.
+const MOUNTAIN: string = "\u{E231}"
+
+--- Lucide `crosshair`.
+const CROSSHAIR: string = "\u{E0AC}"
+
+--- Lucide `wand-sparkles`.
+const WAND_SPARKLES: string = "\u{E357}"

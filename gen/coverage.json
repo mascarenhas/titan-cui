@@ -238,7 +238,7 @@
       "unreferenced": 2
     },
     "enums": {
-      "emitted": 70,
+      "emitted": 72,
       "excluded": 5
     },
     "gaps": 0,
@@ -254,17 +254,17 @@
       "gen:overlay": 41,
       "gen:planning": 36,
       "gen:social": 40,
-      "hand:app": 34,
-      "hand:cui": 75,
-      "hand:draw": 26,
+      "hand:app": 36,
+      "hand:cui": 79,
+      "hand:draw": 27,
       "hand:files": 3,
       "hand:layout": 25,
-      "hand:theme": 20,
-      "private:cui": 11
+      "hand:theme": 23,
+      "private:cui": 12
     },
-    "native_only_c": 37,
+    "native_only_c": 39,
     "opts_structs": {
-      "excluded": 1,
+      "excluded": 2,
       "generated": 196,
       "hand": 2
     },
@@ -274,12 +274,12 @@
       "excluded": 1
     },
     "symbols": {
-      "bound:both": 544,
+      "bound:both": 552,
       "bound:browser_only_c": 2,
-      "bound:native_only_c": 37,
-      "excluded": 34,
+      "bound:native_only_c": 39,
+      "excluded": 37,
       "private:both": 8,
-      "private:browser_only_c": 3,
+      "private:browser_only_c": 4,
       "subsumed": 1
     },
     "typedefs": {
@@ -290,11 +290,11 @@
       "scalar": 2
     },
     "views": {
-      "excluded": 34,
+      "excluded": 37,
       "fixed_view": 3,
       "gen": 316,
-      "hand": 152,
-      "private": 11,
+      "hand": 162,
+      "private": 12,
       "scope": 58,
       "scope_part": 94
     }
@@ -1428,6 +1428,11 @@
       "emitted": 4,
       "header": "cui.h"
     },
+    "cui_density": {
+      "class": "emitted",
+      "emitted": 2,
+      "header": "cui.h"
+    },
     "cui_diff_mode": {
       "class": "emitted",
       "emitted": 2,
@@ -1531,6 +1536,11 @@
     "cui_placement": {
       "class": "emitted",
       "emitted": 10,
+      "header": "cui.h"
+    },
+    "cui_pointer_kind": {
+      "class": "emitted",
+      "emitted": 3,
       "header": "cui.h"
     },
     "cui_query_type": {
@@ -2794,6 +2804,10 @@
       "class": "generated",
       "views": ["cui_tab_bar"]
     },
+    "cui_table_group_row_opts": {
+      "class": "excluded",
+      "views": ["cui_table_group_row"]
+    },
     "cui_table_opts": {
       "class": "generated",
       "views": ["cui_table"]
@@ -3632,7 +3646,7 @@
     },
     "table": {
       "class": "documented",
-      "views": ["cui_table", "cui_table_cell", "cui_table_reveal_row", "cui_table_row"]
+      "views": ["cui_table", "cui_table_cell", "cui_table_cell_text", "cui_table_reveal_row", "cui_table_row"]
     },
     "table-of-contents": {
       "class": "documented",
@@ -3912,6 +3926,17 @@
       "browser_neutral": "App:backend names the presenter: webgl2 or canvas2d",
       "class": "bound",
       "edges": ["native: cui.app.App:backend -> ffi"],
+      "kind": "hand",
+      "module": "app",
+      "native": true,
+      "status": "native_only_c"
+    },
+    "cui_app_close_requested": {
+      "browser": false,
+      "browser_entries": ["cui.app.App:close_requested"],
+      "browser_neutral": "App:close_requested is always false in the browser (the browser's own beforeunload prompt confirms closing)",
+      "class": "bound",
+      "edges": ["native: cui.app.App:close_requested -> ffi"],
       "kind": "hand",
       "module": "app",
       "native": true,
@@ -4207,6 +4232,21 @@
       "module": "app",
       "native": true,
       "status": "native_only_c"
+    },
+    "cui_app_set_intercept_close": {
+      "browser": false,
+      "browser_entries": ["cui.app.App:set_intercept_close"],
+      "browser_neutral": "App:set_intercept_close attaches/detaches a window beforeunload listener under cui-page (no-op under cui-panel)",
+      "class": "bound",
+      "edges": ["native: cui.app.App:set_intercept_close -> ffi"],
+      "kind": "hand",
+      "module": "app",
+      "native": true,
+      "status": "native_only_c"
+    },
+    "cui_app_set_live_frame": {
+      "class": "excluded",
+      "reason": "subsumed: cui.app owns live-resize presentation internally"
     },
     "cui_app_set_position": {
       "browser": false,
@@ -5833,6 +5873,15 @@
       "native": true,
       "status": "both"
     },
+    "cui_font_has_glyph": {
+      "browser": true,
+      "class": "bound",
+      "edges": ["shared: cui.theme.has_glyph -> ffi"],
+      "kind": "hand",
+      "module": "theme",
+      "native": true,
+      "status": "both"
+    },
     "cui_font_load_file": {
       "browser": false,
       "browser_module_absent": ["cui.files"],
@@ -5966,6 +6015,15 @@
       "edges": ["shared: cui.Context:cursor -> ffi"],
       "kind": "hand",
       "module": "cui",
+      "native": true,
+      "status": "both"
+    },
+    "cui_get_density": {
+      "browser": true,
+      "class": "bound",
+      "edges": ["shared: cui.theme.density -> ffi"],
+      "kind": "hand",
+      "module": "theme",
       "native": true,
       "status": "both"
     },
@@ -6291,6 +6349,10 @@
       "native": true,
       "status": "native_only_c"
     },
+    "cui_image_load_memory": {
+      "class": "excluded",
+      "reason": "deferred: upstream 084e6f3 in-memory image decoder deferred past 0.4.0"
+    },
     "cui_image_update": {
       "browser": true,
       "class": "bound",
@@ -6382,6 +6444,15 @@
       "status": "both"
     },
     "cui_input_mouse_move": {
+      "browser": true,
+      "class": "bound",
+      "edges": ["shared: cui.input_now -> ffi"],
+      "kind": "hand",
+      "module": "cui",
+      "native": true,
+      "status": "both"
+    },
+    "cui_input_pointer_kind": {
       "browser": true,
       "class": "bound",
       "edges": ["shared: cui.input_now -> ffi"],
@@ -6689,6 +6760,15 @@
       "browser": true,
       "class": "bound",
       "edges": ["shared: cui.Context:last_id -> ffi"],
+      "kind": "hand",
+      "module": "cui",
+      "native": true,
+      "status": "both"
+    },
+    "cui_last_pointer_kind": {
+      "browser": true,
+      "class": "bound",
+      "edges": ["browser: cui.app.sync_touch_keyboard -> ffi", "shared: cui.Context:last_pointer_kind -> ffi"],
       "kind": "hand",
       "module": "cui",
       "native": true,
@@ -8099,6 +8179,15 @@
       "native": true,
       "status": "both"
     },
+    "cui_set_density": {
+      "browser": true,
+      "class": "bound",
+      "edges": ["shared: cui.theme.set_density -> ffi"],
+      "kind": "hand",
+      "module": "theme",
+      "native": true,
+      "status": "both"
+    },
     "cui_set_input_hook": {
       "browser": true,
       "class": "bound",
@@ -8150,6 +8239,15 @@
       "edges": ["shared: cui.theme.set_mode -> ffi"],
       "kind": "hand",
       "module": "theme",
+      "native": true,
+      "status": "both"
+    },
+    "cui_set_touch_gestures": {
+      "browser": true,
+      "class": "bound",
+      "edges": ["shared: cui.Context:set_touch_gestures -> ffi", "shared: cui.attach -> ffi"],
+      "kind": "hand",
+      "module": "cui",
       "native": true,
       "status": "both"
     },
@@ -8675,6 +8773,10 @@
       "native": true,
       "status": "both"
     },
+    "cui_table_group_row_ex": {
+      "class": "excluded",
+      "reason": "deferred: upstream 084e6f3 table group rows deferred past 0.4.0"
+    },
     "cui_table_reveal_row": {
       "browser": true,
       "class": "bound",
@@ -9112,6 +9214,15 @@
       "native": true,
       "status": "both"
     },
+    "cui_touch_claim": {
+      "browser": true,
+      "class": "bound",
+      "edges": ["shared: cui.Context:claim_touch -> ffi"],
+      "kind": "hand",
+      "module": "cui",
+      "native": true,
+      "status": "both"
+    },
     "cui_touch_count": {
       "browser": true,
       "class": "bound",
@@ -9148,6 +9259,15 @@
       "native": true,
       "status": "both"
     },
+    "cui_touch_region": {
+      "browser": true,
+      "class": "bound",
+      "edges": ["shared: cui.draw.DrawList:touch_region -> ffi"],
+      "kind": "hand",
+      "module": "draw",
+      "native": true,
+      "status": "both"
+    },
     "cui_touch_released": {
       "browser": true,
       "class": "bound",
@@ -9156,6 +9276,15 @@
       "module": "cui",
       "native": true,
       "status": "both"
+    },
+    "cui_touch_tapped_edit": {
+      "browser": true,
+      "class": "private",
+      "edges": ["browser: cui.app.sync_touch_keyboard -> ffi"],
+      "kind": "private",
+      "module": "cui",
+      "native": false,
+      "status": "browser_only_c"
     },
     "cui_tour_ex": {
       "browser": true,
@@ -9819,6 +9948,14 @@
         "native": ["cui.app.App:backend"]
       }
     },
+    "cui_app_close_requested": {
+      "class": "hand",
+      "kind": "hand",
+      "module": "cui.app",
+      "paths": {
+        "native": ["cui.app.App:close_requested"]
+      }
+    },
     "cui_app_create": {
       "class": "hand",
       "kind": "hand",
@@ -10036,6 +10173,18 @@
       "paths": {
         "native": ["cui.app.App:set_custom_title_bar"]
       }
+    },
+    "cui_app_set_intercept_close": {
+      "class": "hand",
+      "kind": "hand",
+      "module": "cui.app",
+      "paths": {
+        "native": ["cui.app.App:set_intercept_close"]
+      }
+    },
+    "cui_app_set_live_frame": {
+      "class": "excluded",
+      "reason": "subsumed: cui.app owns live-resize presentation internally"
     },
     "cui_app_set_position": {
       "class": "hand",
@@ -12102,6 +12251,15 @@
         "native": ["cui.theme.add_font_fallback"]
       }
     },
+    "cui_font_has_glyph": {
+      "class": "hand",
+      "kind": "hand",
+      "module": "cui.theme",
+      "paths": {
+        "browser": ["cui.theme.has_glyph"],
+        "native": ["cui.theme.has_glyph"]
+      }
+    },
     "cui_font_load_file": {
       "class": "hand",
       "kind": "hand",
@@ -12231,6 +12389,15 @@
       "paths": {
         "browser": ["cui.Context:cursor"],
         "native": ["cui.Context:cursor"]
+      }
+    },
+    "cui_get_density": {
+      "class": "hand",
+      "kind": "hand",
+      "module": "cui.theme",
+      "paths": {
+        "browser": ["cui.theme.density"],
+        "native": ["cui.theme.density"]
       }
     },
     "cui_get_draw_data": {
@@ -12575,8 +12742,10 @@
           "cui.Context:frame",
           "cui.app.App:close",
           "cui.app.App:frame",
+          "cui.app.App:quit",
           "cui.app.App:run",
           "cui.app.App:screenshot",
+          "cui.app.App:set_intercept_close",
           "cui.app.create",
           "cui.web.Hud:begin_frame",
           "cui.web.Hud:close",
@@ -12603,6 +12772,11 @@
       "paths": {
         "native": ["cui.files.load_image"]
       }
+    },
+    "cui_image_load_memory": {
+      "category": "basics",
+      "class": "excluded",
+      "reason": "deferred: upstream 084e6f3 in-memory image decoder deferred past 0.4.0"
     },
     "cui_image_update": {
       "category": "basics",
@@ -12680,6 +12854,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12692,6 +12867,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12711,6 +12887,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12723,6 +12900,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12742,6 +12920,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12754,6 +12933,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12773,6 +12953,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12785,6 +12966,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12804,6 +12986,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12816,6 +12999,40 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
+          "cui.Context:input_scroll",
+          "cui.Context:input_text",
+          "cui.Context:input_touch",
+          "cui.Context:input_touch_cancel",
+          "cui.Context:input_touch_move"
+        ]
+      }
+    },
+    "cui_input_pointer_kind": {
+      "class": "hand",
+      "kind": "hand",
+      "module": "cui",
+      "paths": {
+        "browser": [
+          "cui.Context:input_focus",
+          "cui.Context:input_key",
+          "cui.Context:input_mouse_button",
+          "cui.Context:input_mouse_leave",
+          "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
+          "cui.Context:input_scroll",
+          "cui.Context:input_text",
+          "cui.Context:input_touch",
+          "cui.Context:input_touch_cancel",
+          "cui.Context:input_touch_move"
+        ],
+        "native": [
+          "cui.Context:input_focus",
+          "cui.Context:input_key",
+          "cui.Context:input_mouse_button",
+          "cui.Context:input_mouse_leave",
+          "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12844,6 +13061,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12856,6 +13074,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12875,6 +13094,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12887,6 +13107,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12906,6 +13127,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12918,6 +13140,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12937,6 +13160,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12949,6 +13173,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12968,6 +13193,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -12980,6 +13206,7 @@
           "cui.Context:input_mouse_button",
           "cui.Context:input_mouse_leave",
           "cui.Context:input_mouse_move",
+          "cui.Context:input_pointer_kind",
           "cui.Context:input_scroll",
           "cui.Context:input_text",
           "cui.Context:input_touch",
@@ -13251,6 +13478,15 @@
       "paths": {
         "browser": ["cui.Context:last_id"],
         "native": ["cui.Context:last_id"]
+      }
+    },
+    "cui_last_pointer_kind": {
+      "class": "hand",
+      "kind": "hand",
+      "module": "cui",
+      "paths": {
+        "browser": ["cui.Context:last_pointer_kind"],
+        "native": ["cui.Context:last_pointer_kind"]
       }
     },
     "cui_last_rect": {
@@ -15018,6 +15254,15 @@
         "native": ["cui.Context:set_cursor"]
       }
     },
+    "cui_set_density": {
+      "class": "hand",
+      "kind": "hand",
+      "module": "cui.theme",
+      "paths": {
+        "browser": ["cui.theme.set_density"],
+        "native": ["cui.theme.set_density"]
+      }
+    },
     "cui_set_input_hook": {
       "class": "hand",
       "kind": "hand",
@@ -15078,6 +15323,15 @@
       "paths": {
         "browser": ["cui.theme.set_mode"],
         "native": ["cui.theme.set_mode"]
+      }
+    },
+    "cui_set_touch_gestures": {
+      "class": "hand",
+      "kind": "hand",
+      "module": "cui",
+      "paths": {
+        "browser": ["cui.Context.offscreen", "cui.Context:set_touch_gestures"],
+        "native": ["cui.Context.offscreen", "cui.Context:set_touch_gestures"]
       }
     },
     "cui_set_viewport": {
@@ -15677,6 +15931,7 @@
       "titan": ["cui.data.table_cell"]
     },
     "cui_table_cell_text": {
+      "category": "data",
       "class": "gen",
       "kind": "gen",
       "module": "cui.data",
@@ -15690,6 +15945,11 @@
       "category": "data",
       "class": "excluded",
       "reason": "variadic: bound as the non-variadic cui_table_cell_text; format in Titan"
+    },
+    "cui_table_group_row": {
+      "category": "data",
+      "class": "excluded",
+      "reason": "deferred: upstream 084e6f3 table group rows deferred past 0.4.0"
     },
     "cui_table_reveal_row": {
       "category": "data",
@@ -16237,6 +16497,15 @@
       },
       "titan": ["cui.overlay.tooltip"]
     },
+    "cui_touch_claim": {
+      "class": "hand",
+      "kind": "hand",
+      "module": "cui",
+      "paths": {
+        "browser": ["cui.Context:claim_touch"],
+        "native": ["cui.Context:claim_touch"]
+      }
+    },
     "cui_touch_count": {
       "class": "hand",
       "kind": "hand",
@@ -16273,6 +16542,15 @@
         "native": ["cui.Context:touch_pressed"]
       }
     },
+    "cui_touch_region": {
+      "class": "hand",
+      "kind": "hand",
+      "module": "cui.draw",
+      "paths": {
+        "browser": ["cui.draw.DrawList:touch_region"],
+        "native": ["cui.draw.DrawList:touch_region"]
+      }
+    },
     "cui_touch_released": {
       "class": "hand",
       "kind": "hand",
@@ -16281,6 +16559,11 @@
         "browser": ["cui.Context:touch_released"],
         "native": ["cui.Context:touch_released"]
       }
+    },
+    "cui_touch_tapped_edit": {
+      "class": "private",
+      "kind": "private",
+      "module": "cui"
     },
     "cui_tour": {
       "category": "overlays",

@@ -563,6 +563,7 @@ await run("BW-12:touch-and-pinch", async open => {
   const field = rectOf(await page.waitOutput(/field=([\d,]+)/));
   const button = rectOf(await page.waitOutput(/button=([\d,]+)/));
   const sw = rectOf(await page.waitOutput(/switch=([\d,]+)/));
+  const pad = rectOf(await page.waitOutput(/pad=([\d,]+)/));
   const touchTap = async (x, y) => {
     await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
     await sleep(30);
@@ -585,20 +586,22 @@ await run("BW-12:touch-and-pinch", async open => {
   await sleep(150);
   const activeAfterBlur = await page.eval("document.activeElement?.tagName || ''");
   assert(activeAfterBlur !== "TEXTAREA", `touch tap outside text field left textarea focused (${activeAfterBlur})`);
-  // Two-finger pinch spread: zoom in (>0) with zero extra clicks on button.
+  // Two-finger pinch starting on button must NOT fire a stray click.
   await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: button.cx, y: button.cy, id: 10 }] });
   await sleep(20);
   await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: button.cx, y: button.cy, id: 10 }, { x: button.cx + 60, y: button.cy + 40, id: 11 }] });
   await sleep(20);
-  await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: button.cx - 30, y: button.cy - 20, id: 10 }, { x: button.cx + 120, y: button.cy + 80, id: 11 }] });
-  await sleep(20);
-  await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [{ x: button.cx + 120, y: button.cy + 80, id: 11 }] });
-  await sleep(20);
+  await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await sleep(120);
+  assert(!(await out(page)).includes("clicks=3"), "pinch starting on button fired a stray click");
+  // Two-finger pinch spread on wheel_region pad drives draw.wheel_take (>0).
+  await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: pad.cx - 25, y: pad.cy, id: 12 }, { x: pad.cx + 25, y: pad.cy, id: 13 }] });
+  await sleep(25);
+  await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: pad.cx - 80, y: pad.cy, id: 12 }, { x: pad.cx + 80, y: pad.cy, id: 13 }] });
+  await sleep(25);
   await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   const m = await page.waitOutput(/scroll=0\.00,(\d+\.\d+)/);
   assert(Number(m[1]) > 1.0, `expected positive pinch zoom delta, got ${m[1]}`);
-  await sleep(150);
-  assert(!(await out(page)).includes("clicks=3"), "pinch starting on button fired a stray click");
   return `touch clicks + switch ok (no textarea focus), field focus+blur ok, pinch scroll=+${m[1]} (0 stray clicks)`;
 });
 
@@ -958,6 +961,128 @@ await run("BW-14:dual-mode-headless", async () => {
       await page.close();
     }
   });
+});
+
+// 0.4.0 mobile touch-scroll + inertia, slider directional lock, >= 44 pt touch density,
+// raw 2-finger touch_region (coalesce="none"), pen/palm isolation, coarse pointer,
+// live safe_area ResizeObserver flip, has_glyph, and beforeunload close interception.
+await run("BW-15:mobile-touch-and-viewport", async open => {
+  const page = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PAGE], mount: "page", container: "viewport", args: ["mobile"] }, { width: 390, height: 700 });
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 699, deviceScaleFactor: 2, mobile: true });
+  await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  await page.waitOutput(/meta=coarse:1,safe:0,0,0,0,glyphs:0,1/);
+  const dfield = rectOf(await page.waitOutput(/dfield=([\d,]+)/));
+  const dslider = rectOf(await page.waitOutput(/dslider=([\d,]+)/));
+  const ditem1 = rectOf(await page.waitOutput(/ditem1=([\d,]+)/));
+  const rawpad = rectOf(await page.waitOutput(/rawpad=([\d,]+)/));
+  const ibtn = rectOf(await page.waitOutput(/intercept_btn=([\d,]+)/));
+  const qbtn = rectOf(await page.waitOutput(/quit_btn=([\d,]+)/));
+  assert(ditem1.h >= 44 && dslider.h >= 44, `DENSITY_TOUCH target height < 44: item=${ditem1.h}, slider=${dslider.h}`);
+
+  // Live safe_area ResizeObserver update + 180 deg landscape flip via real CSS env(safe-area-inset-*)
+  // driven by CDP Emulation.setSafeAreaInsetsOverride (requires viewport-fit=cover in page.html).
+  await page.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, right: 0, bottom: 21, left: 47 } });
+  await page.waitOutput(/meta=coarse:1,safe:0,0,21,47,glyphs:0,1/);
+  await page.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, right: 47, bottom: 21, left: 0 } });
+  await page.waitOutput(/meta=coarse:1,safe:0,47,21,0,glyphs:0,1/);
+  await page.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, right: 0, bottom: 0, left: 0 } });
+  await sleep(50);
+
+  // Vertical swipe starting on the text field inside the scroll drawer scrolls with inertia,
+  // zero textarea focus (checked AFTER sync_touch_keyboard runs), zero child clicks, zero slider drift.
+  const yBefore = ditem1.y;
+  await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: dfield.cx, y: dfield.cy, id: 1 }] });
+  await sleep(16);
+  for (let step = 1; step <= 6; step++) {
+    await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: dfield.cx, y: dfield.cy - step * 22, id: 1 }] });
+    await sleep(16);
+  }
+  await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await sleep(220);
+  const activeAfterScroll = await page.eval("document.activeElement?.tagName || ''");
+  assert(activeAfterScroll !== "TEXTAREA", `touch scroll over input focused textarea (${activeAfterScroll})`);
+  const allY = [...(await out(page)).matchAll(/item1_y=(-?\d+)/g)].map(m => Number(m[1]));
+  assert(allY.length >= 2 && allY[allY.length - 1] < yBefore - 80, `drawer did not touch-scroll: before=${yBefore}, trace=${allY.join(",")}`);
+  assert(!(await out(page)).includes("item_clicks="), "touch-scroll fired a stray item click");
+  assert(!(await out(page)).includes("sval="), "touch-scroll mutated slider value");
+
+  // Scroll back near top so slider is visible, then horizontal drag mutates slider without opening keyboard.
+  await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: dfield.cx, y: dfield.cy + 40, id: 2 }] });
+  await sleep(16);
+  for (let step = 1; step <= 8; step++) {
+    await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: dfield.cx, y: dfield.cy + 40 + step * 35, id: 2 }] });
+    await sleep(16);
+  }
+  await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await sleep(300);
+  const slRects = [...(await out(page)).matchAll(/dslider=([\d,]+)/g)];
+  const slNow = rectOf(slRects[slRects.length - 1]);
+  await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: slNow.x + slNow.w * 0.25, y: slNow.cy, id: 3 }] });
+  await sleep(20);
+  await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: slNow.x + slNow.w * 0.75, y: slNow.cy, id: 3 }] });
+  await sleep(20);
+  await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  const sm = await page.waitOutput(/sval=([\d.]+)/);
+  assert(Number(sm[1]) > 50.0, `horizontal slider drag did not raise value: ${sm[1]}`);
+
+  // Raw 2-finger touch inside touch_region updates BOTH finger coordinates simultaneously (coalesce="none")
+  // and emits zero synthetic pinch-to-wheel.
+  const x1a = Math.round(rawpad.cx - 30), x2a = Math.round(rawpad.cx + 30), ry = Math.round(rawpad.cy);
+  await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: x1a, y: ry, id: 20 }, { x: x2a, y: ry, id: 21 }] });
+  await sleep(25);
+  await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x1a - 45, y: ry, id: 20 }, { x: x2a + 45, y: ry, id: 21 }] });
+  await sleep(25);
+  await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  const rtm = await page.waitOutput(new RegExp(`rawtouch=n:2,p1:${x1a - 45},${ry},p2:${x2a + 45},${ry}`));
+  assert(rtm, "raw 2-finger simultaneous move did not preserve both slots");
+  await sleep(80);
+  assert(!(await out(page)).includes("rawwheel="), "touch_region leaked synthetic pinch-to-wheel");
+
+  // Pen/palm isolation: pen down sets POINTER_PEN without focusing textarea; simultaneous palm touch
+  // does not release the pen stroke.
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerdown", { clientX: ${rawpad.cx}, clientY: ${rawpad.cy}, button: 0, buttons: 1, pointerId: 77, pointerType: "pen", bubbles: true })); true`);
+  await page.waitOutput(/pad_down=1,pk=2/);
+  assert((await page.eval("document.activeElement?.tagName || ''")) !== "TEXTAREA", "pen down focused textarea");
+  await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: rawpad.cx + 40, y: rawpad.cy + 20, id: 30 }] });
+  await sleep(30);
+  await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await sleep(30);
+  assert(!(await out(page)).includes("pad_down=0,pk=2"), "palm touch released active pen stroke");
+  await page.eval(`document.querySelector('#container canvas').dispatchEvent(new PointerEvent("pointerup", { clientX: ${rawpad.cx}, clientY: ${rawpad.cy}, button: 0, buttons: 0, pointerId: 77, pointerType: "pen", bubbles: true })); true`);
+  await page.waitOutput(/pad_down=0,pk=2/);
+
+  // Close interception attaches/detaches window beforeunload listener; close_requested() stays false.
+  await page.click(ibtn.cx, ibtn.cy);
+  await page.waitOutput(/intercept=1,req=0/);
+  const buOn = (await page.listenersOf("window")).filter(l => l === "beforeunload").length;
+  assert(buOn >= 1, `expected beforeunload listener when intercept=true, got ${buOn}`);
+  const prevOn = await page.eval("(() => { const ev = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; })()");
+  assert(prevOn === true, `expected beforeunload defaultPrevented=true when intercept=true, got ${prevOn}`);
+  await page.click(ibtn.cx, ibtn.cy);
+  await page.waitOutput(/intercept=0,req=0/);
+  const buOff = (await page.listenersOf("window")).filter(l => l === "beforeunload").length;
+  assert(buOff === 0, `expected 0 beforeunload listeners when intercept=false, got ${buOff}`);
+  const prevOff = await page.eval("(() => { const ev = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; })()");
+  assert(prevOff === false, `expected beforeunload defaultPrevented=false when intercept=false, got ${prevOff}`);
+
+  // Re-arm close interception, then call App:quit(): quit() must detach beforeunload cleanly.
+  await page.click(ibtn.cx, ibtn.cy);
+  await page.waitOutput(/intercept=1,req=0[\s\S]*intercept=0,req=0[\s\S]*intercept=1,req=0/);
+  assert((await page.listenersOf("window")).filter(l => l === "beforeunload").length >= 1, "re-arming intercept did not attach beforeunload");
+  await page.click(qbtn.cx, qbtn.cy);
+  await page.waitOutput(/quit_called=1/);
+  await sleep(60);
+  const buQuit = (await page.listenersOf("window")).filter(l => l === "beforeunload").length;
+  assert(buQuit === 0, `expected 0 beforeunload listeners after App:quit(), got ${buQuit}`);
+  const prevQuit = await page.eval("(() => { const ev = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; })()");
+  assert(prevQuit === false, `expected beforeunload defaultPrevented=false after App:quit(), got ${prevQuit}`);
+
+  // Confined PANEL mount degrades cleanly to desktop defaults (coarse=0, safe=0,0,0,0).
+  const panel = await open({ image: image("bw-probe"), modules: [BASE, WEBGL, PANEL], mount: "panel", args: ["mobile"] }, { width: 390, height: 700 });
+  await panel.waitOutput(/meta=coarse:0,safe:0,0,0,0,glyphs:0,1/);
+  await panel.close();
+
+  return `coarse+safe_area flip ok (real env), touch-scroll+inertia ok (0 kb/clicks), slider=${sm[1]}, raw 2-finger ok (0 wheel), pen+palm ok, beforeunload ${buOn}->${buOff}->quit:${buQuit}, panel=0`;
 });
 
 await glCases({ run, image, mod, shots, sleep, assert, out, rectOf, colorCount, pixel, url });

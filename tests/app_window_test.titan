@@ -597,3 +597,20 @@ function test_uncaught_cui_error_formats_via_tostring(_: test.Context)
   test.assert(strings.find(out, "error object is a userdata value", 1, true) == nil,
     "uncaught cui.Error fell back to raw userdata message:\n" .. out)
 end
+
+function test_viewport_metadata_and_close_interception(_: test.Context)
+  const window = create_app("meta040")
+  settle(window, 2, label_body)
+  test.assert(not window:has_coarse_pointer(), "desktop backend reports non-coarse pointer")
+  const sa = window:safe_area()
+  test.assert(sa.top == 0.0 and sa.right == 0.0 and sa.bottom == 0.0 and sa.left == 0.0,
+    "desktop backend reports zero safe-area insets")
+  window:set_intercept_close(true)
+  test.assert(not window:close_requested(), "no close requested initially")
+  window:set_intercept_close(false)
+  window:close()
+  off.expect_error("app.closed", function () window:has_coarse_pointer() end)
+  off.expect_error("app.closed", function () window:safe_area() end)
+  off.expect_error("app.closed", function () window:set_intercept_close(true) end)
+  off.expect_error("app.closed", function () window:close_requested() end)
+end

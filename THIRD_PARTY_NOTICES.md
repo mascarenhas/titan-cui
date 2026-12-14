@@ -2,13 +2,13 @@
 
 titan-cui is MIT licensed (`LICENSE`). Every `cui` provider it builds
 (`cui.so`, `cui.a`, `cui.dll`) statically embeds CUI, which is vendored in
-`vendor/cui/` with the patches listed in `vendor/cui/VENDOR.md`, and CUI's own
-bundled third-party works listed below. Their licenses apply to those parts;
-distribute these notices with binaries that contain the `cui` provider.
+`vendor/cui/` from our `mascarenhas/CUI` fork (see `vendor/cui/VENDOR.md`), and
+CUI's own bundled third-party works listed below. Their licenses apply to those
+parts; distribute these notices with binaries that contain the `cui` provider.
 
 ## CUI
 
-- Upstream: https://github.com/yappologistic/CUI (version 1.5.0, commit `094e16c2`)
+- Upstream: https://github.com/mascarenhas/CUI (commit `0f730c64`, fork of https://github.com/yappologistic/CUI `084e6f3`)
 - Location: `vendor/cui/`
 - License: MIT, reproduced below and in `vendor/cui/LICENSE`
 

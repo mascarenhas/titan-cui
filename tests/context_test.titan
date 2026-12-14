@@ -2,6 +2,8 @@
 
 local cui = import "cui"
 local controls = import "cui.controls"
+local draw = import "cui.draw"
+local inputs = import "cui.inputs"
 local layout = import "cui.layout"
 local theme = import "cui.theme"
 local strings = import "string"
@@ -191,4 +193,126 @@ function test_error_tostring_and_format(_: test.Context)
   const text = strings.tostring(caught)
   test.assert(text == (caught as cui.Error):text() and text == "context.closed: Context:begin_frame on a closed Context",
     "tostring(raised cui.Error): " .. text)
+end
+
+function test_touch_scroll_slider_lock_and_touch_region(_: test.Context)
+  const ui = off.context(360, 420)
+  defer ui:close()
+  theme.set_reduced_motion(ui, false)
+  const buf = cui.TextBuffer(nil, 256)
+  local slider_v = 23.1
+  local slider_changed = false
+  local item_clicks = 0
+  local field_r = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  local slider_r = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  local first_item_y = 0.0
+  local canvas_r = cui.Rect(0.0, 0.0, 0.0, 0.0)
+  local raw_wheel_hits = 0
+  local raw_two_finger_seen = false
+  local claim_next = false
+  local yield_flag = false
+  const raw_wheel_id = 0x551234
+
+  const build = function (u: cui.Context)
+    layout.column { ui = u, width = cui.FILL, height = cui.FILL, pad = 8.0, gap = 8.0, body = function ()
+      layout.scroll { ui = u, id = "tscroll", width = cui.FILL, height = cui.px(200.0), pad = 8.0, gap = 8.0,
+        body = function ()
+          inputs.input { ui = u, id = "tf", buffer = buf, placeholder = "Name" }
+          field_r = u:last_rect()
+          const ch, nv = controls.slider { ui = u, label = "Touch Slider", value = slider_v, min = 0.0, max = 100.0 }
+          if ch then slider_changed = true; slider_v = nv end
+          slider_r = u:last_rect()
+          for i = 1, 14 do
+            if controls.button { ui = u, label = "Row " .. i } then item_clicks = item_clicks + 1 end
+            if i == 1 then first_item_y = u:last_rect().y end
+          end
+        end }
+      draw.canvas(u, "rawc", cui.FILL, cui.px(160.0), function (d: draw.DrawList, w: float, h: float)
+        d:touch_region(0.0, 0.0, w, h, yield_flag)
+        d:wheel_region(raw_wheel_id, 0.0, 0.0, w, h)
+      end)
+      canvas_r = u:last_rect()
+      if u:touch_count() >= 2 then raw_two_finger_seen = true end
+      if draw.wheel_take(u, raw_wheel_id) ~= nil then raw_wheel_hits = raw_wheel_hits + 1 end
+      if claim_next then
+        claim_next = false
+        u:claim_touch()
+      end
+    end }
+  end
+
+  ui:frame(build, 1.0 / 60.0)
+  ui:frame(build, 1.0 / 60.0)
+  const y0 = first_item_y
+  test.assert(not slider_changed and slider_v == 23.1, "slider zero-drift initially")
+  test.assert(ui:last_pointer_kind() == cui.POINTER_MOUSE, "starts mouse pointer kind")
+
+  -- Vertical swipe starting on the text field scrolls without focusing the field or clicking.
+  const fx = field_r.x + field_r.w * 0.5
+  const fy = field_r.y + field_r.h * 0.5
+  ui:input_touch(1, true, fx, fy)
+  ui:frame(build, 1.0 / 60.0)
+  test.assert(ui:last_pointer_kind() == cui.POINTER_TOUCH, "touch sets POINTER_TOUCH")
+  test.assert(not ui:wants_keyboard(), "touch down inside scroll does not focus input")
+  for step = 1, 6 do
+    ui:input_touch_move(1, fx, fy - step * 18.0)
+    ui:frame(build, 1.0 / 60.0)
+  end
+  ui:input_touch(1, false, fx, fy - 108.0)
+  ui:frame(build, 1.0 / 60.0)
+  const y_after_drag = first_item_y
+  test.assert(y0 - y_after_drag > 70.0, "vertical touch swipe scrolled drawer")
+  test.assert(not ui:wants_keyboard(), "vertical touch swipe never focused input")
+  test.assert(item_clicks == 0, "vertical touch swipe did not click child")
+  for _ = 1, 10 do ui:frame(build, 1.0 / 60.0) end
+  test.assert(first_item_y < y_after_drag - 15.0, "inertia continued scrolling after release")
+
+  -- Scroll back to top and verify horizontal slider directional lock.
+  layout.scroll_to(ui, "tscroll", 0.0, 0.0)
+  for _ = 1, 45 do ui:frame(build, 1.0 / 60.0) end
+  const sx = slider_r.x + slider_r.w * 0.3
+  const sy = slider_r.y + slider_r.h * 0.5
+  ui:input_touch(1, true, sx, sy)
+  ui:frame(build, 1.0 / 60.0)
+  ui:input_touch_move(1, sx + 50.0, sy)
+  ui:frame(build, 1.0 / 60.0)
+  ui:input_touch(1, false, sx + 50.0, sy)
+  ui:frame(build, 1.0 / 60.0)
+  test.assert(slider_changed and slider_v > 30.0, "horizontal drag on slider mutated value")
+
+  -- Raw 2-finger touch inside touch_region suppresses synthetic pinch-to-wheel.
+  const cx = canvas_r.x + canvas_r.w * 0.5
+  const cy = canvas_r.y + canvas_r.h * 0.5
+  ui:input_touch(1, true, cx - 20.0, cy)
+  ui:input_touch(2, true, cx + 20.0, cy)
+  ui:frame(build, 1.0 / 60.0)
+  ui:input_touch_move(1, cx - 60.0, cy)
+  ui:input_touch_move(2, cx + 60.0, cy)
+  ui:frame(build, 1.0 / 60.0)
+  ui:input_touch_cancel(1)
+  ui:input_touch_cancel(2)
+  ui:frame(build, 1.0 / 60.0)
+  test.assert(raw_two_finger_seen, "raw touch_count reached 2 inside touch_region")
+  test.assert(raw_wheel_hits == 0, "touch_region suppressed synthetic pinch-to-wheel")
+
+  -- Pointer kind sticky across mouse-API events for pen strokes.
+  ui:input_pointer_kind(cui.POINTER_PEN)
+  ui:input_mouse_move(10.0, 10.0)
+  ui:frame(build, 1.0 / 60.0)
+  test.assert(ui:last_pointer_kind() == cui.POINTER_PEN, "pen pointer kind persists across mouse move")
+  ui:input_pointer_kind(cui.POINTER_MOUSE)
+  ui:input_mouse_move(12.0, 10.0)
+  ui:frame(build, 1.0 / 60.0)
+  test.assert(ui:last_pointer_kind() == cui.POINTER_MOUSE, "mouse pointer kind restores")
+
+  -- Raw-only toggle and claim_touch smoke.
+  yield_flag = true
+  ui:frame(build, 1.0 / 60.0)
+  claim_next = true
+  ui:input_touch(1, true, cx, cy)
+  ui:frame(build, 1.0 / 60.0)
+  ui:input_touch(1, false, cx, cy)
+  ui:frame(build, 1.0 / 60.0)
+  ui:set_touch_gestures(false)
+  ui:set_touch_gestures(true)
 end

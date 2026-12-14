@@ -28,6 +28,10 @@ declare interface Element {
 
 declare interface Document {
   /**
+   * @titan-caps domObserve domPrevent
+   */
+  readonly defaultView: Window | null;
+  /**
    * @titan-rename create_canvas
    * @titan-caps domObserve domPrevent
    */
@@ -37,8 +41,23 @@ declare interface Document {
    * @titan-caps domObserve domPrevent
    */
   createElement(tagName: "textarea"): HTMLTextAreaElement;
+  /**
+   * @titan-rename create_div
+   * @titan-caps domObserve domPrevent
+   */
+  createElement(tagName: "div"): HTMLDivElement;
 }
 
-// Drawing and event members of both elements come from the base module.
+declare interface MediaQueryList {
+  readonly matches: boolean;
+}
+
+declare interface Window {
+  /** @titan-own */
+  matchMedia(query: string): MediaQueryList;
+}
+
+// Drawing and event members of these elements come from the base module.
 declare interface HTMLCanvasElement {}
 declare interface HTMLTextAreaElement {}
+declare interface HTMLDivElement {}
