@@ -68,6 +68,7 @@ local record Hold
   local const requests: {browser.BrowserRequest}
   local raf: browser.BrowserRequest?
   local clip: browser.BrowserRequest?
+  local beforeunload: browser.BrowserRequest?
   local const token: async.ResumeToken
   local reaper: async.Task<|integer, value|>?
   local unlisten: (function())?
@@ -97,6 +98,17 @@ record App
   local textarea_style: browser.BrowserHandle?
   local container: browser.BrowserHandle?
   local clipboard: browser.BrowserHandle?
+  local win: browser.BrowserHandle?
+  local coarse_mql: browser.BrowserHandle?
+  local probe_tl: browser.BrowserHandle?
+  local probe_br: browser.BrowserHandle?
+  local probe_tl_style: browser.BrowserHandle?
+  local probe_br_style: browser.BrowserHandle?
+  local safe_top: float
+  local safe_right: float
+  local safe_bottom: float
+  local safe_left: float
+  local prev_wants_kb: boolean
   local created: boolean
   local pinned_w: boolean
   local pinned_h: boolean
@@ -214,6 +226,9 @@ local function close_hold(hold: Hold)
   const clip? = hold.clip
   hold.clip = nil
   close_request(clip)
+  const bu? = hold.beforeunload
+  hold.beforeunload = nil
+  close_request(bu)
   const reqs = hold.requests
   for i = #reqs, 1, -1 do
     close_request(reqs[i])
@@ -348,6 +363,8 @@ local function retire_app(app: App)
   if app.created then
     const canvas? = app.canvas
     const textarea? = app.textarea
+    const probe_tl? = app.probe_tl
+    const probe_br? = app.probe_br
     if canvas ~= nil then
       canvas:invoke("remove")
     catch
@@ -356,10 +373,24 @@ local function retire_app(app: App)
       textarea:invoke("remove")
     catch
     end
+    if probe_tl ~= nil then
+      probe_tl:invoke("remove")
+    catch
+    end
+    if probe_br ~= nil then
+      probe_br:invoke("remove")
+    catch
+    end
   end
   close_handle(app.glctx)
   close_handle(app.canvas_style)
   close_handle(app.textarea_style)
+  close_handle(app.probe_tl_style)
+  close_handle(app.probe_br_style)
+  close_handle(app.probe_tl)
+  close_handle(app.probe_br)
+  close_handle(app.coarse_mql)
+  close_handle(app.win)
   close_handle(app.canvas)
   close_handle(app.textarea)
   close_handle(app.container)
@@ -367,6 +398,12 @@ local function retire_app(app: App)
   app.glctx = nil
   app.canvas_style = nil
   app.textarea_style = nil
+  app.probe_tl_style = nil
+  app.probe_br_style = nil
+  app.probe_tl = nil
+  app.probe_br = nil
+  app.coarse_mql = nil
+  app.win = nil
   app.canvas = nil
   app.textarea = nil
   app.container = nil
@@ -744,7 +781,102 @@ local function element_from(v: BV, what: string): browser.BrowserHandle
   raise cui.Error { operation = "app.create", message = "could not create the " .. what }
 end
 
--- Page profile: the App creates its canvas and textarea in `container`.
+-- Leaf catch helpers for optional 0.4.0 page grants: keep older copied bindings
+-- degrading cleanly and avoid LLVM Wasm SJLJ overhead inside larger functions.
+local function try_default_view(doc: browser.BrowserHandle): browser.BrowserHandle?
+  return handle_result(doc:get("defaultView"))
+catch
+  return nil
+end
+
+local function try_match_media(win: browser.BrowserHandle, query: string): browser.BrowserHandle?
+  return handle_result(win:invoke("matchMedia", BV.is_string(query)))
+catch
+  return nil
+end
+
+local function try_media_matches(mql: browser.BrowserHandle): boolean
+  case mql:get("matches")
+  when is_boolean(b) then return b
+  else
+  end
+  return false
+catch
+  return false
+end
+
+local function try_create_div(doc: browser.BrowserHandle): browser.BrowserHandle?
+  return handle_result(doc:invoke("createElement", BV.is_string("div")))
+catch
+  return nil
+end
+
+local function try_listen_resize(el: browser.BrowserHandle, cb: function(float, float, float, float, float): (),
+                                 on_err: function(string, browser.BrowserHandle, boolean): ()): browser.BrowserRequest?
+  return browser.listen_resize(el, cb, on_err, "content-box")
+catch
+  return nil
+end
+
+local function try_listen_beforeunload(win: browser.BrowserHandle, link: Link): browser.BrowserRequest?
+  const specs = { browser.DomEventSpec { type = "beforeunload", passive = false, prevent_default = true } }
+  return browser.listen_dom_events(win, specs,
+    function(...: BV): BV return BV.is_nil() end,
+    on_listener_error(link),
+    browser.DomEventConfig { max_queue = 8, signal = nil })
+catch
+  return nil
+end
+
+local function try_focus_textarea(textarea: browser.BrowserHandle)
+  textarea:invoke("focus", BV.is_options(browser.BrowserOptions():set_boolean("preventScroll", true)))
+catch
+end
+
+local function try_blur_textarea(textarea: browser.BrowserHandle)
+  textarea:invoke("blur")
+catch
+end
+
+local function style_safe_probe(div: browser.BrowserHandle, width_css: string, height_css: string): browser.BrowserHandle
+  const st = style_of(div)
+  set_style(st, "position", "fixed")
+  set_style(st, "left", "0px")
+  set_style(st, "top", "0px")
+  set_style(st, "width", width_css)
+  set_style(st, "height", height_css)
+  set_style(st, "visibility", "hidden")
+  set_style(st, "pointer-events", "none")
+  return st
+end
+
+local function on_safe_probe(link: Link, is_tl: boolean): function(float, float, float, float, float): ()
+  return function(cw: float, ch: float, _bw: float, _bh: float, _dpr: float)
+    const app? = link_app(link)
+    if app == nil then return end
+    local w = cw
+    local h = ch
+    if w < 0.0 or w ~= w then w = 0.0 end
+    if h < 0.0 or h ~= h then h = 0.0 end
+    if is_tl then
+      if w ~= app.safe_left or h ~= app.safe_top then
+        app.safe_left = w
+        app.safe_top = h
+        app.dirty = true
+        app:wake()
+      end
+    else
+      if w ~= app.safe_right or h ~= app.safe_bottom then
+        app.safe_right = w
+        app.safe_bottom = h
+        app.dirty = true
+        app:wake()
+      end
+    end
+  end
+end
+
+-- Page profile: the App creates its canvas, textarea, and safe-area probes in `container`.
 local function App:create_elements(container: browser.BrowserHandle)
   const doc? = handle_result(container:get("ownerDocument"))
   if doc == nil then raise cui.Error { operation = "app.create", message = "the mount element has no document" } end
@@ -756,6 +888,28 @@ local function App:create_elements(container: browser.BrowserHandle)
   self.created = true
   container:invoke("appendChild", BV.is_handle(canvas))
   container:invoke("appendChild", BV.is_handle(textarea))
+  const win? = try_default_view(doc)
+  if win ~= nil then
+    self.win = win
+    self.coarse_mql = try_match_media(win, "(pointer: coarse)")
+  end
+  const ptl? = try_create_div(doc)
+  const pbr? = try_create_div(doc)
+  if ptl ~= nil and pbr ~= nil then
+    self.probe_tl = ptl
+    self.probe_br = pbr
+    self.probe_tl_style = style_safe_probe(ptl, "env(safe-area-inset-left, 0px)", "env(safe-area-inset-top, 0px)")
+    self.probe_br_style = style_safe_probe(pbr, "env(safe-area-inset-right, 0px)", "env(safe-area-inset-bottom, 0px)")
+    container:invoke("appendChild", BV.is_handle(ptl))
+    container:invoke("appendChild", BV.is_handle(pbr))
+    const r1? = try_listen_resize(ptl, on_safe_probe(self.link, true), on_request_error(self.link))
+    if r1 ~= nil then self.hold.requests[#self.hold.requests + 1] = r1 end
+    const r2? = try_listen_resize(pbr, on_safe_probe(self.link, false), on_request_error(self.link))
+    if r2 ~= nil then self.hold.requests[#self.hold.requests + 1] = r2 end
+  else
+    close_handle(ptl)
+    close_handle(pbr)
+  end
 end
 
 local function App:style_elements(canvas: browser.BrowserHandle, page: boolean)
@@ -889,7 +1043,8 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
   const ctx = cui.new_context(false)
   const platform: owned *cui_web_platform = foreign cui_web_platform.new()
   const owner? = current_task()
-  const hold = Hold { requests = {}, raf = nil, clip = nil, token = async.ResumeToken { source = "cui.app reaper" },
+  const hold = Hold { requests = {}, raf = nil, clip = nil, beforeunload = nil,
+                      token = async.ResumeToken { source = "cui.app reaper" },
                       reaper = nil, unlisten = nil, parked = false, abandoned = false, closed = false }
   const app = App {
     raw = nil, ctx = ctx, phase = PHASE_CLOSED, owner = owner,
@@ -898,6 +1053,8 @@ function create(title: string?, width: integer?, height: integer?, min_width: in
     input = cui.input_queue_new(), overlay = overlay, continuous = continuous,
     fallback_w = width or DEFAULT_WIDTH, fallback_h = height or DEFAULT_HEIGHT,
     canvas = nil, textarea = nil, canvas_style = nil, textarea_style = nil, container = nil, clipboard = nil,
+    win = nil, coarse_mql = nil, probe_tl = nil, probe_br = nil, probe_tl_style = nil, probe_br_style = nil,
+    safe_top = 0.0, safe_right = 0.0, safe_bottom = 0.0, safe_left = 0.0, prev_wants_kb = false,
     created = false, pinned_w = false, pinned_h = false, gl = nil, glctx = nil, soft = nil,
     hold = hold, raf_gen = 0, tick = false, helper = nil, helper_gen = 0, helper_deadline = -1, deadline_ns = -1,
     wake_secs = -1.0, replan = false, css_w = 0.0, css_h = 0.0, dpr = 1.0, view_w = 0.0, view_h = 0.0,
@@ -997,16 +1154,17 @@ end
 -- Frame loop (design §7.7, addendum §5) -----------------------------------------
 
 local function sync_touch_keyboard(app: App)
-  const textarea? = app.textarea
-  if textarea == nil or not app.input:is_touch() then return end
   const wants_kb = ffi.cui_wants_keyboard(app.raw)
-  const tapped = app.input:take_touch_tap()
-  if wants_kb and tapped then
-    textarea:invoke("focus", BV.is_options(browser.BrowserOptions():set_boolean("preventScroll", true)))
-  catch
+  const prev = app.prev_wants_kb
+  app.prev_wants_kb = wants_kb
+  const textarea? = app.textarea
+  if textarea == nil then return end
+  const kind = ffi.cui_last_pointer_kind(app.raw)
+  if kind ~= cui.POINTER_TOUCH and kind ~= cui.POINTER_PEN then return end
+  if wants_kb and (not prev or ffi.cui_touch_tapped_edit(app.raw)) then
+    try_focus_textarea(textarea)
   elseif not wants_kb and app.input:is_focused() and not app.input:any_held() then
-    textarea:invoke("blur")
-  catch
+    try_blur_textarea(textarea)
   end
 end
 
@@ -1392,6 +1550,44 @@ function App:file_dialog(kind: FileDialogKind?, title: string?, filter_name: str
                          default_name: string?): string?
   self:live("App:file_dialog")
   return nil
+end
+
+--- True when the viewport's primary pointer matches CSS `(pointer: coarse)` under a page
+-- mount; always false on confined panels (`cui-panel.bindings.mjs`).
+function App:has_coarse_pointer(): boolean
+  self:live("App:has_coarse_pointer")
+  const mql? = self.coarse_mql
+  if mql == nil then return false end
+  return try_media_matches(mql)
+end
+
+--- Viewport safe-area insets in logical points (updated live via ResizeObserver probes on
+-- page mounts; all zero on confined panels).
+function App:safe_area(): SafeArea
+  self:live("App:safe_area")
+  return SafeArea(self.safe_top, self.safe_right, self.safe_bottom, self.safe_left)
+end
+
+--- Register or unregister a `beforeunload` confirmation listener on `window` (page mounts).
+-- No-op on confined panels without a `window` grant.
+function App:set_intercept_close(intercept: boolean)
+  self:live("App:set_intercept_close")
+  if intercept then
+    if self.hold.beforeunload == nil then
+      const win? = self.win
+      if win ~= nil then self.hold.beforeunload = try_listen_beforeunload(win, self.link) end
+    end
+  else
+    const bu? = self.hold.beforeunload
+    self.hold.beforeunload = nil
+    close_request(bu)
+  end
+end
+
+--- Always false in the browser (the browser's own `beforeunload` dialog is the confirmation).
+function App:close_requested(): boolean
+  self:live("App:close_requested")
+  return false
 end
 
 --- Always false in the browser (opening windows from deferred events is not allowed).

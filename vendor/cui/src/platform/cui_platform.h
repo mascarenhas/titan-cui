@@ -28,6 +28,8 @@ struct cui_app {
     int sw_w, sw_h;
     bool software;
     bool running;
+    bool intercept_close;      /* cui_app_set_intercept_close: a close request sets close_requested */
+    bool close_requested;
     bool lost;                /* the window system's connection failed: nothing touches it again */
     bool in_frame;
     bool presented_once;
@@ -131,6 +133,7 @@ bool cui__plat_open_url(const char *url);
 void cui__app_set_applied_backdrop(cui_app *app, cui_window_backdrop role);
 void cui__app_render(cui_app *app);                   /* end frame (if open), render, present */
 void cui__app_live_frame(cui_app *app);               /* run one frame from inside a resize loop */
+void cui__app_request_close(cui_app *app);            /* the user asked to close the window */
 void cui__app_set_clipboard_cache(cui_app *app, const char *utf8);
 /* cui_platform_iface hooks of cui_title_bar, for backends that can drop the system's title bar */
 bool cui__app_window_frame(void *user, cui_window_frame *frame);

@@ -64,6 +64,7 @@ end
 local function attach(ui: Context, raw: foreign *cui_ctx)
   ui.raw = raw
   ui.state = STATE_IDLE
+  ffi.cui_set_touch_gestures(raw, true)
 end
 
 --- Bind a borrowed context to its owner (traced edge: keeps the owner alive while the context is reachable).
@@ -523,6 +524,36 @@ end
 -- @param finger Touch slot, 1..10.
 function Context:input_touch_cancel(finger: integer)
   self:inject("Context:input_touch_cancel", INPUT_KIND_TOUCH_CANCEL, 0.0, 0.0, finger - 1, 0, false, nil)
+end
+
+--- Report the pointer kind carried by following mouse-API events (`cui.POINTER_MOUSE`,
+-- `cui.POINTER_TOUCH`, `cui.POINTER_PEN`); used by the browser presenter and offscreen tests.
+-- @cui_origin include/cui/cui.h::cui_input_pointer_kind
+function Context:input_pointer_kind(kind: PointerKind)
+  self:inject("Context:input_pointer_kind", INPUT_KIND_POINTER_KIND, 0.0, 0.0, kind, 0, false, nil)
+end
+
+--- Kind of the most recent pointer input (`cui.POINTER_MOUSE`, `cui.POINTER_TOUCH`, `cui.POINTER_PEN`).
+-- @cui_origin include/cui/cui.h::cui_last_pointer_kind
+function Context:last_pointer_kind(): PointerKind
+  return ffi.cui_last_pointer_kind(raw_live(self))
+end
+
+--- Enable or disable CUI's built-in touch-gesture recognizer (touch-scroll, inertia,
+-- slop deferral, pinch-to-wheel fallback). Enabled by default on `titan-cui` Contexts and
+-- Apps. Disabling it puts touch input in raw-only mode (for offscreen tests or custom
+-- backends that feed mouse emulation alongside raw touches; do not disable on browser Apps).
+-- @cui_origin include/cui/cui.h::cui_set_touch_gestures
+function Context:set_touch_gestures(enabled: boolean)
+  ffi.cui_set_touch_gestures(raw_live(self), enabled)
+end
+
+--- Claim the active pending single-finger touch gesture (for example a handle inside a
+-- `touch_region(..., true)` canvas) so an enclosing scroll area will not steal it.
+-- Latches a claim promoted at the start of the next frame before hit-testing.
+-- @cui_origin include/cui/cui.h::cui_touch_claim
+function Context:claim_touch()
+  ffi.cui_touch_claim(raw_live(self))
 end
 
 --- Install (or with nil remove) a hook that sees every input before CUI does.

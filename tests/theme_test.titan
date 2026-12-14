@@ -2,6 +2,7 @@
 
 local cui = import "cui.titan"
 local controls = import "cui.controls"
+local math = import "math"
 local theme = import "cui.theme"
 local test = import "test"
 local off = import "support.offscreen"
@@ -73,4 +74,83 @@ function test_measure_text(_: test.Context)
   const bigger = theme.measure_text(ui, "Hello, CUI", 26.0)
   test.assert(bigger.width > m.width, "larger size measures wider")
   test.assert(theme.load_font(ui, "not a font") == nil, "invalid font bytes return nil")
+end
+
+function test_density_and_control_height_persistence(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  theme.set_reduced_motion(ui, true)
+  test.assert(theme.density(ui) == cui.DENSITY_DEFAULT, "starts in default density")
+  theme.set_density(ui, cui.DENSITY_TOUCH)
+  test.assert(theme.density(ui) == cui.DENSITY_TOUCH, "density switches to touch")
+  local btn_h = 0.0
+  local lg_h = 0.0
+  local sld_h = 0.0
+  local chk_h = 0.0
+  const val = 23.1
+  local checked = false
+  for _ = 1, 2 do
+    ui:frame(function (u: cui.Context)
+      controls.button { ui = u, label = "Touch MD", size = cui.SIZE_MD }
+      btn_h = u:last_rect().h
+      controls.button { ui = u, label = "Touch LG", size = cui.SIZE_LG }
+      lg_h = u:last_rect().h
+      const changed, v = controls.slider { ui = u, label = "Touch Slider", value = val, min = 0.0, max = 100.0 }
+      test.assert(not changed and math.abs(v - 23.1) < 1e-4, "slider zero-drift on untouched frame")
+      sld_h = u:last_rect().h
+      const _, c = controls.checkbox(u, "Touch Check", checked)
+      checked = c
+      chk_h = u:last_rect().h
+    end)
+  end
+  test.assert(btn_h >= 44.0, "touch MD button >= 44 pt")
+  test.assert(lg_h >= 48.0, "touch LG button >= 48 pt")
+  test.assert(sld_h >= 44.0, "touch slider >= 44 pt")
+  test.assert(chk_h >= 44.0, "touch checkbox >= 44 pt")
+
+  -- Theme:set_control_height persists across mode and accent transitions.
+  theme.set_density(ui, cui.DENSITY_DEFAULT)
+  const t = theme.get(ui)
+  t:set_control_height(cui.SIZE_SM, 34.0)
+  t:set_control_height(cui.SIZE_MD, 42.0)
+  t:set_control_height(cui.SIZE_LG, 54.0)
+  theme.set_mode(ui, cui.THEME_DARK)
+  off.frames(ui, 4, function (u: cui.Context) controls.label(u, "dark") end)
+  theme.set_accent(ui, cui.ACCENT_CORAL)
+  off.frames(ui, 4, function (u: cui.Context) controls.label(u, "coral") end)
+  test.assert(t:control_height(cui.SIZE_SM) == 34.0, "custom SM height survives mode+accent")
+  test.assert(t:control_height(cui.SIZE_MD) == 42.0, "custom MD height survives mode+accent")
+  test.assert(t:control_height(cui.SIZE_LG) == 54.0, "custom LG height survives mode+accent")
+end
+
+function test_has_glyph_and_notdef_tofu(_: test.Context)
+  const ui = off.context(160, 80)
+  defer ui:close()
+  test.assert(theme.has_glyph(ui, 0x41), "ASCII A mapped")
+  test.assert(theme.has_glyph(ui, 0x20), "ASCII space mapped")
+  test.assert(not theme.has_glyph(ui, 0x4E2D), "CJK U+4E2D unmapped")
+  test.assert(not theme.has_glyph(ui, 0x0D), "CR invisible")
+  test.assert(not theme.has_glyph(ui, 0x00AD), "soft hyphen invisible")
+  test.assert(not theme.has_glyph(ui, 0x200B), "ZWSP invisible")
+  test.assert(not theme.has_glyph(ui, 0x200D), "ZWJ invisible")
+  test.assert(not theme.has_glyph(ui, 0xFE0F), "VS16 invisible")
+  test.assert(not theme.has_glyph(ui, 0xFEFF), "BOM invisible")
+  test.assert(not theme.has_glyph(ui, 0xD800), "surrogate rejected")
+  test.assert(not theme.has_glyph(ui, -1), "negative rejected")
+  test.assert(not theme.has_glyph(ui, 0x110000), "out-of-range rejected")
+  test.assert(not theme.has_glyph(ui, 0x41, 999), "invalid font id returns false")
+
+  ui:frame(function (u: cui.Context)
+    controls.label(u, "\xE4\xB8\xAD")
+  end)
+  const tofu_rgba = ui:render_rgba()
+  const bg = off.pixel(tofu_rgba, 160, 159, 79)
+  test.assert(off.count_foreground(tofu_rgba, bg, 12) > 8, "missing glyph renders visible .notdef tofu")
+
+  ui:frame(function (u: cui.Context)
+    controls.label(u, "\r\xC2\xAD\xE2\x80\x8B\xE2\x80\x8D\xEF\xB8\x8F\xEF\xBB\xBF")
+  end)
+  const inv_rgba = ui:render_rgba()
+  const bg2 = off.pixel(inv_rgba, 160, 159, 79)
+  test.assert(off.count_foreground(inv_rgba, bg2, 12) == 0, "invisible characters draw no tofu")
 end

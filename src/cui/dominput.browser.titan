@@ -103,27 +103,19 @@ local record InputQueue
   local restore_mods: boolean
   local fed_mods: integer
   local overflows: integer
-  local touch_pointer: boolean
-  local touch_tap: boolean
-  local touch_count: integer
-  local touch_a_id: integer
-  local touch_a_x: float
-  local touch_a_y: float
-  local touch_b_id: integer
-  local touch_b_x: float
-  local touch_b_y: float
-  local pinch_dist: float
-  local pinch_active: boolean
+  local const touch_ids: {integer}
+  local active_mouse_pointer: integer
+  local last_mouse_kind: integer
 end
 
 local function input_queue_new(): InputQueue
   const q = InputQueue {
     kinds = {}, xs = {}, ys = {}, codes = {}, mods = {}, downs = {}, texts = {}, head = 1, count = 0,
     held = { false, false, false }, focused = false, modifiers = 0, base = "", composing = false, resync = false,
-    paste = "", restore_mods = false, fed_mods = 0, overflows = 0, touch_pointer = false, touch_tap = false,
-    touch_count = 0, touch_a_id = -1, touch_a_x = 0.0, touch_a_y = 0.0, touch_b_id = -1, touch_b_x = 0.0,
-    touch_b_y = 0.0, pinch_dist = 0.0, pinch_active = false,
+    paste = "", restore_mods = false, fed_mods = 0, overflows = 0, touch_ids = {},
+    active_mouse_pointer = -1, last_mouse_kind = POINTER_MOUSE,
   }
+  for i = 1, TOUCH_MAX do q.touch_ids[i] = -1 end
   for i = 1, INPUT_CAPACITY do
     q.kinds[i] = 0
     q.xs[i] = 0.0
@@ -166,15 +158,11 @@ local function InputQueue:overflow()
   self.count = 0
   for i = 1, INPUT_CAPACITY do self.texts[i] = nil end
   for b = 1, #self.held do self.held[b] = false end
+  for i = 1, TOUCH_MAX do self.touch_ids[i] = -1 end
+  self.active_mouse_pointer = -1
   -- Queued focus-out resets CUI's ui->mods to 0 when fed; fed_mods updates when consumed.
   self.modifiers = 0
   self.restore_mods = false
-  self.touch_tap = false
-  self.touch_count = 0
-  self.touch_a_id = -1
-  self.touch_b_id = -1
-  self.pinch_active = false
-  self.pinch_dist = 0.0
   self.composing = false
   self.resync = true
   self:put(INPUT_FOCUS, 0.0, 0.0, 0, 0, false, nil)
@@ -183,6 +171,29 @@ end
 
 local function InputQueue:push(kind: integer, x: float, y: float, code: integer, mods: integer, down: boolean,
                                text: string?): boolean
+  -- Coalesce consecutive mouse moves and per-slot touch moves back to the last barrier.
+  if kind == INPUT_MOUSE_MOVE and self.count > 0 then
+    const tail = (self.head + self.count - 2) % INPUT_CAPACITY + 1
+    if self.kinds[tail] == INPUT_MOUSE_MOVE then
+      self.xs[tail] = x
+      self.ys[tail] = y
+      return true
+    end
+  elseif kind == INPUT_TOUCH_MOVE and self.count > 0 then
+    local n = self.count - 1
+    while n >= 0 do
+      const idx = (self.head + n - 1) % INPUT_CAPACITY + 1
+      const k = self.kinds[idx]
+      if k == INPUT_TOUCH_MOVE and self.codes[idx] == code then
+        self.xs[idx] = x
+        self.ys[idx] = y
+        return true
+      elseif k ~= INPUT_TOUCH_MOVE and k ~= INPUT_MOUSE_MOVE then
+        break
+      end
+      n = n - 1
+    end
+  end
   if self.count >= INPUT_CAPACITY - INPUT_RESERVE then
     self:overflow()
     return false
@@ -289,10 +300,6 @@ end
 
 -- Pointer family: (type, ts, prevented, clientX, clientY, button, buttons, pointerId, pointerType,
 -- shift, ctrl, alt, meta, matchedAttr).
-local const PINCH_MIN_DIST: float = 8.0
-local const PINCH_ZOOM_GAIN: float = 7.5
-local const PINCH_MAX_DELTA: float = 8.0
-
 local function try_capture(canvas: browser.BrowserHandle, pointer: integer)
   canvas:invoke("setPointerCapture", DomValue.is_float(pointer))
 catch
@@ -303,10 +310,6 @@ local function try_focus(target: browser.BrowserHandle)
 catch
 end
 
-local function InputQueue:is_touch(): boolean
-  return self.touch_pointer
-end
-
 local function InputQueue:is_focused(): boolean
   return self.focused
 end
@@ -315,104 +318,51 @@ local function InputQueue:any_held(): boolean
   for b = 1, #self.held do
     if self.held[b] then return true end
   end
+  for i = 1, TOUCH_MAX do
+    if self.touch_ids[i] ~= -1 then return true end
+  end
   return false
 end
 
-local function InputQueue:take_touch_tap(): boolean
-  const v = self.touch_tap
-  self.touch_tap = false
-  return v
+local function InputQueue:find_touch_slot(pointer: integer): integer
+  for i = 1, TOUCH_MAX do
+    if self.touch_ids[i] == pointer then return i end
+  end
+  return 0
 end
 
+-- Route browser touch pointers exclusively to CUI's real multi-touch slots.
+-- CUI's built-in touch-gesture recognizer owns tap/scroll/inertia/pinch synthesis.
 local function InputQueue:touch_pointer_event(kind: string, canvas: browser.BrowserHandle, pointer: integer, x: float,
                                               y: float)
   if kind == "pointerdown" then
-    self.touch_pointer = true
     try_capture(canvas, pointer)
-    if self.touch_count == 0 and not self.pinch_active then
-      self.touch_count = 1
-      self.touch_a_id, self.touch_a_x, self.touch_a_y = pointer, x, y
-      if not self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil) then return end
-      if not self.held[1] then
-        if self:push(INPUT_MOUSE_BUTTON, x, y, 0, 0, true, nil) then self.held[1] = true end
-      end
-    elseif self.touch_count == 1 and pointer ~= self.touch_a_id then
-      self.touch_count = 2
-      self.touch_b_id, self.touch_b_x, self.touch_b_y = pointer, x, y
-      self.pinch_active = true
-      const dx, dy = x - self.touch_a_x, y - self.touch_a_y
-      self.pinch_dist = math.sqrt(dx * dx + dy * dy)
-      -- Cancel the first finger's press off-canvas so entering a pinch never fires a stray click.
-      if self.held[1] then
-        self.held[1] = false
-        if not self:push(INPUT_MOUSE_MOVE, -1.0e6, -1.0e6, 0, 0, false, nil) then return end
-        self:push(INPUT_MOUSE_BUTTON, -1.0e6, -1.0e6, 0, 0, false, nil)
+    local slot = self:find_touch_slot(pointer)
+    if slot == 0 then
+      for i = 1, TOUCH_MAX do
+        if self.touch_ids[i] == -1 then
+          slot = i
+          break
+        end
       end
     end
+    if slot == 0 then return end
+    self.touch_ids[slot] = pointer
+    self:push(INPUT_TOUCH, x, y, slot - 1, 0, true, nil)
   elseif kind == "pointermove" then
-    if pointer == self.touch_a_id then
-      self.touch_a_x, self.touch_a_y = x, y
-    elseif pointer == self.touch_b_id then
-      self.touch_b_x, self.touch_b_y = x, y
-    else
-      return
-    end
-    if self.pinch_active then
-      if self.touch_count == 2 then
-        const mx, my = (self.touch_a_x + self.touch_b_x) * 0.5, (self.touch_a_y + self.touch_b_y) * 0.5
-        const dx, dy = self.touch_b_x - self.touch_a_x, self.touch_b_y - self.touch_a_y
-        const d = math.sqrt(dx * dx + dy * dy)
-        if self.pinch_dist >= PINCH_MIN_DIST and d >= PINCH_MIN_DIST then
-          local zoom = math.log(d / self.pinch_dist) * PINCH_ZOOM_GAIN
-          if zoom > PINCH_MAX_DELTA then zoom = PINCH_MAX_DELTA
-          elseif zoom < -PINCH_MAX_DELTA then zoom = -PINCH_MAX_DELTA end
-          if math.abs(zoom) >= 0.01 then
-            if not self:push(INPUT_MOUSE_MOVE, mx, my, 0, 0, false, nil) then return end
-            if self:push(INPUT_SCROLL, 0.0, zoom, 0, 0, false, nil) then self.pinch_dist = d end
-          end
-        elseif d >= PINCH_MIN_DIST then
-          self.pinch_dist = d
-        end
-      end
-    elseif self.touch_count == 1 then
-      self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil)
-    end
-  elseif kind == "pointerup" or kind == "pointercancel" or kind == "lostpointercapture" then
-    const is_a = pointer == self.touch_a_id
-    const is_b = pointer == self.touch_b_id
-    if not is_a and not is_b then return end
-    if self.pinch_active then
-      if is_a then
-        self.touch_a_id, self.touch_a_x, self.touch_a_y = self.touch_b_id, self.touch_b_x, self.touch_b_y
-      end
-      self.touch_b_id = -1
-      if self.touch_count > 0 then self.touch_count = self.touch_count - 1 end
-      if self.touch_count == 0 then
-        self.touch_a_id = -1
-        self.pinch_active = false
-        self.pinch_dist = 0.0
-        self:push(INPUT_MOUSE_LEAVE, 0.0, 0.0, 0, 0, false, nil)
-      end
-    else
-      self.touch_count = 0
-      self.touch_a_id = -1
-      if kind == "pointerup" then
-        self.touch_tap = true
-        if not self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil) then return end
-        if self.held[1] then
-          self.held[1] = false
-          self:push(INPUT_MOUSE_BUTTON, x, y, 0, 0, false, nil)
-        end
-      elseif self.held[1] then
-        self.held[1] = false
-        if not self:push(INPUT_MOUSE_MOVE, -1.0e6, -1.0e6, 0, 0, false, nil) then return end
-        self:push(INPUT_MOUSE_BUTTON, -1.0e6, -1.0e6, 0, 0, false, nil)
-      end
-    end
-  elseif kind == "pointerleave" then
-    if self.touch_count == 0 and not self.pinch_active and not self.held[1] then
-      self:push(INPUT_MOUSE_LEAVE, 0.0, 0.0, 0, 0, false, nil)
-    end
+    const slot = self:find_touch_slot(pointer)
+    if slot == 0 then return end
+    self:push(INPUT_TOUCH_MOVE, x, y, slot - 1, 0, false, nil)
+  elseif kind == "pointerup" then
+    const slot = self:find_touch_slot(pointer)
+    if slot == 0 then return end
+    self.touch_ids[slot] = -1
+    self:push(INPUT_TOUCH, x, y, slot - 1, 0, false, nil)
+  elseif kind == "pointercancel" or kind == "lostpointercapture" then
+    const slot = self:find_touch_slot(pointer)
+    if slot == 0 then return end
+    self.touch_ids[slot] = -1
+    self:push(INPUT_KIND_TOUCH_CANCEL, 0.0, 0.0, slot - 1, 0, false, nil)
   end
 end
 
@@ -447,25 +397,46 @@ local function InputQueue:pointer_event(kind: string, canvas: browser.BrowserHan
     self:touch_pointer_event(kind, canvas, pointer, x, y)
     return
   end
+  const pkind = pointer_type == "pen" and POINTER_PEN or POINTER_MOUSE
+  if kind == "pointerdown" or kind == "pointermove" or kind == "pointerup" then
+    if pkind ~= self.last_mouse_kind then
+      if not self:push(INPUT_KIND_POINTER_KIND, 0.0, 0.0, pkind, 0, false, nil) then return end
+      self.last_mouse_kind = pkind
+    end
+  end
   if kind == "pointermove" then
+    if self.active_mouse_pointer ~= -1 and self.active_mouse_pointer ~= pointer then return end
     self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil)
   elseif kind == "pointerdown" then
-    self.touch_pointer = false
-    if focus_target ~= nil then try_focus(focus_target) end
+    if self.active_mouse_pointer ~= -1 and self.active_mouse_pointer ~= pointer then return end
+    -- Mouse focuses the hidden textarea for desktop shortcuts/Tab; pen follows touch keyboard
+    -- discipline so stylus taps on buttons or canvases do not flash the soft keyboard.
+    if pointer_type ~= "pen" and focus_target ~= nil then try_focus(focus_target) end
     -- Capture keeps moves and the release coming when the pointer leaves the
     -- canvas; it fails harmlessly when the pointer is already up.
     try_capture(canvas, pointer)
     if not self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil) then return end
     if button >= 0 and not self.held[button + 1] then
-      if self:push(INPUT_MOUSE_BUTTON, x, y, button, 0, true, nil) then self.held[button + 1] = true end
+      if self:push(INPUT_MOUSE_BUTTON, x, y, button, 0, true, nil) then
+        self.held[button + 1] = true
+        self.active_mouse_pointer = pointer
+      end
     end
   elseif kind == "pointerup" then
+    if self.active_mouse_pointer ~= -1 and self.active_mouse_pointer ~= pointer then return end
     if not self:push(INPUT_MOUSE_MOVE, x, y, 0, 0, false, nil) then return end
     if button >= 0 and self.held[button + 1] then
       self.held[button + 1] = false
       self:push(INPUT_MOUSE_BUTTON, x, y, button, 0, false, nil)
     end
+    local any = false
+    for b = 1, #self.held do
+      if self.held[b] then any = true end
+    end
+    if not any then self.active_mouse_pointer = -1 end
   elseif kind == "pointercancel" or kind == "lostpointercapture" then
+    if self.active_mouse_pointer ~= -1 and self.active_mouse_pointer ~= pointer then return end
+    self.active_mouse_pointer = -1
     -- Exactly one release per press, whatever ended the gesture.
     for b = 1, #self.held do
       if self.held[b] then
@@ -474,6 +445,7 @@ local function InputQueue:pointer_event(kind: string, canvas: browser.BrowserHan
       end
     end
   elseif kind == "pointerleave" then
+    if self.active_mouse_pointer ~= -1 then return end
     local any = false
     for b = 1, #self.held do
       if self.held[b] then any = true end
@@ -629,6 +601,8 @@ local function InputQueue:focus_event(focused: boolean)
   self.focused = focused
   if not focused then
     for b = 1, #self.held do self.held[b] = false end
+    for i = 1, TOUCH_MAX do self.touch_ids[i] = -1 end
+    self.active_mouse_pointer = -1
     -- cui_input_focus(false) clears ui->mods to 0; keep queued state aligned.
     self.modifiers = 0
     -- A composition cannot outlive the focus (the browser commits it first).
@@ -692,7 +666,8 @@ local function canvas_event_specs(webgl: boolean): {browser.DomEventSpec}
   const specs = {
     browser.DomEventSpec { type = "pointerdown" },
     browser.DomEventSpec { type = "mousedown", prevent_default = true },
-    browser.DomEventSpec { type = "pointermove", coalesce = "replace" },
+    -- Multi-touch requires every pointerId's moves to reach InputQueue (coalesced per slot in-queue).
+    browser.DomEventSpec { type = "pointermove", coalesce = "none" },
     browser.DomEventSpec { type = "pointerup" },
     browser.DomEventSpec { type = "pointercancel" },
     browser.DomEventSpec { type = "lostpointercapture" },
@@ -766,7 +741,9 @@ local function InputQueue:feed(ui: Context, platform: foreign *cui_web_platform)
   end
   local ordered = false
   local had_release = false
+  local had_touch_release = false
   local had_pointer_mod = false
+  local had_pointer_kind_event = false
   local text_bytes = 0
   local pressed = KEY_NONE
   local pressed_mods = 0
@@ -831,20 +808,36 @@ local function InputQueue:feed(ui: Context, platform: foreign *cui_web_platform)
           if (had_pointer_mod or pressed ~= KEY_NONE) and self.fed_mods ~= 0 then return true end
           self.fed_mods = 0
         end
+      elseif kind == INPUT_KIND_POINTER_KIND then
+        if had_pointer_kind_event or had_pointer_mod then return true end
       elseif kind == INPUT_MOUSE_MOVE then
-        if had_release then return true end
+        if had_release or had_touch_release then return true end
       elseif kind == INPUT_MOUSE_BUTTON then
-        if had_release or text_bytes > 0 or pressed ~= KEY_NONE then return true end
+        if had_release or had_touch_release or text_bytes > 0 or pressed ~= KEY_NONE then return true end
         ordered = true
         had_pointer_mod = true
+        had_pointer_kind_event = true
         if not down then had_release = true end
       elseif kind == INPUT_MOUSE_LEAVE then
-        -- Touch taps emit pointerup followed immediately by pointerleave in the same burst;
-        -- keep the release frame clean.
-        if had_release then return true end
+        if had_release or had_touch_release then return true end
+      elseif kind == INPUT_TOUCH then
+        if down then
+          if had_touch_release or had_release or text_bytes > 0 or pressed ~= KEY_NONE then return true end
+          ordered = true
+          had_pointer_mod = true
+          had_pointer_kind_event = true
+        else
+          ordered = true
+          had_pointer_mod = true
+          had_touch_release = true
+        end
+      elseif kind == INPUT_TOUCH_MOVE then
+        if had_touch_release then return true end
+      elseif kind == INPUT_KIND_TOUCH_CANCEL then
+        ordered = true
+        had_touch_release = true
       elseif kind == INPUT_SCROLL then
-        -- Pinch starts cancel a finger off-canvas before scrolling; keep the release frame clean.
-        if had_release then return true end
+        if had_release or had_touch_release then return true end
         had_pointer_mod = true
       end
       self:drop_head()
@@ -860,10 +853,8 @@ local function InputQueue:clear()
   self.modifiers = 0
   self.fed_mods = 0
   self.restore_mods = false
-  self.touch_count = 0
-  self.touch_a_id = -1
-  self.touch_b_id = -1
-  self.pinch_active = false
-  self.pinch_dist = 0.0
+  self.active_mouse_pointer = -1
+  self.last_mouse_kind = POINTER_MOUSE
+  for i = 1, TOUCH_MAX do self.touch_ids[i] = -1 end
   for i = 1, INPUT_CAPACITY do self.texts[i] = nil end
 end

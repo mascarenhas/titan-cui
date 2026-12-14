@@ -2,7 +2,9 @@
 
 local cui = import "cui.titan"
 local icons = import "cui.icons"
+local theme = import "cui.theme"
 local test = import "test"
+local off = import "support.offscreen"
 
 function test_icons_match_header_bytes(_: test.Context)
   test.assert(icons.CHECK == "\xee\x81\xac", "CHECK")
@@ -21,5 +23,32 @@ function test_enums_match_c(_: test.Context)
   test.assert(cui.CHANGED == 1 and cui.SUBMITTED == 2, "input flags")
   test.assert(cui.THEME_DARK == 1, "THEME_DARK")
   test.assert(cui.FONT_MONO == ffi.CUI_FONT_MONO, "FONT_MONO")
+  test.assert(cui.DENSITY_DEFAULT == ffi.CUI_DENSITY_DEFAULT, "DENSITY_DEFAULT")
+  test.assert(cui.DENSITY_TOUCH == ffi.CUI_DENSITY_TOUCH, "DENSITY_TOUCH")
+  test.assert(cui.POINTER_MOUSE == ffi.CUI_POINTER_MOUSE, "POINTER_MOUSE")
+  test.assert(cui.POINTER_TOUCH == ffi.CUI_POINTER_TOUCH, "POINTER_TOUCH")
+  test.assert(cui.POINTER_PEN == ffi.CUI_POINTER_PEN, "POINTER_PEN")
   test.assert(cui.COLOR_SCRIM == ((cui.TOKEN_SCRIM << 24) | 0xC51D00), "COLOR_SCRIM")
+end
+
+function test_040_lucide_icons_present(_: test.Context)
+  const ui = off.context()
+  defer ui:close()
+  const samples = {
+    icons.MOUSE_POINTER_2, icons.MOUSE_POINTER, icons.PAINTBRUSH, icons.PAINT_BUCKET,
+    icons.ERASER, icons.PIPETTE, icons.FLAME, icons.DOOR_OPEN, icons.DOOR_CLOSED,
+    icons.WAVES, icons.BAN, icons.HAND, icons.LIGHTBULB, icons.FLIP_HORIZONTAL,
+    icons.FLIP_HORIZONTAL_2, icons.FLIP_VERTICAL, icons.ROTATE_CW, icons.SQUARE_DASHED,
+    icons.GRID_2X2, icons.TOGGLE_LEFT, icons.TOGGLE_RIGHT, icons.FOOTPRINTS,
+    icons.PERSON_STANDING, icons.ARROW_UP_FROM_LINE, icons.WIND, icons.SKULL,
+    icons.BED, icons.MOON_STAR, icons.SWORDS, icons.MOUNTAIN, icons.CROSSHAIR,
+    icons.WAND_SPARKLES,
+  }
+  test.assert(#samples == 32, "32 new icons")
+  for i = 1, #samples do
+    const s = samples[i]
+    test.assert(#s == 3, "UTF-8 PUA icon string length")
+  end
+  test.assert(theme.has_glyph(ui, 0xE1CB, cui.FONT_ICONS), "SQUARE_DASHED glyph mapped")
+  test.assert(theme.has_glyph(ui, 0xE357, cui.FONT_ICONS), "WAND_SPARKLES glyph mapped")
 end

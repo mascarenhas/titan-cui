@@ -50,6 +50,9 @@ return {
     cui_app_run = "subsumed: App:run plus cui.app.create",
     cui_app_run_with_backdrop = "subsumed: App:run plus cui.app.create{backdrop = ...}",
     cui_app_frame = "subsumed: the Phase 2 split pump (frame_present/frame_wait/frame_begin)",
+    cui_app_set_live_frame = "subsumed: cui.app owns live-resize presentation internally",
+    cui_image_load_memory = "deferred: upstream 084e6f3 in-memory image decoder deferred past 0.4.0",
+    cui_table_group_row_ex = "deferred: upstream 084e6f3 table group rows deferred past 0.4.0",
     cui_app_native_window = "platform-handle: a raw HWND/NSWindow/X11 Window has no portable Titan meaning",
     cui_app_wake = "c-host-threading: Titan Tasks wake the App through App:wake",
     cui_app_waker_acquire = "c-host-threading: Titan Tasks wake the App through App:wake",
@@ -131,6 +134,7 @@ return {
     cui_emoji_font_load_memory = "hand:theme",
     cui_frame_alloc = "private:cui",
     cui_frame_strdup = "private:cui",
+    cui_touch_tapped_edit = "private:cui",
     cui_focus_id = "hand:cui",
     cui_focused_id = "hand:cui",
     cui_window_focused = "hand:cui",
@@ -888,6 +892,8 @@ return {
     cui_icon_button = { "icon" },
     cui_donut_chart = { "labels", "label_count" },   -- the slice names are positional; axis labels are unused (cui_charts.c donut)
     cui_markdown = { "length" },   -- a byte count past the end of the Titan string would overread: CUI measures the copy
+    cui_flame_graph = { "clock_epoch", "utc" },   -- upstream 084e6f3 wall-clock trace options deferred past 0.4.0
+    cui_trace_view = { "clock_epoch", "utc" },    -- upstream 084e6f3 wall-clock trace options deferred past 0.4.0
   },
 
   -- Explicit renames for collisions rule 6.2a cannot resolve: ["<unit>.<name>"] = "titan_name".

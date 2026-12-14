@@ -818,6 +818,31 @@ function App:file_dialog(kind: FileDialogKind?, title: string?, filter_name: str
   return chosen
 end
 
+--- True when the viewport's primary pointer is coarse (touch); always false on desktop backends.
+function App:has_coarse_pointer(): boolean
+  self:live("App:has_coarse_pointer")
+  return false
+end
+
+--- Viewport safe-area insets in logical points (all zero on desktop backends).
+function App:safe_area(): SafeArea
+  self:live("App:safe_area")
+  return SafeArea(0.0, 0.0, 0.0, 0.0)
+end
+
+--- Intercept the window's close button instead of ending the frame loop automatically.
+-- Check `App:close_requested()` each frame and call `App:quit()` once the user confirms.
+-- @cui_origin include/cui/cui_app.h::cui_app_set_intercept_close
+function App:set_intercept_close(intercept: boolean)
+  ffi.cui_app_set_intercept_close(self:live("App:set_intercept_close"), intercept)
+end
+
+--- Read-once flag: true on the frame after an intercepted close button press.
+-- @cui_origin include/cui/cui_app.h::cui_app_close_requested
+function App:close_requested(): boolean
+  return ffi.cui_app_close_requested(self:live("App:close_requested"))
+end
+
 --- Open a URL or file with the system's default handler.
 -- @return True when handed to the system.
 -- @cui_origin include/cui/cui_app.h::cui_app_open_url

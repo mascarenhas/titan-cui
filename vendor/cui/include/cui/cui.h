@@ -335,6 +335,27 @@ CUI_API bool cui_touch_down(cui_ctx *ui, int finger);
 CUI_API bool cui_touch_pressed(cui_ctx *ui, int finger);   /* landed this frame */
 CUI_API bool cui_touch_released(cui_ctx *ui, int finger);  /* lifted this frame */
 CUI_API cui_vec2 cui_touch_pos(cui_ctx *ui, int finger);
+
+/* Pointer kind of the most recent input event. Calling cui_input_pointer_kind
+ * sets the kind carried by subsequent mouse-API events (MOUSE or PEN; default MOUSE). */
+typedef enum cui_pointer_kind {
+    CUI_POINTER_MOUSE = 0,
+    CUI_POINTER_TOUCH = 1,
+    CUI_POINTER_PEN   = 2
+} cui_pointer_kind;
+CUI_API void cui_input_pointer_kind(cui_ctx *ui, cui_pointer_kind kind);
+CUI_API cui_pointer_kind cui_last_pointer_kind(cui_ctx *ui);
+
+/* Opt-in touch gesture recognizer: synthesizes primary pointer taps/drags,
+ * touch-scroll with inertia inside scrollable areas, axis disambiguation, and
+ * 2-finger pinch-to-wheel fallback outside cui_touch_region areas.
+ * Default false so backends that already feed mouse alongside touch stay unchanged. */
+CUI_API void cui_set_touch_gestures(cui_ctx *ui, bool enabled);
+/* Claim the active pending single-finger touch gesture (e.g. a handle inside a
+ * yield_scroll cui_touch_region); promoted at the next cui_begin_frame before hit testing. */
+CUI_API void cui_touch_claim(cui_ctx *ui);
+/* True on the frame a touch or pen tap landed on the already-focused edit widget. */
+CUI_API bool cui_touch_tapped_edit(cui_ctx *ui);
 /* Files dragged from the OS: hover while a drag is over the window (where the
  * platform reports it), then the drop itself. Paths are UTF-8 and copied. */
 CUI_API void cui_input_file_hover(cui_ctx *ui, bool hovering, float x, float y);
@@ -435,6 +456,15 @@ CUI_API void cui_set_theme(cui_ctx *ui, cui_theme_mode mode);
 CUI_API cui_theme_mode cui_get_theme_mode(cui_ctx *ui);
 CUI_API void cui_set_accent(cui_ctx *ui, cui_accent accent);
 CUI_API cui_accent cui_get_accent(cui_ctx *ui);
+
+/* Control sizing density: DEFAULT keeps desktop geometry unchanged; TOUCH
+ * floors interactive control targets to >= 44 pt (WCAG 2.2 SC 2.5.5). */
+typedef enum cui_density {
+    CUI_DENSITY_DEFAULT = 0,
+    CUI_DENSITY_TOUCH   = 1
+} cui_density;
+CUI_API void cui_set_density(cui_ctx *ui, cui_density density);
+CUI_API cui_density cui_get_density(cui_ctx *ui);
 /* The active theme. Edit it to customize; changes apply next frame. Theme
  * changes through cui_set_theme/cui_set_accent animate smoothly. */
 CUI_API cui_theme *cui_theme_get(cui_ctx *ui);
@@ -491,6 +521,9 @@ CUI_API cui_font cui_font_load_file(cui_ctx *ui, const char *path);
 CUI_API void cui_font_set_role(cui_ctx *ui, cui_font role, cui_font font);
 /* Glyphs missing from `font` are looked up in `fallback` (e.g. CJK, emoji). */
 CUI_API void cui_font_add_fallback(cui_ctx *ui, cui_font font, cui_font fallback);
+/* Whether `font` (or its fallback chain, matching text lookup) maps `codepoint` to a real glyph.
+ * Control, invisible format, and unmapped code points return false. */
+CUI_API bool cui_font_has_glyph(cui_ctx *ui, cui_font font, uint32_t codepoint);
 
 typedef struct cui_text_metrics { float width, height, ascent, descent, line_height; } cui_text_metrics;
 /* CUI_TEXT_SHAPING optionally shapes static RTL lines; see docs/integration.md.
@@ -606,6 +639,9 @@ CUI_API void cui_split_end(cui_ctx *ui);
 /* ------------------------------------------------------------------------ */
 
 CUI_API cui_id cui_make_id(cui_ctx *ui, const char *str);
+/* Make the ids that follow, until the matching cui_pop_id, from this scope (or
+ * use cui_id_scope). Up to 64 scopes nest; ids under a push past that are made
+ * as in the 64th, and its pop still matches it. */
 CUI_API void cui_push_id(cui_ctx *ui, const char *str);
 CUI_API void cui_push_id_int(cui_ctx *ui, int value);
 CUI_API void cui_pop_id(cui_ctx *ui);
@@ -616,6 +652,9 @@ CUI_API cui_rect cui_last_rect(cui_ctx *ui);
 CUI_API cui_rect cui_get_rect(cui_ctx *ui, cui_id id);
 CUI_API bool cui_last_hovered(cui_ctx *ui);
 CUI_API bool cui_is_disabled(cui_ctx *ui);
+/* Disable the following widgets until the matching cui_pop_disabled (or use
+ * cui_disabled_scope); inside a disabled scope everything is disabled. Up to 32
+ * scopes nest; a push past that keeps the state around it and still needs its pop. */
 CUI_API void cui_push_disabled(cui_ctx *ui, bool disabled);
 CUI_API void cui_pop_disabled(cui_ctx *ui);
 /* Trigger click actions on left mouse press instead of release (default: false).
@@ -628,7 +667,8 @@ CUI_API void cui_set_click_on_press(cui_ctx *ui, bool enabled);
 CUI_API bool cui_is_click_on_press(cui_ctx *ui);
 /* Override click-on-press for the following widgets until the matching
  * cui_pop_click_on_press (or use cui_click_on_press_scope). Overrides work in
- * both directions (true inside false, or false inside true). */
+ * both directions (true inside false, or false inside true). Up to 32 overrides
+ * fit; further pushes keep the current mode and still require matching pops. */
 CUI_API void cui_push_click_on_press(cui_ctx *ui, bool enabled);
 /* End the most recent cui_push_click_on_press override. */
 CUI_API void cui_pop_click_on_press(cui_ctx *ui);
@@ -939,7 +979,9 @@ typedef struct cui_dialog_opts {
     bool resizable;            /* the edges and corners resize it, down to a minimum size; the content is clipped when it no longer fits */
 } cui_dialog_opts;
 /* Modal dialog. Shown while *open is true; closing sets it to false.
- * Escape leaves a focused text field before it can dismiss the dialog. */
+ * Escape leaves a focused text field before it can dismiss the dialog.
+ * Closing gives the focus back to the control that had it on opening, unless
+ * the focus left the dialog or another modal is open over that control. */
 CUI_API bool cui_dialog_begin(cui_ctx *ui, const char *title, bool *open, const cui_dialog_opts *opts);
 CUI_API void cui_dialog_end(cui_ctx *ui);
 /* A right-aligned row for dialog actions. */
@@ -1155,6 +1197,22 @@ CUI_API bool cui_table_row(cui_ctx *ui, bool selected);
  * call) in view with the least movement, as cui_scroll_reveal does, from the latest layout.
  * Only a table with `height` scrolls; others, and a row not laid out yet, are left alone. */
 CUI_API void cui_table_reveal_row(cui_ctx *ui, int row);
+/* Inside a cui_table block: a group header row whose cells follow, as after
+ * cui_table_row. It draws a chevron at the start of its first cell, before the
+ * cells you add (the group's name, its totals). A click, Enter or Space toggles
+ * *open; Right opens and Left closes (the other way round right to left). It
+ * always takes keyboard focus, whatever `selectable` says, and is never drawn
+ * selected. It takes no row number, so cui_table_reveal_row counts only
+ * cui_table_row calls, and the stripes start again after it. Add the group's
+ * rows only while *open is true, sorted as you like. Returns true on the frame
+ * *open changes. The keys it acts on are taken: cui_key_pressed reports Left,
+ * Right, Enter and Space as not pressed after it, also when *open was already
+ * as asked. Ctrl, Alt and Super chords neither fold it nor are taken. */
+typedef struct cui_table_group_row_opts {
+    int _;
+    bool disabled;             /* cannot be toggled or focused; the chevron is dimmed */
+} cui_table_group_row_opts;
+CUI_API bool cui_table_group_row_ex(cui_ctx *ui, bool *open, const cui_table_group_row_opts *opts);
 /* Next cell; put any components inside, or use cui_table_cell_text. */
 CUI_API void cui_table_cell(cui_ctx *ui);
 CUI_API void cui_table_cell_text(cui_ctx *ui, const char *text);
@@ -1246,6 +1304,9 @@ CUI_API cui_texture cui_image_create(cui_ctx *ui, int w, int h, const void *rgba
  * the byte distance between source rows: at least w * 4, or 0 for tightly packed. */
 CUI_API void cui_image_update(cui_ctx *ui, cui_texture tex, int x, int y, int w, int h, const void *rgba, int stride);
 CUI_API cui_texture cui_image_load(cui_ctx *ui, const char *path, int *w, int *h);   /* UTF-8 path, PNG/JPEG via stb_image */
+/* The same from the bytes of an image file in memory, such as one that came over the network.
+ * Reads the formats cui_image_load does and keeps nothing of data after it returns. */
+CUI_API cui_texture cui_image_load_memory(cui_ctx *ui, const void *data, size_t size, int *w, int *h);
 CUI_API void cui_image_destroy(cui_ctx *ui, cui_texture tex);
 typedef struct cui_image_opts {
     int _;
@@ -4031,6 +4092,8 @@ typedef struct cui_flame_opts {
     double min_range;          /* deepest zoom in seconds, default 1e-8 */
     const cui_color *colors;   /* span colors, theme tokens or RGBA, read during the call; `NULL`: the six series colors */
     int color_count;           /* number of `colors`; 0 or less: the six series colors */
+    double clock_epoch;        /* nonzero: span time 0 is this Unix time and the ruler reads the local clock, as the trace viewer's */
+    bool utc;                  /* with `clock_epoch`: the ruler reads UTC instead of local time */
 } cui_flame_opts;
 typedef struct cui_flame_result {
     bool selection_changed;    /* *selected changed (click or keys) */
@@ -4751,6 +4814,9 @@ typedef struct cui_trace_opts {
     int link_count;                  /* number of `links` */
     const cui_color *colors;         /* span colors, as in cui_flame_opts; `NULL`: the six series colors */
     int color_count;                 /* number of `colors`; 0 or less: the six series colors */
+    double clock_epoch;              /* nonzero: span time 0 is this Unix time (seconds) and the ruler reads the local clock -
+                                        "14:00", "Sat, Nov 15" - on whole clock steps, where it counts durations otherwise */
+    bool utc;                        /* with `clock_epoch`: the ruler reads UTC instead of local time */
 } cui_trace_opts;
 typedef struct cui_trace_result {
     bool selection_changed;    /* `*selected` changed this frame (click or keys) */
@@ -5440,6 +5506,11 @@ CUI_API char *cui_frame_strdup(cui_ctx *ui, const char *s);
  * the page there. Like every hit area, the region is the one painted on the
  * previous frame. */
 CUI_API void cui_wheel_region(cui_ctx *ui, cui_id id, cui_rect rect);
+/* Mark a rectangle inside a canvas paint callback as a raw multi-touch region.
+ * Disables synthetic 2-finger pinch-to-wheel so raw cui_touch_* slots own pinch/pan.
+ * When yield_scroll is true, 1-finger drags along an enclosing scroll axis yield to
+ * the scroll area unless the app calls cui_touch_claim(). */
+CUI_API void cui_touch_region(cui_ctx *ui, cui_rect rect, bool yield_scroll);
 /* Returns the wheel aimed at a cui_wheel_region id this frame, in lines with
  * +y up as cui_input_scroll gives it, and consumes it, so call it once per
  * frame. Returns false and leaves *delta alone when no wheel came, and in a
@@ -5568,6 +5639,7 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 #define cui_list_item(ui, title, ...)       cui_list_item_ex((ui), (title), CUI__OPTS(cui_list_item_opts, __VA_ARGS__))
 #define cui_virtual_list(ui, id, n, rh, h, first, last) CUI__SCOPE(cui_virtual_list_begin((ui), (id), (n), (rh), (h), (first), (last)), cui_virtual_list_end(ui))
 #define cui_table(ui, id, cols, ncols, ...) CUI__SCOPE_IF(cui_table_begin_ex((ui), (id), (cols), (ncols), CUI__OPTS(cui_table_opts, __VA_ARGS__)), cui_table_end(ui))
+#define cui_table_group_row(ui, open, ...)  cui_table_group_row_ex((ui), (open), CUI__OPTS(cui_table_group_row_opts, __VA_ARGS__))
 #define cui_line_chart(ui, id, s, n, ...)   cui_line_chart_ex((ui), (id), (s), (n), CUI__OPTS(cui_chart_opts, __VA_ARGS__))
 #define cui_bar_chart(ui, id, s, n, ...)    cui_bar_chart_ex((ui), (id), (s), (n), CUI__OPTS(cui_chart_opts, __VA_ARGS__))
 #define cui_donut_chart(ui, id, v, l, n, ...) cui_donut_chart_ex((ui), (id), (v), (l), (n), CUI__OPTS(cui_chart_opts, __VA_ARGS__))

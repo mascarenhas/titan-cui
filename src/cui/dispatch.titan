@@ -25,9 +25,10 @@ local const CALLBACK_TREE: integer = 6
 local const CALLBACK_TEXTURE: integer = 7
 local const CALLBACK_WAIT: integer = 8
 
--- `input_published` kind for `cui_input_touch_cancel` (CUI has no event kind for it);
+-- `input_published` kinds for CUI input calls that carry no `cui_input_kind` enum;
 -- every other kind is the public `cui.INPUT_*` value.
 local const INPUT_KIND_TOUCH_CANCEL: integer = 100
+local const INPUT_KIND_POINTER_KIND: integer = 101
 
 -- run_file_list result for a refused callback (-1 is the C "cannot read" result).
 local const FILE_LIST_REFUSED: integer = -2
@@ -260,6 +261,8 @@ local function input_now(raw: foreign *cui_ctx, kind: integer, x: float, y: floa
     ffi.cui_input_touch_move(raw, code, x, y)
   elseif kind == INPUT_KIND_TOUCH_CANCEL then
     ffi.cui_input_touch_cancel(raw, code)
+  elseif kind == INPUT_KIND_POINTER_KIND then
+    ffi.cui_input_pointer_kind(raw, code)
   else
     fail("input.kind", "unknown input kind " .. kind)
   end

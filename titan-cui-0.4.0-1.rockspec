@@ -1,9 +1,9 @@
 rockspec_format = "3.0"
 package = "titan-cui"
-version = "0.3.3-1"
+version = "0.4.0-1"
 source = {
    url = "git+https://github.com/mascarenhas/titan-cui.git",
-   tag = "v0.3.3",
+   tag = "v0.4.0",
 }
 description = {
    summary = "Titan bindings and typed high-level models for CUI, an immediate-mode C99 GUI library",

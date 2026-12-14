@@ -21,6 +21,8 @@ local layout = import "cui.layout"
 local controls = import "cui.controls"
 local inputs = import "cui.inputs"
 local draw = import "cui.draw"
+local theme = import "cui.theme"
+local icons = import "cui.icons"
 local io = import "io"
 local gc = import "gc"
 local timer = import "timer"
@@ -69,7 +71,9 @@ local function print_rect(s: State, name: string, r: cui.Rect)
   end
 end
 
-local function scene(ui: cui.Context, s: State)
+local const TRACE_WHEEL_ID: integer = 0x771234
+
+local function scene(ui: cui.Context, s: State, with_pad: boolean)
   s.frames = s.frames + 1
   layout.column { ui = ui, pad = 24.0, gap = 12.0, width = cui.FILL, body = function ()
     controls.heading(ui, "Probe", 2)
@@ -88,6 +92,16 @@ local function scene(ui: cui.Context, s: State)
       end
       print_rect(s, "switch", ui:last_rect())
     end }
+    if with_pad then
+      draw.canvas(ui, "pinch_pad", cui.FILL, cui.px(180.0), function (d: draw.DrawList, w: float, h: float)
+        d:wheel_region(TRACE_WHEEL_ID, 0.0, 0.0, w, h)
+      end)
+      print_rect(s, "pad", ui:last_rect())
+      const wd? = draw.wheel_take(ui, TRACE_WHEEL_ID)
+      if wd ~= nil then
+        io.print(strings.format("scroll=%.2f,%.2f", wd.x, wd.y))
+      end
+    end
   end }
   const held = (ui:mouse_down(cui.MOUSE_LEFT) and "button" or "-") .. "," .. (ui:key_down(cui.KEY_A) and "key" or "-")
   if held ~= s.last_held then
@@ -116,14 +130,14 @@ local function report_frames(s: State): async.Task<|integer, value|>
   end)
 end
 
-local function basic(a: app.App, shot: boolean): integer
+local function basic(a: app.App, shot: boolean, with_pad: boolean): integer
   const s = new_state()
   const reporter = report_frames(s)
   defer reporter:cancel()
   io.print("backend=" .. a:backend())
   local shots = 0
   while a:frame() do
-    scene(a:ui(), s)
+    scene(a:ui(), s, with_pad)
     print_size(a, s)
     for i = 1, #trace_log do io.print(trace_log[i]) end
     for i = #trace_log, 1, -1 do trace_log[i] = nil end
@@ -454,6 +468,106 @@ local function mods_probe(a: app.App): integer
   return 0
 end
 
+local const MOBILE_RAW_WHEEL_ID: integer = 0x771235
+
+-- 0.4.0 mobile & viewport E2E probe (BW-15): coarse pointer, safe_area ResizeObserver
+-- updates, touch density >= 44 pt, touch-scroll + inertia + slop deferral, slider
+-- directional lock + zero drift, raw 2-finger touch_region, pen/palm isolation,
+-- theme.has_glyph + Lucide 1.91.0 icon, and beforeunload close interception.
+local function mobile_probe(a: app.App): integer
+  const ui = a:ui()
+  theme.set_density(ui, cui.DENSITY_TOUCH)
+  theme.set_reduced_motion(ui, false)
+  const buf = cui.TextBuffer(nil, 256)
+  local slider_v = 23.1
+  local item_clicks = 0
+  local intercept = false
+  local last_meta = ""
+  local last_pkind = -1
+  local last_raw = ""
+  local last_item1_y = -9999
+  local last_pen_down = false
+  local s = new_state()
+  const g_cjk = theme.has_glyph(ui, 0x4E2D) and 1 or 0
+  const g_icon = theme.has_glyph(ui, 0xE1CB, cui.FONT_ICONS) and 1 or 0
+  while a:frame() do
+    const coarse = a:has_coarse_pointer() and 1 or 0
+    const sa = a:safe_area()
+    const meta = strings.format("meta=coarse:%d,safe:%.0f,%.0f,%.0f,%.0f,glyphs:%d,%d",
+      coarse, sa.top, sa.right, sa.bottom, sa.left, g_cjk, g_icon)
+    if meta ~= last_meta then
+      last_meta = meta
+      io.print(meta)
+    end
+    const pk = ui:last_pointer_kind()
+    if pk ~= last_pkind then
+      last_pkind = pk
+      io.print("pkind=" .. pk)
+    end
+    layout.column { ui = ui, width = cui.FILL, height = cui.FILL, pad = 8.0, gap = 8.0, body = function ()
+      layout.row { ui = ui, gap = 8.0, body = function ()
+        if controls.button { ui = ui, label = icons.SQUARE_DASHED .. " Intercept" } then
+          intercept = not intercept
+          a:set_intercept_close(intercept)
+          io.print(strings.format("intercept=%d,req=%d", intercept and 1 or 0, a:close_requested() and 1 or 0))
+        end
+        print_rect(s, "intercept_btn", ui:last_rect())
+      end }
+      layout.scroll { ui = ui, id = "mdrawer", width = cui.FILL, height = cui.px(240.0), pad = 8.0, gap = 8.0,
+        body = function ()
+          inputs.input { ui = ui, id = "mfield", buffer = buf, placeholder = "Note" }
+          print_rect(s, "dfield", ui:last_rect())
+          const ch, nv = controls.slider { ui = ui, label = "Mobile Slider", value = slider_v, min = 0.0, max = 100.0 }
+          if ch then
+            slider_v = nv
+            io.print(strings.format("sval=%.3f", slider_v))
+          end
+          print_rect(s, "dslider", ui:last_rect())
+          for i = 1, 14 do
+            if controls.button { ui = ui, label = "Item " .. i } then
+              item_clicks = item_clicks + 1
+              io.print("item_clicks=" .. item_clicks)
+            end
+            if i == 1 then
+              const r = ui:last_rect()
+              print_rect(s, "ditem1", r)
+              const iy = math.tointeger(math.floor(r.y)) or 0
+              if iy ~= last_item1_y then
+                last_item1_y = iy
+                io.print("item1_y=" .. iy)
+              end
+            end
+          end
+        end }
+      const cres = draw.canvas(ui, "rawpad", cui.FILL, cui.px(220.0), function (d: draw.DrawList, w: float, h: float)
+        d:touch_region(0.0, 0.0, w, h)
+        d:wheel_region(MOBILE_RAW_WHEEL_ID, 0.0, 0.0, w, h)
+      end)
+      print_rect(s, "rawpad", ui:last_rect())
+      const pd = cres.pressed
+      if pd ~= last_pen_down then
+        last_pen_down = pd
+        io.print(strings.format("pad_down=%d,pk=%d", pd and 1 or 0, ui:last_pointer_kind()))
+      end
+      const tc = ui:touch_count()
+      if tc >= 2 then
+        const p1 = ui:touch_pos(1)
+        const p2 = ui:touch_pos(2)
+        const rt = strings.format("rawtouch=n:%d,p1:%.0f,%.0f,p2:%.0f,%.0f", tc, p1.x, p1.y, p2.x, p2.y)
+        if rt ~= last_raw then
+          last_raw = rt
+          io.print(rt)
+        end
+      end
+      const rw? = draw.wheel_take(ui, MOBILE_RAW_WHEEL_ID)
+      if rw ~= nil then
+        io.print(strings.format("rawwheel=%.2f,%.2f", rw.x, rw.y))
+      end
+    end }
+  end
+  return 0
+end
+
 local function denied(): integer
   const a = app.create { title = "denied", width = 320, height = 200 }
   defer a:close()
@@ -490,6 +604,7 @@ function main(args: {string}): integer
   const a = app.create { title = "probe", width = 480, height = 360, overlay = mode == "overlay" }
   defer a:close()
   if mode == "mods" then return mods_probe(a) end
+  if mode == "mobile" then return mobile_probe(a) end
   if mode == "trace" then
     -- Every input CUI receives, as the hook sees it (never consumed). A callback
     -- must not wait, and printing may: the frame loop prints the log.
@@ -506,5 +621,5 @@ function main(args: {string}): integer
   if mode == "image" then return image_cycle(a) end
   if mode == "lost" then return lost_cycle(a) end
   if mode == "clock" then return clock(a) end
-  return basic(a, mode == "screenshot")
+  return basic(a, mode == "screenshot", mode == "trace")
 end

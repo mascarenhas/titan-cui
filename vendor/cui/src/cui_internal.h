@@ -367,6 +367,7 @@ enum { CUI__PLACE_FULL = 100, CUI__PLACE_CENTER = 101, CUI__PLACE_POINT = 102 };
 typedef struct cui_scroll_state {
     float x, y;                 /* current offset */
     float tx, ty;               /* target offset */
+    float vx, vy;               /* touch-scroll inertia velocity (points/sec) */
     float content_w, content_h; /* from last layout */
     float view_w, view_h;
     float bar_t;                /* scrollbar visibility 0..1 */
@@ -453,9 +454,16 @@ typedef struct cui_hit {
 typedef struct { cui_id id; bool inactive; } cui__focus_scope;
 typedef struct { cui_id id, layer; cui__focus_scope scope; bool component_input; } cui__focus_entry;   /* component_input: a canvas that routes its own keys */
 
-/* Hit-only flags for controls whose wheel range is separate from layout scroll.
+/* Hit-only flags for controls whose wheel/touch routing is separate from layout scroll.
  * They share cui_hit.flags with the CUI_NF_* node flags, so they sit above all of them. */
-enum { CUI_HIT_WHEEL_UP = 1 << 20, CUI_HIT_WHEEL_DOWN = 1 << 21 };
+enum {
+    CUI_HIT_WHEEL_UP     = 1 << 20,
+    CUI_HIT_WHEEL_DOWN   = 1 << 21,
+    CUI_HIT_TOUCH_SCROLL = 1 << 22,  /* set ONLY by cui__scroll_begin_ex (never wheel regions) */
+    CUI_HIT_RAW_TOUCH    = 1 << 23,  /* set by cui_touch_region */
+    CUI_HIT_TOUCH_YIELD  = 1 << 24,  /* set by cui_touch_region(..., true) */
+    CUI_HIT_SCROLL_RTL   = 1 << 25   /* scroll container is laid out right-to-left */
+};
 typedef char cui__hit_flags_above_node_flags[(unsigned)CUI_HIT_WHEEL_UP > (unsigned)CUI_NF_OVERLAY ? 1 : -1];
 
 /* A vertical delta reserved for one hit while the normal route handles X. */
@@ -475,8 +483,9 @@ typedef struct cui_modal_layer {
     int z;
 } cui_modal_layer;
 cui_interact cui__interact(cui_ctx *ui, cui_id id, int flags);
-/* the layer is the modal's, or a popup opened from inside it (cui_core.c) */
-bool cui__layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal);
+/* the layer is the modal's, or a popup opened from inside it, open or with closed_popups also
+ * one that has just closed (cui_core.c) */
+bool cui__layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal, bool closed_popups);
 void cui__mark_interactive(cui_ctx *ui, int node, int flags);
 void cui__set_cursor(cui_ctx *ui, cui_cursor c);
 void cui__wakeup_after(cui_ctx *ui, float seconds);
@@ -570,11 +579,14 @@ struct cui_ctx {
 
     /* ids */
     cui_id id_stack[CUI_ID_STACK]; int id_depth;
+    int id_overflow;   /* pushes past the stack: their pops must not pop a parent */
     int auto_counter[CUI_ID_STACK];
     int disabled_depth;
     bool disabled_stack[32]; int disabled_n;
+    int disabled_overflow;   /* pushes past the stack: their pops must not pop a parent */
     bool click_on_press;
     bool click_on_press_stack[32]; int click_on_press_n;
+    int click_on_press_overflow;   /* skipped scopes still need matching pops */
 
     /* state store (open addressing over chained entries) */
     cui_state_entry *states; int state_count, state_cap;
@@ -632,6 +644,30 @@ struct cui_ctx {
     float tx[CUI_TOUCH_MAX], ty[CUI_TOUCH_MAX];
     uint32_t tland[CUI_TOUCH_MAX];  /* when each slot landed; selects the first active touch */
     uint32_t tland_seq;             /* landing-order counter for tland */
+    struct {
+        bool enabled;
+        uint8_t state;             /* 0=IDLE, 1=PENDING, 2=SCROLLING, 3=DIRECT, 4=CANCELLED, 5=RAW_ONLY */
+        uint8_t lock_axis;         /* 1=X, 2=Y, 3=both */
+        int8_t primary_slot;
+        uint8_t mouse_kind;        /* kind carried by mouse-API events (MOUSE or PEN) */
+        uint8_t pointer_kind;      /* kind of the most recent pointer input */
+        bool mdown_from_touch;     /* mdown[0] was synthesized by the touch recognizer */
+        bool touch_press_active;   /* true while resolving a touch hit (skips CUI_NF_SCROLLBAR) */
+        bool clear_hover_next;     /* clear synthesized hover on the frame after lift */
+        bool tapped_commit;        /* single-finger touch tap committed this frame */
+        bool tapped_edit;          /* touch or pen tap landed on already-focused edit widget */
+        bool claim_requested;      /* latched by cui_touch_claim(), promoted next begin_frame */
+        bool pinch_active;
+        bool raw_pinch;            /* 2-finger gesture started over CUI_HIT_RAW_TOUCH */
+        bool scroll_rtl;
+        bool hot_use_start;        /* replay hot hit at (start_x, start_y) on PENDING->DIRECT */
+        bool tcancelled[CUI_TOUCH_MAX];
+        float pinch_dist;
+        float start_x, start_y, prev_x, prev_y;
+        float vel_x, vel_y;        /* scroll-space velocity (points/sec) */
+        double last_move_time;
+        cui_id scroll_id;
+    } tg;
     bool kdown[CUI_KEY_COUNT];
     uint8_t kpressed[CUI_KEY_COUNT];
     int mods;
@@ -644,6 +680,7 @@ struct cui_ctx {
     cui_theme target_theme;
     cui_theme_mode mode;
     cui_accent accent;
+    cui_density density;
     bool reduced_motion;
     float theme_t;              /* theme transition progress */
     cui_theme from_theme;
@@ -852,6 +889,8 @@ void cui__draw_hdash(cui_ctx *ui, float x0, float x1, float y, float dash, float
  * enough for every label in view, and cui__fl_tick_x where tick q is drawn. */
 double cui__fl_step(double raw);
 double cui__fl_ruler_step(cui_ctx *ui, float pw, double t0, double t1, double origin);
+const char *cui__fl_clock_tick(cui_ctx *ui, double t, double step, bool utc);   /* a tick at Unix time t on the clock */
+bool cui__fl_clock_origin(double origin, double epoch, bool utc, double *out);  /* the midnight before origin, in view time */
 float cui__fl_tick_x(float px0, double k, double t0, double origin, double q, double step);
 const char *cui__fl_tick(cui_ctx *ui, double t, double step);
 const char *cui__fl_dur(cui_ctx *ui, double s);
