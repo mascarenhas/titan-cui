@@ -220,10 +220,6 @@ jobs:
         if: matrix.platform == 'linux'
         run: make audit-linux
 
-      - name: Generated files, API compatibility and reference coverage (needs titan-dts-gen, clang)
-        if: matrix.platform == 'linux'
-        run: make self-test gen-check
-
       # Dynamic only (Decision 31): Titan's own suites cover --static linking; audit-linux
       # and package-smoke link the representative --static programs.
       - name: Build the examples (dynamic)
@@ -306,6 +302,10 @@ jobs:
         env:
           TITAN_ROCK_VERSION: ${{ steps.titan.outputs.version }}
         run: luarocks --tree="$TITAN_PREFIX" install titan-browser "$TITAN_ROCK_VERSION"
+
+      - name: Generated files, API compatibility and reference coverage (needs titan-dts-gen, clang)
+        if: matrix.platform == 'linux'
+        run: make self-test gen-check
 
       - name: Build, stage and lint the browser provider (and the examples on it)
         if: matrix.browser
