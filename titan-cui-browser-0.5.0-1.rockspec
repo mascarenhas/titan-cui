@@ -1,9 +1,9 @@
 rockspec_format = "3.0"
 package = "titan-cui-browser"
-version = "0.4.0-1"
+version = "0.5.0-1"
 source = {
    url = "git+https://github.com/mascarenhas/titan-cui.git",
-   tag = "v0.4.0",
+   tag = "v0.5.0",
 }
 description = {
    summary = "Browser (WebAssembly) provider of the titan-cui modules",
@@ -26,16 +26,16 @@ build needs (wasi-sdk 34); the native rock, titan-cui, never does.
 }
 dependencies = {
    "lua ~> 5.5",
-   "titan-cui == 0.4.0",
-   "titan-browser >= 0.6.6, < 0.7",
+   "titan-cui == 0.5.0",
+   "titan-browser ~> 0.7",
 }
 
 -- The browser modules are listed in scripts/cui_sources.lua (browser_roots).
--- The build profile is the browser SDK's own (lib/titan-browser/0.6/build-profile)
+-- The build profile is the browser SDK's own (lib/titan-browser/0.7/build-profile)
 -- unless TITAN_BUILD_PROFILE says otherwise; WASI_SDK_PATH and TITAN_JOBS pass
 -- through. `stage-browser` copies cui.a into dist/browser/ and the bindings
 -- modules and license texts into dist/browser/cui/, which titan-install publishes
--- below lib/titan-browser/0.6/.
+-- below lib/titan-browser/0.7/.
 build = {
    type = "command",
    build_command = '"$(LUA)" scripts/build_cui.lua build --target browser --titanc "$(SCRIPTS_DIR)/titanc" --output build/rock-browser',

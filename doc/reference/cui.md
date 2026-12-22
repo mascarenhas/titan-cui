@@ -11,7 +11,7 @@ local cui = import "cui"
 ### `VERSION`
 
 ```titan signature
-const VERSION: string = "0.4.0"
+const VERSION: string = "0.5.0"
 ```
 
 titan-cui version.

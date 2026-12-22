@@ -56,15 +56,15 @@ The manual is in [`doc/`](doc/index.md).
 
 ## Installing
 
-titan-cui needs Titan 0.6.6 or newer (below 0.7) and LuaRocks for Lua 5.5:
+titan-cui needs Titan 0.7.0 or newer and LuaRocks for Lua 5.5:
 
 ```sh
-luarocks install titan-cui        # or, from a checkout: luarocks make titan-cui-0.4.0-1.rockspec
+luarocks install titan-cui        # or, from a checkout: luarocks make titan-cui-0.5.0-1.rockspec
 titan-uninstall titan-cui         # removes the rock and the published provider
 ```
 
 The rock builds CUI from the vendored sources with `titanc` itself: no CMake,
-no WebAssembly toolchain. It publishes `lib/titan/0.6/cui.so` and `cui.a`
+no WebAssembly toolchain. It publishes `lib/titan/0.7/cui.so` and `cui.a`
 (`cui.dll` on Windows) with CUI's license and notices, and no headers.
 
 On Linux and the BSDs the default provider always has the headless backend;
@@ -118,13 +118,13 @@ always use `cui.dll`; `--static` executables are a Unix feature of Titan.
 The companion rock `titan-cui-browser` builds the same programs for a web
 page. It needs the Titan browser SDK (`titan-browser`) and wasi-sdk 34
 (browser programs also need Binaryen 133, like any Titan browser build), and
-publishes the WebAssembly provider `lib/titan-browser/0.6/cui.a` plus the host
-bindings modules in `lib/titan-browser/0.6/cui/`:
+publishes the WebAssembly provider `lib/titan-browser/0.7/cui.a` plus the host
+bindings modules in `lib/titan-browser/0.7/cui/`:
 
 ```sh
 luarocks install titan-cui-browser
 titanc -T browser --tree examples/todo-cui -o out --exe out/todo-cui.mjs main
-cp -r "$(titanc --print-root)/lib/titan-browser/0.6/cui" out/
+cp -r "$(titanc --print-root)/lib/titan-browser/0.7/cui" out/
 cp examples/web/todo-cui/index.html out/
 ```
 

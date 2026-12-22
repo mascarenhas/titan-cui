@@ -5,14 +5,14 @@
 #
 # provider (default): link the examples and test apps against the built
 #   browser provider OUT/../provider/cui.a, exactly as an outside consumer of
-#   the titan-cui-browser rock does (TITAN_PATH_0_6).
+#   the titan-cui-browser rock does (TITAN_PATH_0_7).
 # source: compile the provider modules into each image from src/ and link
 #   OUT/../libcui-browser.a (for SDKs whose browser library mode cannot link
 #   a provider that imports the standard library).
 #
 # Images go to OUT/www/<name>.mjs. The example pages as a host deploys them
 # (examples/web/<example>/ with the example's image and the bindings modules)
-# are `make browser-examples`, not this script. Needs titanc 0.6.5 with the
+# are `make browser-examples`, not this script. Needs titanc 0.7 with the
 # browser SDK on PATH and WASI_SDK_PATH; the build profile is the browser
 # SDK's own.
 set -eu
@@ -21,7 +21,7 @@ mode=${2:-provider}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out=$(mkdir -p "$out" && cd "$out" && pwd)
 sdk=$(titanc --print-root)
-: "${TITAN_BUILD_PROFILE:=$(tr -d '[:space:]' < "$sdk/lib/titan-browser/0.6/build-profile")}"
+: "${TITAN_BUILD_PROFILE:=$(tr -d '[:space:]' < "$sdk/lib/titan-browser/0.7/build-profile")}"
 export TITAN_BUILD_PROFILE
 build=$(dirname "$out")
 mkdir -p "$out/www"
@@ -32,7 +32,7 @@ image() { # name tree main
     titanc -q --incremental -T browser --tree "$root/src;$tree" -I "$root/vendor/cui/include" -I "$root/src" \
       -o "$out/obj-$name" --exe "$out/www/$name.mjs" "$@" -X "$build/libcui-browser.a"
   else
-    TITAN_PATH_0_6="$build/provider" titanc -q --incremental -T browser --tree "$tree" \
+    TITAN_PATH_0_7="$build/provider" titanc -q --incremental -T browser --tree "$tree" \
       -o "$out/obj-$name" --exe "$out/www/$name.mjs" "$@"
   fi
   echo "image: $out/www/$name.mjs"

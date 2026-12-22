@@ -596,7 +596,7 @@ To build the exact same sources for a web page (with `titan-cui-browser` install
 
 ```sh
 titanc -T browser -o out --exe out/async-dashboard.mjs main
-cp -r "$(titanc --print-root)/lib/titan-browser/0.6/cui" out/
+cp -r "$(titanc --print-root)/lib/titan-browser/0.7/cui" out/
 cp examples/web/async-dashboard/index.html out/
 ```
 

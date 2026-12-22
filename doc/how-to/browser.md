@@ -4,7 +4,7 @@ The same Titan sources that open a native window run in a web page. `cui.app` ha
 
 ## Requirements
 
-- Titan `>= 0.6.6, < 0.7` with the matching browser SDK (`titan-browser` `>= 0.6.6, < 0.7`), wasi-sdk 34 (`WASI_SDK_PATH`), and Binaryen 133.
+- Titan `>= 0.7.0` with the matching browser SDK (`titan-browser` `>= 0.7.0`), wasi-sdk 34 (`WASI_SDK_PATH`), and Binaryen 133.
 - The rocks `titan-cui` and `titan-cui-browser`:
 
   ```sh
@@ -12,21 +12,20 @@ The same Titan sources that open a native window run in a web page. `cui.app` ha
   luarocks install titan-cui-browser
   ```
 
-  `titan-cui-browser` installs the WebAssembly provider `lib/titan-browser/0.6/cui.a` and the host bindings modules in `lib/titan-browser/0.6/cui/`.
+  `titan-cui-browser` installs the WebAssembly provider `lib/titan-browser/0.7/cui.a` and the host bindings modules in `lib/titan-browser/0.7/cui/`.
 
 ## Build the image
 
 ```sh
-export TITAN_BUILD_PROFILE="$(cat "$(titanc --print-root)/lib/titan-browser/0.6/build-profile")"
 titanc -T browser --tree examples/todo-cui -o out --exe out/todo-cui.mjs main
 ```
 
-Configure `TITAN_BUILD_PROFILE` to match your installed browser SDK before invoking `titanc -T browser`. `out/` now holds `todo-cui.mjs`, `todo-cui.wasm`, `todo-cui.wasm.trace` (the trace table error messages use; the loader fetches it at startup), `todo-cui.wasm.map` (optional, for developer tools), and, because the app uses `titan.sqlite3`, `todo-cui.worker.mjs` and `todo-cui.sqlite3.wasm`. Deploy all of them next to the page.
+`titanc -T browser` follows the build profile sealed into the installed browser SDK's `target.tpk` (`lib/titan-browser/0.7/build-profile` records it). `out/` now holds `todo-cui.mjs`, `todo-cui.wasm`, `todo-cui.wasm.trace.gz` (the trace table error messages use; the loader fetches it at startup), `todo-cui.wasm.map` (optional, for developer tools), and, because the app uses `titan.sqlite3`, `todo-cui.worker.mjs` and `todo-cui.sqlite3.wasm`. Deploy all of them next to the page.
 
 Copy the bindings modules and the page into `out/`:
 
 ```sh
-cp -r "$(titanc --print-root)/lib/titan-browser/0.6/cui" out/
+cp -r "$(titanc --print-root)/lib/titan-browser/0.7/cui" out/
 cp examples/web/todo-cui/index.html out/
 ```
 
@@ -149,7 +148,7 @@ Copy and cut stay inside the app unless the page composes `cui-clipboard.binding
 
 `cui` resolves `cui-panel`, `cui-page`, and `cui-webgl` host bindings only when `app.create()` runs—importing `cui` or linking `cui.a` requires no DOM elements at module load. A single WebAssembly image can therefore serve both an interactive UI and a headless CLI or offscreen sub-mode without creating dummy `<canvas>` or `<textarea>` elements.
 
-Compile the image once with Titan 0.6.6's named `compile()` helper, then pass `{ ...bundle }` into `create(...)`:
+Compile the image once with Titan's named `compile()` helper, then pass `{ ...bundle }` into `create(...)`:
 
 ```js
 import create, { compile } from "./my-app.mjs";
@@ -213,12 +212,12 @@ For automatic or GPU renderer selection (`app.RENDERER_AUTO` or `app.RENDERER_GP
 
 ## Run it from the command line
 
-The browser SDK installs `titan-browser-run` under `lib/titan-browser/0.6/`. GUI applications require `--engine chromium` (Node does not provide a browser DOM). The runner passes a container as `root`, so compose the page profile alongside `cui-webgl`:
+The browser SDK installs `titan-browser-run` under `lib/titan-browser/0.7/`. GUI applications require `--engine chromium` (Node does not provide a browser DOM). The runner passes a container as `root`, so compose the page profile alongside `cui-webgl`:
 
 ```sh
 titanc -T browser --tree examples/hello-cui -o out-hello --exe out-hello/hello-cui.mjs main
-cp -r "$(titanc --print-root)/lib/titan-browser/0.6/cui" out-hello/
-"$(titanc --print-root)/lib/titan-browser/0.6/titan-browser-run" --engine chromium --root out-hello \
+cp -r "$(titanc --print-root)/lib/titan-browser/0.7/cui" out-hello/
+"$(titanc --print-root)/lib/titan-browser/0.7/titan-browser-run" --engine chromium --root out-hello \
   --bindings out-hello/cui/cui.bindings.mjs --bindings out-hello/cui/cui-page.bindings.mjs \
   --bindings out-hello/cui/cui-webgl.bindings.mjs out-hello/hello-cui.mjs
 ```

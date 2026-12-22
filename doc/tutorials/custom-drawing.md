@@ -295,7 +295,7 @@ Compile the same `main.titan` for the browser (see [Build and host a browser app
 
 ```sh
 titanc -T browser -o out --exe out/orbital-hud.mjs main
-cp -r "$(titanc --print-root)/lib/titan-browser/0.6/cui" out/
+cp -r "$(titanc --print-root)/lib/titan-browser/0.7/cui" out/
 cp examples/web/orbital-hud/index.html examples/web/orbital-hud/panel.html examples/web/orbital-hud/overlay.html out/
 ```
 

@@ -569,10 +569,10 @@ end
 
 local function lint_env(target, opts)
    if target == "native" then
-      return "TITAN_PATH_0_6=" .. q(opts.native .. ";" .. SDK.root .. "/lib/titan/0.6"), ""
+      return "TITAN_PATH_0_7=" .. q(opts.native .. ";" .. SDK.root .. "/lib/titan/0.7"), ""
    end
-   local profile = read_file(SDK.root .. "/lib/titan-browser/0.6/build-profile"):gsub("%s+", "")
-   return "TITAN_PATH_0_6=" .. q(opts.browser .. ";" .. SDK.root .. "/lib/titan-browser/0.6") ..
+   local profile = read_file(SDK.root .. "/lib/titan-browser/0.7/build-profile"):gsub("%s+", "")
+   return "TITAN_PATH_0_7=" .. q(opts.browser .. ";" .. SDK.root .. "/lib/titan-browser/0.7") ..
       " TITAN_BUILD_PROFILE=" .. q(profile), "-T browser"
 end
 
