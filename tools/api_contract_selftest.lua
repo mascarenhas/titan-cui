@@ -120,7 +120,7 @@ end
 -- a long comment is a separator, never glue: each of these is the forbidden construct to the parser
 case("comment between `local` and `foreign`", 3, { "kanban.titan:8: contains a foreign function" },
    put("src/cui/kanban/kanban.titan", CLEAN:format("kanban") .. "local--[[x]]foreign function g() end\n"),
-   { purity_lines = 2 })
+   { purity_lines = 1 })
 case("comment between `import` and a source path", 3, { "forms.titan:8: imports the source x.titan" },
    put("src/cui/forms/forms.titan", CLEAN:format("forms") .. "local x = import--[[x]]\"x.titan\"\n"),
    { purity_lines = 1 })

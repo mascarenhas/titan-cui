@@ -6,7 +6,7 @@
 luarocks install titan-cui
 ```
 
-The rock needs Titan 0.7.0 or newer. It builds CUI from its vendored sources with the Titan toolchain itself (no CMake, no browser tools) and publishes `cui.so` + `cui.a` (`cui.dll` on Windows) into the Titan SDK, with CUI's license and the notices of the fonts, icons and libraries it embeds. Remove it with `titan-uninstall titan-cui`.
+The rock needs Titan 0.7.x (`titan ~> 0.7`). It builds CUI from its vendored sources with `clang` and `titanc` (no CMake, no browser tools) and publishes `cui.so` + `cui.a` (`cui.dll` on Windows) into the Titan SDK, with CUI's license and the notices of the fonts, icons and libraries it embeds. Remove it with `titan-uninstall titan-cui`.
 
 On Linux and the BSDs the headless backend is always built. To include Wayland and X11, the build needs `pkg-config`, their development headers and, for Wayland, `wayland-scanner` with wayland-protocols 1.31 or newer. These are build-time files only: programs built with the default provider never link the window systems' libraries, see [Linux window backends](../explanation/linux-backends.md).
 
@@ -70,6 +70,6 @@ make vendor-test              # CUI's own suite on the vendored fork sources (CM
 make self-test                # build script, package-smoke preflight, bindings and component generator checks
 ```
 
-Outputs go to `build/<platform>-<profile>/`; `make BUILD=<dir>` changes the root. `lint`, `test`, `examples` and `screenshot` first bring the vendored CUI archive and the provider up to date with the current sources (`titanc --incremental`, so an unchanged tree compiles nothing), and builds sharing an output directory take turns through a lock, so `make -j4 build test examples` is safe.
+Outputs go to `build/<platform>-<profile>/`; `make BUILD=<dir>` changes the root. `lint`, `test`, `examples` and `screenshot` first bring the vendored CUI archive and the provider up to date with the current sources (`clang` with `-MMD` header depfiles and `titanc --incremental`, so an unchanged tree compiles nothing), and builds sharing an output directory take turns through a lock, so `make -j4 build test examples` is safe.
 
 On Linux, window tests never use your desktop's display. They run on `CUI_TEST_BACKEND`: `x11` (the default when `xvfb-run` exists, otherwise `headless`) inside an Xvfb server of their own, started with `-noreset` because Xvfb otherwise resets when its last client disconnects and refuses the next connection; `wayland` inside a headless `cage` compositor of their own; or `headless`. Each run gets an empty private `XDG_RUNTIME_DIR`. `CUI_USE_DISPLAY=1` runs on your display instead. On macOS and Windows window tests run in the desktop session. Set `CUI_REQUIRE_APP=1` to make a missing window backend a test failure instead of a skip, and `CUI_ASAN=1` to build `c-test` with AddressSanitizer and UBSan (with `clang` unless `CC` says otherwise).

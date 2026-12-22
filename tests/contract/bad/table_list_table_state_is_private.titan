@@ -1,4 +1,4 @@
--- expect: field 'order' not found in record 'cui.views.Table'
+-- expect: field 'order' not found in record 'cui.views.Table<|table_list_table_state_is_private.Row|>'
 local views = import "cui.views"
 
 --- A row.

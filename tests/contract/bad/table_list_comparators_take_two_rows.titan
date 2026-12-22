@@ -1,4 +1,4 @@
--- expect: expected (function (table_list_comparators_take_two_rows.Row, table_list_comparators_take_two_rows.Row): boolean)? but found function (table_list_comparators_take_two_rows.Row): boolean
+-- expect: expected (function (table_list_comparators_take_two_rows.Row, table_list_comparators_take_two_rows.Row): boolean)? but found function (table_list_comparators_take_two_rows.Row, table_list_comparators_take_two_rows.Row, table_list_comparators_take_two_rows.Row): boolean
 local views = import "cui.views"
 
 --- A row.
@@ -7,8 +7,10 @@ record Row
   const name: string
 end
 
---- A comparator of one row.
+--- A comparator requiring three rows (in Titan 0.7 a one-argument comparator is
+-- permitted by callable shape adjustment composed with optional wrapping,
+-- while a third required parameter is rejected).
 -- @return The column.
 function f(): views.Column<|Row|>
-  return views.Column<|Row|> { title = "Name", less = function (a: Row): boolean return a.name == "" end }
+  return views.Column<|Row|> { title = "Name", less = function (a: Row, b: Row, c: Row): boolean return a.name == b.name and c.name == "" end }
 end

@@ -1,4 +1,4 @@
--- expect: field 'held' not found in record 'cui.kanban.Lane'
+-- expect: field 'held' not found in record 'cui.kanban.Lane<|kit_lane_state_is_private.Card|>'
 local cui = import "cui"
 local kanban = import "cui.kanban"
 local forms = import "cui.forms"

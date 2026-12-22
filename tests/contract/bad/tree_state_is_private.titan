@@ -1,4 +1,4 @@
--- expect: field 'nodes' not found in record 'cui.views.Tree'
+-- expect: field 'nodes' not found in record 'cui.views.Tree<|tree_state_is_private.Item|>'
 local cui = import "cui"
 local views = import "cui.views"
 

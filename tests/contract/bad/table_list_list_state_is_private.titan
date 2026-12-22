@@ -1,4 +1,4 @@
--- expect: field 'ids' not found in record 'cui.views.List'
+-- expect: field 'ids' not found in record 'cui.views.List<|string|>'
 local views = import "cui.views"
 
 --- An item's private id.

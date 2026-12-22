@@ -57,11 +57,77 @@ function sdk.reexec(s, script, argv)
    os.exit(how == "exit" and code or 128 + (code or 0))
 end
 
--- the compiler's parser module, from the SDK
+local function read_all(path)
+   local f = io.open(path, "rb")
+   if not f then return nil end
+   local s = f:read("a")
+   f:close()
+   return s
+end
+
+local function file_exists(path)
+   local f = io.open(path, "rb")
+   if not f then return false end
+   f:close()
+   return true
+end
+
+local function hash_hex(s)
+   local h1, h2 = 0x811c9dc5, 0x01000193
+   for i = 1, #s do
+      local b = s:byte(i)
+      h1 = ((h1 ~ b) * 0x01000193) & 0xffffffff
+      h2 = ((h2 ~ (b + (i & 0xff))) * 0x85ebca6b) & 0xffffffff
+   end
+   return ("%08x%08x"):format(h1, h2)
+end
+
+-- the compiler's parser, via compiled parse_ast.titan against the selected SDK
 function sdk.parser(s)
-   package.path = s.root .. "/share/lua/5.5/?.lua;" .. s.root .. "/share/lua/5.5/?/init.lua;" .. package.path
-   package.cpath = s.root .. "/lib/lua/5.5/?.so;" .. s.root .. "/lib/lua/5.5/?.dll;" .. package.cpath
-   return require("titan-compiler.parser")
+   local windows = package.config:sub(1, 1) == "\\"
+   local ext = windows and ".dll" or ".so"
+   local dir = (debug.getinfo(1, "S").source:match("^@?(.*)[/\\][^/\\]+$") or ".")
+   local helper_src = dir .. "/parse_ast.titan"
+   local src_bytes = read_all(helper_src) or error("missing parser helper: " .. helper_src, 0)
+   local tpk_bytes = read_all(s.root .. "/lib/titan/0.7/target.tpk") or error("missing target pack in " .. s.root, 0)
+   local tmpbase = os.getenv("TMPDIR") or os.getenv("TEMP") or "/tmp"
+   local cache = tmpbase .. "/titan-cui-ast-" .. hash_hex(s.root .. "\0" .. src_bytes .. "\0" .. tpk_bytes)
+   local lib = cache .. "/parse_ast" .. ext
+   if not file_exists(lib) then
+      math.randomseed(os.time() + math.floor(os.clock() * 1000000))
+      local stage = ("%s.%06x%06x"):format(cache, math.random(0, 0xffffff), math.random(0, 0xffffff))
+      local cmd
+      if windows then
+         cmd = 'mkdir "' .. stage .. '" && "' .. s.titanc .. '" -o "' .. stage .. '" --tree "' .. dir .. '" parse_ast'
+      else
+         cmd = "mkdir -p " .. q(stage) .. " && env -u TITAN_PATH -u TITAN_ROOT -u TITAN_TARGET " ..
+            q("TITAN_PATH_0_7=" .. s.root .. "/lib/titan/0.7") .. " " ..
+            q(s.titanc) .. " -o " .. q(stage) .. " --tree " .. q(dir) .. " parse_ast"
+      end
+      local out, ok = sh(cmd)
+      if not ok then
+         if not windows then os.execute("rm -rf " .. q(stage)) end
+         error("failed to compile " .. helper_src .. " with " .. s.titanc .. ":\n" .. out, 0)
+      end
+      local rok = os.rename(stage, cache)
+      if not rok then
+         if not windows then os.execute("rm -rf " .. q(stage)) end
+         if not file_exists(lib) then error("failed to publish parser helper at " .. cache, 0) end
+      end
+   end
+   package.cpath = cache .. "/?" .. ext .. ";" .. s.root .. "/lib/lua/5.5/?" .. ext .. ";" .. package.cpath
+   require("titan")
+   require("titan-compiler.parser")
+   local mod = require("parse_ast")
+   local json = dofile(dir .. "/json.lua")
+   return {
+      parse = function(name, text)
+         local res = json.decode(mod.parse_json(name, text))
+         if not res.ok then return nil, res.error end
+         return res.nodes, nil
+      end,
+      error_to_string = function(err) return tostring(err) end,
+   }
 end
 
 return sdk

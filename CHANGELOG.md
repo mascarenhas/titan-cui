@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0 (2026-12-21)
+
+Titan 0.7.0 (ABI 3) compatibility release. Requires **Titan 0.7**
+(`titan ~> 0.7`, `titan-browser ~> 0.7` for `titan-cui-browser`). Users on
+Titan 0.6 should stay on `titan-cui` `0.4.0` (`luarocks install titan-cui 0.4.0`
+and `luarocks install titan-cui-browser 0.4.0`).
+
+- **Titan 0.7.0 (ABI 3) toolchain & packaging:** Bumped `titan-cui` and
+  `titan-cui-browser` to `0.5.0-1` (`titan-cui == 0.5.0`), updated module paths
+  to `0.7` / `TITAN_PATH_0_7`, and updated browser target checks to
+  `target.tpk`, `${m//./_}.o` archive members, and `.wasm.trace.gz`.
+- **Direct `clang` C compilation:** Replaced retired `titanc --cflag` with
+  direct `clang` compilation of `vendor/cui` and `app_gate.c` (reading Wasm
+  features from `lib/titan-browser/0.7/target.tpk` on browser builds) and
+  passing the compiled `.o` files via `-X` for library builds.
+
 ## 0.4.0 (2026-12-13)
 
 Mobile touch-scrolling with inertia, slider directional lock and touch density,

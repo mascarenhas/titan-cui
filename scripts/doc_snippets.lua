@@ -476,7 +476,8 @@ local function check_signatures(blocks, api, work)
                   if node._tag == "Ast.TopLevelImport" then
                      if not api.modules[node.modname] then
                         local found = false
-                        for _, m in ipairs(STDLIB) do found = found or m == node.modname end
+                        local bare = node.modname:gsub("^titan%.", "")
+                        for _, m in ipairs(STDLIB) do found = found or m == bare end
                         if not found then
                            problem(b.file, b.body_line + map[node.loc.line - #header] - 1, "imports " .. node.modname .. ", which does not exist")
                         end
@@ -507,7 +508,7 @@ local function check_signatures(blocks, api, work)
    local dir = work .. "/signatures"
    capture("mkdir -p " .. q(dir .. "/tools"))
    capture("cp " .. q(ROOT .. "/tools/api_surface.lua") .. " " .. q(ROOT .. "/tools/json.lua") .. " " ..
-      q(ROOT .. "/tools/titan_sdk.lua") .. " " .. q(dir .. "/tools/"))
+      q(ROOT .. "/tools/titan_sdk.lua") .. " " .. q(ROOT .. "/tools/parse_ast.titan") .. " " .. q(dir .. "/tools/"))
    for rel, lines in pairs(files) do
       capture("mkdir -p " .. q(dir .. "/" .. rel:match("^(.*)/")))
       write_file(dir .. "/" .. rel, table.concat(lines, "\n") .. "\n")

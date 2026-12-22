@@ -1,4 +1,4 @@
--- expect: field 'home' not found in record 'cui.kanban.Board'
+-- expect: field 'home' not found in record 'cui.kanban.Board<|kit_board_state_is_private.Card|>'
 local cui = import "cui"
 local kanban = import "cui.kanban"
 local forms = import "cui.forms"

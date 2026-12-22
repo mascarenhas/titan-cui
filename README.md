@@ -56,14 +56,14 @@ The manual is in [`doc/`](doc/index.md).
 
 ## Installing
 
-titan-cui needs Titan 0.7.0 or newer and LuaRocks for Lua 5.5:
+titan-cui needs Titan 0.7.x (`titan ~> 0.7`) and LuaRocks for Lua 5.5:
 
 ```sh
 luarocks install titan-cui        # or, from a checkout: luarocks make titan-cui-0.5.0-1.rockspec
 titan-uninstall titan-cui         # removes the rock and the published provider
 ```
 
-The rock builds CUI from the vendored sources with `titanc` itself: no CMake,
+The rock builds CUI from the vendored sources with `clang` and `titanc`: no CMake,
 no WebAssembly toolchain. It publishes `lib/titan/0.7/cui.so` and `cui.a`
 (`cui.dll` on Windows) with CUI's license and notices, and no headers.
 
@@ -169,15 +169,18 @@ make browser-test    # the example pages and test apps in headless Chromium (CAS
 
 `lint`, `test`, `examples` and `screenshot` first bring `libcui` and the
 provider up to date with the current sources, so an edited C file or header is
-always what they use. That step goes through `titanc --incremental`: when
-nothing changed it compiles nothing and leaves the archive untouched. Builds
-that share an output directory take turns (a lock in
-`<out>/.build_cui.lock`), so `make -j4 build test examples` is safe.
+always what they use. The C objects are cached via `clang -MMD` header
+depfiles and compiler/flag stamps (when `lfs` is available), and the Titan
+modules go through `titanc --incremental`: when nothing changed it compiles
+nothing and leaves the archive untouched. Builds that share an output
+directory take turns (a lock in `<out>/.build_cui.lock`), so
+`make -j4 build test examples` is safe.
 
 `TITAN_BUILD_PROFILE` (`production` or `validation`) and `TITAN_JOBS` are
-honored. CUI is compiled with Titan's own C flags for the profile (through
-`titanc -c --c-source`), so its objects always match the Titan objects they
-are linked with. The build script accepts Linux, the BSDs (FreeBSD, NetBSD,
+honored. CUI is compiled directly with `clang` using matching profile and
+target flags (reading Wasm features from `lib/titan-browser/0.7/target.tpk`
+for browser builds), so its objects always match the Titan objects they are
+linked with. The build script accepts Linux, the BSDs (FreeBSD, NetBSD,
 OpenBSD, DragonFly), macOS and Windows, and refuses any other host; the CI
 matrix runs Linux, macOS and Windows.
 
