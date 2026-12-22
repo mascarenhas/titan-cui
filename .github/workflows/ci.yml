@@ -81,7 +81,7 @@ jobs:
           # shellcheck disable=SC2086  # the package list is separate words
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
             build-essential ca-certificates cmake curl git gnupg libreadline-dev libssl-dev \
-            lsb-release ninja-build pkg-config unzip zip $PLATFORM_PACKAGES
+            lsb-release ninja-build pkg-config unzip zip zlib1g-dev $PLATFORM_PACKAGES
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
             | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
           echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
@@ -261,13 +261,14 @@ jobs:
           {
             echo "WASI_SDK_PATH=$tools/wasi-sdk-34.0-x86_64-linux"
             echo "BINARYEN_ROOT=$tools/binaryen-version_133"
+            echo "WASM_OPT=$tools/binaryen-version_133/bin/wasm-opt"
           } >> "$GITHUB_ENV"
 
       - name: Install Node 26
         if: matrix.browser
         uses: actions/setup-node@v4
         with:
-          node-version: "26"
+          node-version: ${{ env.TITAN_NODE_VERSION }}
 
       - name: Install headless Chrome
         if: matrix.browser
@@ -532,7 +533,7 @@ jobs:
           location: C:/cui-msys2
           cache: true
           install: >-
-            git make perl curl tar unzip
+            git make perl curl tar unzip diffutils
             mingw-w64-clang-x86_64-clang
             mingw-w64-clang-x86_64-lld
             mingw-w64-clang-x86_64-llvm
