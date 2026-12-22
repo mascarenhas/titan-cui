@@ -65,7 +65,7 @@ Compile your browser-only HUD module against `titan-cui-browser`, copy the bindi
 
 ```sh
 titanc -T browser --tree examples/orbital-hud -o out --exe out/orbital-hud-hud.mjs hud_main
-cp -r "$(titanc --print-root)/lib/titan-browser/0.6/cui" out/
+cp -r "$(titanc --print-root)/lib/titan-browser/0.7/cui" out/
 cp examples/web/orbital-hud/hud.html out/
 ```
 

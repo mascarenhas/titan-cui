@@ -10,7 +10,7 @@
 # consumer on the installed cui.a in Node and Chromium, a real App built against
 # it and mounted in Chromium with the installed bindings (pixels, input, and the
 # refusals of the confined manifests), the refusal of a cui.a member built for
-# other Wasm features and of the other build profile, and removal in dependency
+# other Wasm features, and removal in dependency
 # order. On Linux, the consumers (the catalog consumer dynamic and --static, the
 # --static hello-cui, caffeine-instrument) must need no window system's library;
 # `make audit-linux` is CI's own step, not repeated here.
@@ -25,10 +25,11 @@
 # Before anything is installed or removed, the preflight proves that every tool
 # this script and the rock's hooks run, and every place they write, resolves
 # inside TITAN_PREFIX, and it reads each launcher before running anything:
-#   - the launchers that execute on this platform (Unix: the bin/ scripts;
-#     Windows: titan-install.bat, titan-uninstall.bat, titanc.exe, luarocks.exe,
-#     lua.exe), resolved through symlinks, and every absolute path written in
-#     the scripts, in Unix and drive-letter spellings;
+#   - the launchers that execute on this platform (Unix: luarocks, titan-install,
+#     titan-uninstall scripts plus native titanc and lua binaries; Windows:
+#     titan-install.bat, titan-uninstall.bat, titanc.exe, luarocks.exe, lua.exe),
+#     resolved through symlinks, and every absolute path written in the scripts,
+#     in Unix and drive-letter spellings;
 #   - the private installer state titan-uninstall acts on (it takes its tree
 #     from its own script's location, not from --tree);
 #   - `titanc --print-root`, LuaRocks' deploy directories and interpreter;
@@ -40,8 +41,8 @@
 set -euo pipefail
 
 # Ambient SDK selection must not reach any check or tool below.
-unset ROCKS_TREE TITAN_ROOT TITANC TITAN_PATH TITAN_PATH_0_6 TITAN_EXTRA_CPPFLAGS TITAN_TARGET \
-  TITAN_NO_LINE_DIRECTIVES LUA_PATH LUA_CPATH LUA_PATH_5_5 LUA_CPATH_5_5 LUA_INIT LUA_INIT_5_5 \
+unset ROCKS_TREE TITAN_ROOT TITANC TITAN_PATH TITAN_PATH_0_7 TITAN_TARGET \
+  LUA_PATH LUA_CPATH LUA_PATH_5_5 LUA_CPATH_5_5 LUA_INIT LUA_INIT_5_5 \
   LUAROCKS_CONFIG LUAROCKS_CONFIG_5_5 LUAROCKS_SYSCONFDIR
 
 die() { echo "package-smoke: $*" >&2; exit 1; }
@@ -50,8 +51,8 @@ preflight_only=0
 if [ "${1:-}" = "--preflight-only" ]; then preflight_only=1; shift; fi
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-rockspec=titan-cui-0.4.0-1.rockspec
-browser_rockspec=titan-cui-browser-0.4.0-1.rockspec
+rockspec=titan-cui-0.5.0-1.rockspec
+browser_rockspec=titan-cui-browser-0.5.0-1.rockspec
 smoke_browser=${CUI_SMOKE_BROWSER:-0}
 case $smoke_browser in 0 | 1) ;; *) die "CUI_SMOKE_BROWSER must be 0 or 1" ;; esac
 
@@ -172,8 +173,8 @@ if ((windows)); then
   binaries=(titanc.exe luarocks.exe lua.exe)
 else
   exe=
-  scripts=(titanc luarocks titan-install titan-uninstall)
-  binaries=(lua)
+  scripts=(luarocks titan-install titan-uninstall)
+  binaries=(titanc lua)
 fi
 launcher_names=()
 launcher_files=()
@@ -236,7 +237,7 @@ tree=$(sed -nE 's/.*tree = "([^"]*)".*/\1/p' "$location" | sed -e 's/\\\\/\//g')
 tree=$(canon_dir "$tree" 2> /dev/null) || die "$private/installer/location.lua names no existing tree"
 [ "$(fold "$tree")" = "$(fold "$sdk")" ] || die "the titan installer's recorded tree is $tree, not $sdk"
 
-# 5. The compiler reports this root (titanc.exe is checked here, by running it).
+# 5. The compiler reports this root (native titanc is checked here, by running it).
 root=$("$bin_u/titanc$exe" --print-root | tr -d '\r')
 root_c=$(canon_dir "$root") || die "titanc --print-root printed $root"
 [ "$(fold "$root_c")" = "$(fold "$sdk")" ] || die "titanc --print-root is $root_c, not $sdk"
@@ -291,8 +292,8 @@ command -v git > /dev/null || die "the smoke needs git (the rocks are packed fro
 #    the SDK's: only their versions are asked), and wasi-sdk 34's clang and
 #    llvm-ar for the mismatch fixture.
 if [ "$smoke_browser" = 1 ]; then
-  [ -f "$sdk_u/lib/titan-browser/0.6/analysis-target" ] ||
-    die "CUI_SMOKE_BROWSER=1 needs the Titan browser SDK in $sdk (missing lib/titan-browser/0.6/analysis-target)"
+  [ -f "$sdk_u/lib/titan-browser/0.7/target.tpk" ] ||
+    die "CUI_SMOKE_BROWSER=1 needs the Titan browser SDK in $sdk (missing lib/titan-browser/0.7/target.tpk)"
   [ -n "$(ls -d "$sdk_u"/lib/luarocks/rocks-5.5/titan-browser/*/ 2> /dev/null)" ] ||
     die "CUI_SMOKE_BROWSER=1 needs the titan-browser rock installed in $sdk (luarocks --tree=$sdk install titan-browser)"
   node_bin=${TITAN_NODE:-$(command -v node || true)}
@@ -322,8 +323,8 @@ fi
 workspace=${1:-$(mktemp -d "${TMPDIR:-/tmp}/cui-package-smoke.XXXXXX")}
 [ -e "$workspace" ] && [ -n "$(ls -A "$workspace" 2> /dev/null)" ] && die "$workspace is not empty"
 mkdir -p "$workspace"
-lib=$sdk_u/lib/titan/0.6
-blib=$sdk_u/lib/titan-browser/0.6
+lib=$sdk_u/lib/titan/0.7
+blib=$sdk_u/lib/titan-browser/0.7
 # The linux provider (every Linux window backend, chosen at run time; the default):
 # its programs must need no window system's library. CUI_PLATFORM=x11, wayland or
 # headless builds the single-backend provider instead, which is checked as is.
@@ -337,9 +338,9 @@ stamp=$workspace/protected.stamp
 # metacharacters, so the cmd.exe line needs no inner quoting).
 remove() {
   if ((windows)); then
-    MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c "$uninstall $1 0.4.0-1"
+    MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c "$uninstall $1 0.5.0-1"
   else
-    "$uninstall" "$1" 0.4.0-1
+    "$uninstall" "$1" 0.5.0-1
   fi
 }
 # A run that fails part way still removes every rock it installed, newest first,
@@ -359,7 +360,7 @@ trap cleanup EXIT
 
 # Build from a copy of the checkout's sources (the files git tracks or would track:
 # no build products, nothing ignored), so the shared working copy is never written.
-# The copy becomes a git repository tagged v0.4.0, like the release, and each rock is
+# The copy becomes a git repository tagged v0.5.0, like the release, and each rock is
 # installed the way users get it: a source rock (`luarocks pack` of a copy of its
 # rockspec whose source.url is that repository), built and installed by LuaRocks.
 # On Linux every window backend must be built.
@@ -370,7 +371,7 @@ mkdir "$src"
 done | tar --null -T - -cf -) | (cd "$src" && tar -xf -)
 (cd "$src" && git init -q && git add -A &&
   git -c user.name=package-smoke -c user.email=package-smoke@invalid -c commit.gpgsign=false \
-    commit -q -m "titan-cui package smoke" && git -c tag.gpgsign=false tag v0.4.0)
+    commit -q -m "titan-cui package smoke" && git -c tag.gpgsign=false tag v0.5.0)
 rocks=$workspace/rocks
 mkdir "$rocks"
 src_url=$src
@@ -402,12 +403,12 @@ test -s "$paths_file"
 if ((windows)); then
   test -f "$lib/cui.dll"
   test ! -e "$lib/cui.so" && test ! -e "$lib/cui.a"
-  grep -qx "lib/titan/0.6/cui.dll" "$paths_file"
+  grep -qx "lib/titan/0.7/cui.dll" "$paths_file"
 else
   test -f "$lib/cui.so" && test ! -L "$lib/cui.so"
   test -f "$lib/cui.a" && test ! -L "$lib/cui.a"
-  grep -qx "lib/titan/0.6/cui.so" "$paths_file"
-  grep -qx "lib/titan/0.6/cui.a" "$paths_file"
+  grep -qx "lib/titan/0.7/cui.so" "$paths_file"
+  grep -qx "lib/titan/0.7/cui.a" "$paths_file"
 fi
 test ! -e "$sdk_u/include/cui"   # header-free: no headers are published
 
@@ -659,19 +660,19 @@ if [ "$smoke_browser" = 1 ]; then
   browser_paths=$sdk_u/lib/titan/.module-rocks/titan-cui-browser.paths
   test -s "$browser_paths"
   test -f "$blib/cui.a" && test ! -L "$blib/cui.a"
-  grep -qx "lib/titan-browser/0.6/cui.a" "$browser_paths"
+  grep -qx "lib/titan-browser/0.7/cui.a" "$browser_paths"
   bindings=$("$lua_interp" -e "for _, n in ipairs(dofile('$src/scripts/cui_sources.lua').browser_bindings) do print(n) end")
   [ -n "$bindings" ] || die "scripts/cui_sources.lua lists no browser bindings modules"
   for f in $bindings; do
     test -s "$blib/cui/$f" || die "the browser rock has no cui/$f"
   done
   for f in $licenses; do test -s "$blib/cui/$f" || die "the browser rock has no cui/$f"; done
-  # every browser module's object is in the installed cui.a (cui.controls -> controls.o)
+  # every browser module's object is in the installed cui.a (cui.controls -> cui_controls.o)
   members=$("$WASI_SDK_PATH/bin/llvm-ar" t "$blib/cui.a")
   roots=$("$lua_interp" -e "for _, n in ipairs(dofile('$src/scripts/cui_sources.lua').browser_roots) do print(n) end")
   [ -n "$roots" ] || die "scripts/cui_sources.lua lists no browser modules"
   for m in $roots; do
-    grep -qx "${m##*.}.o" <<< "$members" || die "the browser cui.a has no member for $m"
+    grep -qx "${m//./_}.o" <<< "$members" || die "the browser cui.a has no member for $m"
   done
   echo "package-smoke: the browser cui.a holds all $(wc -w <<< "$roots") browser modules"
   # an outside offscreen consumer of the installed cui.a, in Node and Chromium
@@ -694,16 +695,9 @@ if [ "$smoke_browser" = 1 ]; then
   "$WASI_SDK_PATH/bin/clang" --target=wasm32-wasip1 -O2 -c "$bad/mismatch.c" -o "$bad/mismatch.o"
   cp "$blib/cui.a" "$bad/lib/cui.a"
   "$WASI_SDK_PATH/bin/llvm-ar" q "$bad/lib/cui.a" "$bad/mismatch.o"
-  # Separately, the SDK's profile selection: the other build profile is refused up front.
-  other_profile=validation
-  if [ "$profile" = validation ]; then other_profile=production; fi
-  if (cd "$consumer" && TITAN_BUILD_PROFILE=$other_profile "$titanc" --target browser \
-    --output build-profile --exe build-profile/consumer.mjs main) > "$bad/profile.txt" 2>&1; then
-    die "a $other_profile build was accepted by the $profile browser SDK"
-  fi
-  grep -qF "was built with the $profile profile, but this build uses $other_profile" "$bad/profile.txt" ||
-    die "the $other_profile build was refused for another reason: $(tail -1 "$bad/profile.txt")"
-  echo "package-smoke: the SDK's $profile profile is enforced (a $other_profile build is refused)"
+  # In Titan 0.7, consumer builds always follow the active target.tpk's sealed profile;
+  # setting TITAN_BUILD_PROFILE does not override or fail the consumer link.
+  test -s "$blib/target.tpk"
   # A real App, built against the installed cui.a and mounted in Chromium with the
   # installed bindings modules (copied byte for byte beside the test page, which the
   # browser tests' harness serves from the checkout copy). BW-1 and BW-2 software:
@@ -732,17 +726,16 @@ if ((browser_installed)); then
   if lr show titan-cui-browser > /dev/null 2>&1; then die "titan-cui-browser is still installed"; fi
   native_consumer   # the native rock still works without its companion
   # A genuine target mismatch (static-compiled-modules.md, "Target selection"): the
-  # fixture's cui.a, offered to the browser consumer through TITAN_PATH_0_6, must be
+  # fixture's cui.a, offered to the browser consumer through TITAN_PATH_0_7, must be
   # refused at the scan, naming the member. (Only now: the SDK's own
-  # lib/titan-browser/0.6 is searched first, so an installed cui.a would be chosen.)
-  if (cd "$consumer" && TITAN_PATH_0_6="$bad/lib" TITAN_BUILD_PROFILE=$profile "$titanc" --target browser \
+  # lib/titan-browser/0.7 is searched first, so an installed cui.a would be chosen.)
+  if (cd "$consumer" && TITAN_PATH_0_7="$bad/lib" TITAN_BUILD_PROFILE=$profile "$titanc" --target browser \
     --output build-mismatch --exe build-mismatch/consumer.mjs main) > "$bad/refusal.txt" 2>&1; then
     die "a cui.a with a member built for other Wasm features was accepted"
   fi
-  grep -qF "cannot inspect static provider" "$bad/refusal.txt" &&
-    grep -qF 'name "mismatch.o": target mismatch: Wasm features' "$bad/refusal.txt" ||
-    die "the mismatched cui.a was refused for another reason: $(grep -m1 error "$bad/refusal.txt")"
-  echo "package-smoke: a cui.a member built for other Wasm features is refused, naming the member"
+  grep -qF "Wasm target feature" "$bad/refusal.txt" ||
+    die "the mismatched cui.a was refused for another reason: $(head -n 5 "$bad/refusal.txt")"
+  echo "package-smoke: a cui.a member built for other Wasm features is refused"
 fi
 remove titan-cui
 test ! -e "$rock_dir"

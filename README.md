@@ -56,15 +56,15 @@ The manual is in [`doc/`](doc/index.md).
 
 ## Installing
 
-titan-cui needs Titan 0.6.6 or newer (below 0.7) and LuaRocks for Lua 5.5:
+titan-cui needs Titan 0.7.x (`titan ~> 0.7`) and LuaRocks for Lua 5.5:
 
 ```sh
-luarocks install titan-cui        # or, from a checkout: luarocks make titan-cui-0.4.0-1.rockspec
+luarocks install titan-cui        # or, from a checkout: luarocks make titan-cui-0.5.0-1.rockspec
 titan-uninstall titan-cui         # removes the rock and the published provider
 ```
 
-The rock builds CUI from the vendored sources with `titanc` itself: no CMake,
-no WebAssembly toolchain. It publishes `lib/titan/0.6/cui.so` and `cui.a`
+The rock builds CUI from the vendored sources with `clang` and `titanc`: no CMake,
+no WebAssembly toolchain. It publishes `lib/titan/0.7/cui.so` and `cui.a`
 (`cui.dll` on Windows) with CUI's license and notices, and no headers.
 
 On Linux and the BSDs the default provider always has the headless backend;
@@ -118,13 +118,13 @@ always use `cui.dll`; `--static` executables are a Unix feature of Titan.
 The companion rock `titan-cui-browser` builds the same programs for a web
 page. It needs the Titan browser SDK (`titan-browser`) and wasi-sdk 34
 (browser programs also need Binaryen 133, like any Titan browser build), and
-publishes the WebAssembly provider `lib/titan-browser/0.6/cui.a` plus the host
-bindings modules in `lib/titan-browser/0.6/cui/`:
+publishes the WebAssembly provider `lib/titan-browser/0.7/cui.a` plus the host
+bindings modules in `lib/titan-browser/0.7/cui/`:
 
 ```sh
 luarocks install titan-cui-browser
 titanc -T browser --tree examples/todo-cui -o out --exe out/todo-cui.mjs main
-cp -r "$(titanc --print-root)/lib/titan-browser/0.6/cui" out/
+cp -r "$(titanc --print-root)/lib/titan-browser/0.7/cui" out/
 cp examples/web/todo-cui/index.html out/
 ```
 
@@ -169,15 +169,18 @@ make browser-test    # the example pages and test apps in headless Chromium (CAS
 
 `lint`, `test`, `examples` and `screenshot` first bring `libcui` and the
 provider up to date with the current sources, so an edited C file or header is
-always what they use. That step goes through `titanc --incremental`: when
-nothing changed it compiles nothing and leaves the archive untouched. Builds
-that share an output directory take turns (a lock in
-`<out>/.build_cui.lock`), so `make -j4 build test examples` is safe.
+always what they use. The C objects are cached via `clang -MD` header
+depfiles and compiler/flag stamps (when `lfs` is available), and the Titan
+modules go through `titanc --incremental`: when nothing changed it compiles
+nothing and leaves the archive untouched. Builds that share an output
+directory take turns (a lock in `<out>/.build_cui.lock`), so
+`make -j4 build test examples` is safe.
 
 `TITAN_BUILD_PROFILE` (`production` or `validation`) and `TITAN_JOBS` are
-honored. CUI is compiled with Titan's own C flags for the profile (through
-`titanc -c --c-source`), so its objects always match the Titan objects they
-are linked with. The build script accepts Linux, the BSDs (FreeBSD, NetBSD,
+honored. CUI is compiled directly with `clang` using matching profile and
+target flags (reading Wasm features from `lib/titan-browser/0.7/target.tpk`
+for browser builds), so its objects always match the Titan objects they are
+linked with. The build script accepts Linux, the BSDs (FreeBSD, NetBSD,
 OpenBSD, DragonFly), macOS and Windows, and refuses any other host; the CI
 matrix runs Linux, macOS and Windows.
 

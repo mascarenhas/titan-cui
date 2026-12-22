@@ -188,9 +188,9 @@ end
 ------------------------------------------------------------------------------------------ fixtures
 
 local function lint(o, target, tree, module)
-   local path = target == "browser" and (o.browser .. ";" .. o.sdk .. "/lib/titan-browser/0.6")
-      or (o.native .. ";" .. o.sdk .. "/lib/titan/0.6;;")
-   local cmd = "env -u TITAN_PATH -u TITAN_ROOT -u TITAN_TARGET TITAN_PATH_0_6=" .. q(path) .. " " .. q(o.titanc) .. " "
+   local path = target == "browser" and (o.browser .. ";" .. o.sdk .. "/lib/titan-browser/0.7")
+      or (o.native .. ";" .. o.sdk .. "/lib/titan/0.7;;")
+   local cmd = "env -u TITAN_PATH -u TITAN_ROOT -u TITAN_TARGET TITAN_PATH_0_7=" .. q(path) .. " " .. q(o.titanc) .. " "
       .. LINT .. (target == "browser" and " -T browser" or "") .. " --tree " .. q(tree) .. " " .. q(module)
    return capture(cmd)
 end

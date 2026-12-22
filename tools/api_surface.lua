@@ -476,6 +476,18 @@ local function main(argv)
       local pinned = decode(f:read("a"))
       f:close()
       local now = collect(nil)
+      -- Titan 0.6 parser.lua:338 stored { tag = "no" } (truthy in Lua) in
+      -- Ast.TypeArray.isconst, so gen/api-surface.phase2.json recorded plain
+      -- array parameters as `const {...}`. Normalize those pinned spellings
+      -- back to plain `{...}` without touching the frozen Phase 2 manifest.
+      for _, t in ipairs(TARGETS) do
+         for _, entry in pairs(pinned.surface[t]) do
+            for _, p in ipairs(entry.params or {}) do
+               if type(p.type) == "string" then p.type = p.type:gsub("^const %{(.*)%}(%??)$", "{%1}%2") end
+               if type(p.resolved) == "string" then p.resolved = p.resolved:gsub("^const %{(.*)%}(%??)$", "{%1}%2") end
+            end
+         end
+      end
       local count, problems = 0, {}
       for _, t in ipairs(TARGETS) do
          local keys = {}

@@ -476,7 +476,8 @@ local function check_signatures(blocks, api, work)
                   if node._tag == "Ast.TopLevelImport" then
                      if not api.modules[node.modname] then
                         local found = false
-                        for _, m in ipairs(STDLIB) do found = found or m == node.modname end
+                        local bare = node.modname:gsub("^titan%.", "")
+                        for _, m in ipairs(STDLIB) do found = found or m == bare end
                         if not found then
                            problem(b.file, b.body_line + map[node.loc.line - #header] - 1, "imports " .. node.modname .. ", which does not exist")
                         end
@@ -507,7 +508,12 @@ local function check_signatures(blocks, api, work)
    local dir = work .. "/signatures"
    capture("mkdir -p " .. q(dir .. "/tools"))
    capture("cp " .. q(ROOT .. "/tools/api_surface.lua") .. " " .. q(ROOT .. "/tools/json.lua") .. " " ..
-      q(ROOT .. "/tools/titan_sdk.lua") .. " " .. q(dir .. "/tools/"))
+      q(ROOT .. "/tools/titan_sdk.lua") .. " " .. q(ROOT .. "/tools/parse_ast.titan") .. " " .. q(dir .. "/tools/"))
+   -- Reuse the already-compiled parse_ast helper from ROOT/build/.parse-ast-cache
+   -- (keeps signatures in its private scratch tree without invoking titanc again).
+   if select(2, run("test -d " .. q(ROOT .. "/build/.parse-ast-cache"))) then
+      capture("mkdir -p " .. q(dir .. "/build") .. " && cp -r " .. q(ROOT .. "/build/.parse-ast-cache") .. " " .. q(dir .. "/build/"))
+   end
    for rel, lines in pairs(files) do
       capture("mkdir -p " .. q(dir .. "/" .. rel:match("^(.*)/")))
       write_file(dir .. "/" .. rel, table.concat(lines, "\n") .. "\n")
@@ -569,10 +575,10 @@ end
 
 local function lint_env(target, opts)
    if target == "native" then
-      return "TITAN_PATH_0_6=" .. q(opts.native .. ";" .. SDK.root .. "/lib/titan/0.6"), ""
+      return "TITAN_PATH_0_7=" .. q(opts.native .. ";" .. SDK.root .. "/lib/titan/0.7"), ""
    end
-   local profile = read_file(SDK.root .. "/lib/titan-browser/0.6/build-profile"):gsub("%s+", "")
-   return "TITAN_PATH_0_6=" .. q(opts.browser .. ";" .. SDK.root .. "/lib/titan-browser/0.6") ..
+   local profile = read_file(SDK.root .. "/lib/titan-browser/0.7/build-profile"):gsub("%s+", "")
+   return "TITAN_PATH_0_7=" .. q(opts.browser .. ";" .. SDK.root .. "/lib/titan-browser/0.7") ..
       " TITAN_BUILD_PROFILE=" .. q(profile), "-T browser"
 end
 

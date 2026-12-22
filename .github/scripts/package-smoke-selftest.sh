@@ -17,7 +17,7 @@ smoke=$here/package-smoke.sh
 root=$(mktemp -d "${TMPDIR:-/tmp}/cui-smoke-selftest.XXXXXX")
 trap 'rm -rf "$root"' EXIT
 root=$(cd "$root" && pwd -P)
-version=0.6.4-1
+version=0.7.0-1
 failures=0
 
 fail() { echo "not ok - $*" >&2; failures=$((failures + 1)); }
@@ -41,7 +41,7 @@ LUAROCKS_SYSCONFDIR='$p/etc/luarocks' exec '$p/bin/lua' -e 'package.path="$p/sha
 EOF
   done
   : > "$priv/installer/titan_install.lua"
-  printf 'return { tree = "%s", lua_dir = "%s", luarocks = "%s/bin/luarocks", digests = "lib/titan/0.6/sdk-digests" }\n' \
+  printf 'return { tree = "%s", lua_dir = "%s", luarocks = "%s/bin/luarocks" }\n' \
     "$p" "$p" "$p" > "$priv/installer/location.lua"
   # titanc and luarocks answer only the read-only queries the preflight makes;
   # titanc honours TITAN_ROOT and luarocks LUAROCKS_CONFIG (here: the tree the
@@ -80,7 +80,7 @@ windows_sdk() {
     } > "$p/bin/$tool.bat"
   done
   : > "$priv/installer/titan_install.lua"
-  printf 'return { tree = "%s", lua_dir = "%s", luarocks = "%s/bin/luarocks.exe", digests = "lib/titan/0.6/sdk-digests" }\n' \
+  printf 'return { tree = "%s", lua_dir = "%s", luarocks = "%s/bin/luarocks.exe" }\n' \
     "${w//\\//}" "${w//\\//}" "${w//\\//}" > "$priv/installer/location.lua"
   printf 'rocks_trees = { { name = "system", root = "%s" } }\nvariables = { LUA = "%s/bin/lua.exe" }\n' \
     "${w//\\//}" "${w//\\//}" > "$p/etc/luarocks/config-5.5.lua"
@@ -190,8 +190,8 @@ refuses "a path leaving the tree through .." "titan-install refers to $s/lib/../
 fresh; cp -pR "$s" "$root/copy"
 refuses "a copied SDK" "refers to $s" "$root/copy"
 fresh; REFUSE=$s refuses "a protected tree (CUI_SMOKE_REFUSE)" "refusing protected SDK $s" "$s"
-fresh; CUI_SMOKE_BROWSER=1 refuses "the browser smoke without a browser SDK" "missing lib/titan-browser/0.6/analysis-target" "$s"
-fresh; mkdir -p "$s/lib/titan-browser/0.6"; : > "$s/lib/titan-browser/0.6/analysis-target"
+fresh; CUI_SMOKE_BROWSER=1 refuses "the browser smoke without a browser SDK" "missing lib/titan-browser/0.7/target.tpk" "$s"
+fresh; mkdir -p "$s/lib/titan-browser/0.7"; : > "$s/lib/titan-browser/0.7/target.tpk"
 CUI_SMOKE_BROWSER=1 refuses "the browser SDK files without the titan-browser rock" "needs the titan-browser rock installed" "$s"
 # stand-in host tools for the browser part: only their versions are asked (wasi-sdk:
 # that its clang and llvm-ar are there)
@@ -202,7 +202,7 @@ printf '#!/bin/sh\nexit 0\n' > "$root/hosttools/chrome"
 printf '#!/bin/sh\nexit 0\n' > "$root/hosttools/wasi-sdk/bin/clang"
 printf '#!/bin/sh\nexit 0\n' > "$root/hosttools/wasi-sdk/bin/llvm-ar"
 chmod +x "$root/hosttools/"* "$root/hosttools/wasi-sdk/bin/"*
-browser_sdk() { mkdir -p "$s/lib/titan-browser/0.6" "$s/lib/luarocks/rocks-5.5/titan-browser/0.6.5-1"; : > "$s/lib/titan-browser/0.6/analysis-target"; }
+browser_sdk() { mkdir -p "$s/lib/titan-browser/0.7" "$s/lib/luarocks/rocks-5.5/titan-browser/0.7.0-1"; : > "$s/lib/titan-browser/0.7/target.tpk"; }
 fresh; browser_sdk
 CUI_SMOKE_BROWSER=1 TITAN_NODE=$root/hosttools/node26 TITAN_CHROME=$root/hosttools/chrome WASI_SDK_PATH=$root/hosttools/wasi-sdk \
   accepts "the browser smoke with the titan-browser rock, Node 26, a Chromium and wasi-sdk" "$s"

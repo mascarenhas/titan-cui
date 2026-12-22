@@ -1,4 +1,4 @@
--- expect: field 'options' not found in record 'cui.forms.Choice'
+-- expect: field 'options' not found in record 'cui.forms.Choice<|string|>'
 local cui = import "cui"
 local kanban = import "cui.kanban"
 local forms = import "cui.forms"

@@ -380,8 +380,8 @@ local function parse_args(argv)
    if (not o.profile or o.profile == "") and o.target == "browser" and o.command ~= "stage-browser" then
       -- the browser SDK is built in one profile, and titanc -T browser insists on it
       local root = (capture({ o.titanc, "--print-root" }, { allow_fail = true }) or ""):gsub("%s+$", "")
-      o.profile = ((read_file(root .. "/lib/titan-browser/0.6/build-profile") or ""):gsub("%s+", ""))
-      if o.profile == "" then fail("no browser SDK under " .. root .. "/lib/titan-browser/0.6 (titanc --print-root)") end
+      o.profile = ((read_file(root .. "/lib/titan-browser/0.7/build-profile") or ""):gsub("%s+", ""))
+      if o.profile == "" then fail("no browser SDK under " .. root .. "/lib/titan-browser/0.7 (titanc --print-root)") end
    end
    if not o.profile or o.profile == "" then o.profile = "production" end
    if o.profile ~= "production" and o.profile ~= "validation" then fail("TITAN_BUILD_PROFILE must be production or validation") end
@@ -411,40 +411,11 @@ end
 -- System flags (pkg-config or CUI_<P>_CFLAGS / CUI_<P>_LIBS)
 ---------------------------------------------------------------------------
 
--- Compiler options whose operand may be the next word; -I and -D become titanc's
--- own options, the rest stay together through --cflag.
-local CFLAG_OPERAND = {
-   ["-isystem"] = true, ["-idirafter"] = true, ["-iquote"] = true,
-   ["-include"] = true, ["-imacros"] = true, ["-U"] = true,
-}
-
 -- Linker options whose operand is the next word (besides -L and -l).
 local LDFLAG_OPERAND = { ["-framework"] = true, ["-weak_framework"] = true, ["-Xlinker"] = true }
 
 local function operand(words, i, kind)
    return words[i + 1] or fail(kind .. " flag " .. words[i] .. " needs a value")
-end
-
--- Compiler words (an argument sequence) -> titanc arguments. An option keeps
--- its operand, joined (-I/p, -DX) or separate (-I /p, -D X).
-local function cflags_to_titanc(words)
-   local t = {}
-   local i = 1
-   while i <= #words do
-      local w = words[i]
-      local flag, value = w:match("^(%-[ID])(.*)$")
-      if flag then
-         if value == "" then value = operand(words, i, "compiler"); i = i + 1 end
-         append(t, { flag, value })
-      elseif CFLAG_OPERAND[w] then
-         append(t, { "--cflag=" .. w, "--cflag=" .. operand(words, i, "compiler") })
-         i = i + 1
-      else
-         t[#t + 1] = "--cflag=" .. w
-      end
-      i = i + 1
-   end
-   return t
 end
 
 -- Linker words (an argument sequence) -> titanc arguments; the libraries they
@@ -478,7 +449,6 @@ end
 -- A platform's flags from compiler and linker flag strings (pkg-config output
 -- or the CUI_<P>_* overrides). The platform's own libraries follow pkg-config's
 -- (which may carry -L), each library once:
---   cflags     titanc arguments for compiling CUI
 --   raw_cflags the compiler words as written
 --   libs       titanc arguments linking an executable (-L, -l, frameworks)
 --   link       the same without -l (search paths, other linker flags)
@@ -503,7 +473,7 @@ local function platform_flags(p, cf, lf, origin)
       append(libs, { "--ldflag=-framework", "--ldflag=" .. fw })
       append(exports, { "--export-framework", fw })
    end
-   return { cflags = cflags_to_titanc(cwords), raw_cflags = cwords, libs = libs, link = link, exports = exports }
+   return { raw_cflags = cwords, libs = libs, link = link, exports = exports }
 end
 
 local function pkg_config(args)
@@ -580,7 +550,7 @@ local function system_flags(o)
    if system_flags_cache then return system_flags_cache end
    local p = SOURCES.platforms[o.platform]
    if not p then
-      system_flags_cache = { cflags = {}, raw_cflags = {}, libs = {}, link = {}, exports = {} }
+      system_flags_cache = { raw_cflags = {}, libs = {}, link = {}, exports = {} }
       return system_flags_cache
    end
    if p.backends then
@@ -628,11 +598,11 @@ end
 
 local function provider_path(o)
    if o.target == "browser" then
-      return o.provider .. ";" .. sdk_root(o) .. "/lib/titan-browser/0.6"
+      return o.provider .. ";" .. sdk_root(o) .. "/lib/titan-browser/0.7"
    end
    -- Keep ;; so native launchers (especially Windows .exe launchers whose module
-   -- DLLs are referenced relative to !/../lib/titan/0.6) retain the runtime default.
-   return o.provider .. ";" .. sdk_root(o) .. "/lib/titan/0.6;;"
+   -- DLLs are referenced relative to !/../lib/titan/0.7) retain the runtime default.
+   return o.provider .. ";" .. sdk_root(o) .. "/lib/titan/0.7;;"
 end
 
 -- The environment of a titanc run: the build profile chosen for this build
@@ -787,6 +757,26 @@ end
 -- tools.core (CUI_PLATFORM=linux), also the code of wayland.xml's own interfaces and
 -- cui_wl_rename.h, which gives each of them a private name (every Wayland file is compiled
 -- with -include it). Returns the directory and the C files.
+local function write_if_changed(path, s)
+   if read_file(path) == s then return end
+   write_file(path, s)
+end
+
+local function scan_if_changed(scanner, mode, xml, out)
+   local tmp = out .. ".tmp"
+   run({ scanner, mode, xml, tmp })
+   local new = read_file(tmp) or fail("missing scanner output: " .. tmp)
+   if read_file(out) == new then
+      os.remove(tmp)
+      return
+   end
+   local ok, err = os.rename(tmp, out)
+   if not ok then
+      os.remove(tmp)
+      fail("cannot publish " .. out .. ": " .. tostring(err))
+   end
+end
+
 local function wayland_protocols(o, protocols, tools)
    if not tools then
       tools = wayland_tools({}) or fail("Wayland windows need wayland-scanner and wayland-protocols 1.31 or newer "
@@ -798,12 +788,12 @@ local function wayland_protocols(o, protocols, tools)
    for _, proto in ipairs(protocols) do
       local name = proto:match("([^/]+)$")
       local xml = tools.protocols .. "/" .. proto .. ".xml"
-      run({ tools.scanner, "client-header", xml, gen .. "/" .. name .. "-client-protocol.h" })
-      run({ tools.scanner, "private-code", xml, gen .. "/" .. name .. "-protocol.c" })
+      scan_if_changed(tools.scanner, "client-header", xml, gen .. "/" .. name .. "-client-protocol.h")
+      scan_if_changed(tools.scanner, "private-code", xml, gen .. "/" .. name .. "-protocol.c")
       srcs[#srcs + 1] = gen .. "/" .. name .. "-protocol.c"
    end
    if tools.core then
-      run({ tools.scanner, "private-code", tools.core, gen .. "/wayland-protocol.c" })
+      scan_if_changed(tools.scanner, "private-code", tools.core, gen .. "/wayland-protocol.c")
       srcs[#srcs + 1] = gen .. "/wayland-protocol.c"
       local h = { "/* Generated by scripts/build_cui.lua from " .. tools.core .. ": the core protocol",
                   " * objects under private names (patches/0004-linux-runtime-backends.patch) */",
@@ -812,7 +802,7 @@ local function wayland_protocols(o, protocols, tools)
          h[#h + 1] = ("#define %s_interface cui__wlcore_%s_interface"):format(iface, iface)
       end
       h[#h + 1] = "#endif"
-      write_file(gen .. "/cui_wl_rename.h", table.concat(h, "\n") .. "\n")
+      write_if_changed(gen .. "/cui_wl_rename.h", table.concat(h, "\n") .. "\n")
    end
    return gen, srcs
 end
@@ -918,8 +908,102 @@ local function publish_archive(o, objs, final)
    return true
 end
 
--- Compiles vendor/cui (titanc --incremental recompiles only what changed) and
--- publishes <out>/libcui-<platform>.a; at most once per invocation.
+-- Reads the browser target pack's Wasm feature list from lib/titan-browser/0.7/target.tpk
+-- so vendor/cui objects always match the installed browser SDK.
+local function read_browser_pack_features(pack_path)
+   local data = read_file(pack_path) or fail("missing browser target pack: " .. pack_path)
+   if #data < 76 or data:sub(1, 4) ~= "TPK\1" then fail("invalid browser target pack: " .. pack_path) end
+   local facts_len = string.unpack("<I4", data, 69)
+   local pos, facts_end = 73, 72 + facts_len
+   if facts_end > #data then fail("truncated browser target pack: " .. pack_path) end
+   local function word()
+      if pos + 3 > facts_end then fail("truncated browser target pack facts: " .. pack_path) end
+      local v = string.unpack("<I4", data, pos)
+      pos = pos + 4
+      return v
+   end
+   local function text()
+      local n = word()
+      if pos + n - 1 > facts_end then fail("truncated browser target pack string: " .. pack_path) end
+      local s = data:sub(pos, pos + n - 1)
+      pos = pos + n
+      return s
+   end
+   if word() ~= 3 then fail("expected ABI 3 browser target pack: " .. pack_path) end
+   if text() ~= "browser" then fail("expected browser label in target pack: " .. pack_path) end
+   text() -- cpu
+   local count = word()
+   local features = {}
+   for i = 1, count do features[i] = text() end
+   return features
+end
+
+local function c_compiler(o)
+   if o.target == "browser" then
+      local wasi = os.getenv("WASI_SDK_PATH")
+      if not wasi or wasi == "" then fail("WASI_SDK_PATH is required for --target browser") end
+      return { wasi .. "/bin/clang" }
+   end
+   return compiler_argv(os.getenv("CC") or os.getenv("TITAN_CLANG"), "clang")
+end
+
+-- Parses the prerequisites of the first Make rule in a clang -MD -MP depfile.
+local function parse_depfile(text)
+   local joined = text:gsub("\\\r?\n", " ")
+   local first = joined:match("^([^\r\n]+)")
+   if not first then return nil end
+   local _, after_colon = first:find(":%s")
+   if not after_colon then return nil end
+   local deps, i, n = {}, after_colon + 1, #first
+   while i <= n do
+      while i <= n and first:sub(i, i):match("%s") do i = i + 1 end
+      if i > n then break end
+      local buf = {}
+      while i <= n do
+         local c = first:sub(i, i)
+         if c == "\\" and i < n then
+            local nxt = first:sub(i + 1, i + 1)
+            if nxt == " " or nxt == "#" or nxt == "\\" then
+               buf[#buf + 1] = nxt
+               i = i + 2
+            else
+               buf[#buf + 1] = c
+               i = i + 1
+            end
+         elseif c == "$" and i < n and first:sub(i + 1, i + 1) == "$" then
+            buf[#buf + 1] = "$"
+            i = i + 2
+         elseif c:match("%s") then
+            break
+         else
+            buf[#buf + 1] = c
+            i = i + 1
+         end
+      end
+      if #buf > 0 then deps[#deps + 1] = table.concat(buf) end
+   end
+   return #deps > 0 and deps or nil
+end
+
+local function c_object_fresh(lfs, obj, dep, src, flags_ok)
+   if not lfs or not flags_ok then return false end
+   local obj_m = lfs.attributes(obj, "modification")
+   local src_m = lfs.attributes(src, "modification")
+   if not obj_m or not src_m or src_m >= obj_m then return false end
+   local text = read_file(dep)
+   if not text then return false end
+   local deps = parse_depfile(text)
+   if not deps then return false end
+   for _, path in ipairs(deps) do
+      local pm = lfs.attributes(path, "modification")
+      if not pm or pm >= obj_m then return false end
+   end
+   return true
+end
+
+-- Compiles vendor/cui directly with clang (Titan 0.7 retired --cflag), caching
+-- objects by compiler version, flags, and -MD header depfiles when lfs is
+-- available, and publishes <out>/libcui-<platform>.a; at most once per invocation.
 local function cmd_libcui(o)
    if o.archive then return o.archive end
    local vend = ROOT .. "/vendor/cui"
@@ -929,49 +1013,75 @@ local function cmd_libcui(o)
       mkdir_p(objdir)
       local sys = system_flags(o)
       local p = SOURCES.platforms[o.platform]
-      local argv = { o.titanc, "-q", "-c", "--incremental", "-j", tostring(o.jobs), "-o", objdir }
-      if o.target == "browser" then append(argv, { "-T", "browser" }) end
-      append(argv, { "-I", vend .. "/include", "-I", vend .. "/src", "-I", ROOT .. "/src" })
+      local cc = c_compiler(o)
+      local cflags = {}
+      if o.target == "browser" then
+         local bdir = sdk_root(o) .. "/lib/titan-browser/0.7"
+         append(cflags, { "-target", "wasm32-unknown-wasip1", "--sysroot=" .. bdir .. "/sysroot" })
+         for _, feat in ipairs(read_browser_pack_features(bdir .. "/target.tpk")) do
+            append(cflags, { "-Xclang", "-target-feature", "-Xclang", feat })
+         end
+         append(cflags, { "-mexception-handling", "-mllvm", "-wasm-enable-sjlj", "-mllvm", "-wasm-use-legacy-eh=false" })
+      elseif o.os ~= "windows" then
+         cflags[#cflags + 1] = "-fPIC"
+      end
+      if o.profile == "validation" then
+         append(cflags, { "-O0", "-g" })
+      else
+         cflags[#cflags + 1] = "-O2"
+      end
+      append(cflags, { "-I", vend .. "/include", "-I", vend .. "/src", "-I", ROOT .. "/src" })
       local extra_c = {}
       if p and p.wayland_protocols then
          local gen, srcs = wayland_protocols(o, p.wayland_protocols)
-         append(argv, { "-I", gen })
+         append(cflags, { "-I", gen })
          extra_c = srcs
       end
       for _, e in ipairs(sys.backends or {}) do   -- CUI_PLATFORM=linux
-         append(argv, { "-D", e.backend.define })
+         cflags[#cflags + 1] = "-D" .. e.backend.define
          if e.backend.wayland_protocols then
             local gen, srcs = wayland_protocols(o, e.backend.wayland_protocols, e.tools)
-            append(argv, { "-I", gen, "--cflag=-include", "--cflag=" .. gen .. "/cui_wl_rename.h" })
+            append(cflags, { "-I", gen, "-include", gen .. "/cui_wl_rename.h" })
             extra_c = srcs
          end
       end
       if sys.backend_names then io.write("libcui: window backends ", table.concat(sys.backend_names, ", "), "\n") end
-      append(argv, sys.cflags)
-      for _, d in ipairs(p and p.defines or {}) do append(argv, { "-D", d }) end
-      append(argv, { "--cflag=-std=gnu99", "--cflag=-ffunction-sections", "--cflag=-fdata-sections" })
-      if o.target ~= "browser" and o.os ~= "windows" then argv[#argv + 1] = "--cflag=-fvisibility=hidden" end
-      append(argv, { "--cflag=-Wno-unused-parameter", "--cflag=-Wno-missing-field-initializers" })
-      for _, f in ipairs(o.extra_cflags or {}) do argv[#argv + 1] = "--cflag=" .. f end
+      append(cflags, sys.raw_cflags)
+      for _, d in ipairs(p and p.defines or {}) do cflags[#cflags + 1] = "-D" .. d end
+      append(cflags, { "-std=gnu99", "-ffunction-sections", "-fdata-sections" })
+      if o.target ~= "browser" and o.os ~= "windows" then cflags[#cflags + 1] = "-fvisibility=hidden" end
+      append(cflags, { "-Wno-unused-parameter", "-Wno-missing-field-initializers" })
+      for _, f in ipairs(o.extra_cflags or {}) do cflags[#cflags + 1] = f end
       local srcs = {}
       for _, rel in ipairs(c_sources(o)) do srcs[#srcs + 1] = vend .. "/" .. rel end
       if o.target ~= "browser" then srcs[#srcs + 1] = ROOT .. "/src/cui/app/app_gate.c" end
       append(srcs, extra_c)
-      for _, s in ipairs(srcs) do append(argv, { "--c-source", s }) end
-      argv[#argv + 1] = "--print-c-objects"
-      local out = capture(argv, { env = titanc_env(o) })
+      local ok_lfs, lfs = pcall(require, "lfs")
+      if not ok_lfs then lfs = nil end
+      local cc_ver = capture(append(append({}, cc), { "--version" }), { allow_fail = true, quiet_stderr = true }) or ""
+      local flags_file = objdir .. "/.flags"
+      local flags_key = table.concat(cc, "\0") .. "\n" .. cc_ver .. "\n" .. table.concat(cflags, "\0") .. "\n"
+      local flags_ok = lfs ~= nil and read_file(flags_file) == flags_key
+      if lfs and not flags_ok then os.remove(flags_file) end
       local objs = {}
-      for line in out:gmatch("[^\r\n]+") do
-         local path = line:match("^%s*(.-)%s*$")
-         if path ~= "" then objs[#objs + 1] = path end
+      for i, src in ipairs(srcs) do
+         local key = src:gsub("^" .. ROOT:gsub("%p", "%%%0") .. "/", ""):gsub("[^%w_.-]", "_")
+         local obj = objdir .. "/" .. i .. "_" .. key .. ".o"
+         local dep = obj .. ".d"
+         if not c_object_fresh(lfs, obj, dep, src, flags_ok) then
+            local argv = append({}, cc)
+            append(argv, cflags)
+            append(argv, { "-MD", "-MP", "-MF", dep, "-c", src, "-o", obj })
+            run(argv)
+         end
+         objs[#objs + 1] = obj
       end
-      if #objs ~= #srcs then
-         fail(("titanc printed %d objects for %d C sources"):format(#objs, #srcs))
-      end
+      if lfs and not flags_ok then write_file(flags_file, flags_key) end
       if p and p.objc then append(objs, compile_cocoa(o, objdir, sys.raw_cflags)) end
       local final = o.out .. "/libcui-" .. o.platform .. ".a"
       local changed = publish_archive(o, objs, final)
       io.write(("libcui: %s (%d objects, %s)\n"):format(final, #objs, changed and "updated" or "unchanged"))
+      o.objects = objs
       o.archive = final
       return final
    end)
@@ -993,7 +1103,7 @@ local check_browser_archive   -- (below, with stage-browser)
 local function cmd_build(o)
    if o.provider_fresh then return end
    with_output_lock(o, function()
-      local archive = cmd_libcui(o)
+      cmd_libcui(o)
       local argv = { o.titanc, "--incremental", "-j", tostring(o.jobs), "--tree", ROOT .. "/src", "-o", o.provider }
       if o.target == "browser" then append(argv, { "-T", "browser" }) end
       append(argv, provider_flags(o))
@@ -1003,7 +1113,9 @@ local function cmd_build(o)
          append(argv, WINDOWS and system_flags(o).libs or system_flags(o).exports)
       end
       append(argv, o.roots)
-      append(argv, { "-X", archive })   -- last: -X takes every word that follows it
+      -- Library builds accept only .o files for -X in Titan 0.7; keep last.
+      argv[#argv + 1] = "-X"
+      append(argv, o.objects)
       run(argv, { env = titanc_env(o) })
       if o.target == "browser" then
          check_browser_archive(o.provider .. "/cui.a")
@@ -1080,7 +1192,7 @@ local function example_build(o, ex, e, static)
 end
 
 local function consumer_env(o)
-   return titanc_env(o, { "TITAN_PATH_0_6=" .. provider_path(o) })
+   return titanc_env(o, { "TITAN_PATH_0_7=" .. provider_path(o) })
 end
 
 local function cmd_lint(o)
@@ -1273,7 +1385,7 @@ local function cmd_browser_offscreen_test(o)
    append(argv, provider_flags(o))
    append(argv, { "-X", o.archive, "-o", base .. "/out", "--exe", image })
    run(argv, { env = titanc_env(o) })
-   local runner = sdk_root(o) .. "/lib/titan-browser/0.6/titan-browser-run"
+   local runner = sdk_root(o) .. "/lib/titan-browser/0.7/titan-browser-run"
    local run_argv = with_timeout(900, { runner, "--engine", "node", image })
    if #o.passthrough > 0 then append(run_argv, { "--" }); append(run_argv, o.passthrough) end
    run(run_argv)
@@ -2283,14 +2395,13 @@ local function cmd_self_test(o)
    local want_l = { "-L", "/opt/my x11/lib", "-l", "X11", "-l", "m", "-l", "dl", "-l", "pthread" }
    local joined = platform_flags(x11, [[-I/opt/my\ x11/include -DXTHREADS]], [[-L/opt/my\ x11/lib -lX11]], "self-test")
    local separate = platform_flags(x11, [[-I '/opt/my x11/include' -D XTHREADS]], [[-L "/opt/my x11/lib" -l X11]], "self-test")
-   same(joined.cflags, want_c, "joined -I/-D")
-   same(separate.cflags, want_c, "separate -I/-D")
+   same(joined.raw_cflags, { "-I/opt/my x11/include", "-DXTHREADS" }, "joined -I/-D")
+   same(separate.raw_cflags, want_c, "separate -I/-D")
    same(joined.libs, want_l, "joined -L/-l (X11 named once)")
    same(separate.libs, want_l, "separate -L/-l (X11 named once)")
-   same(separate.raw_cflags, { "-I", "/opt/my x11/include", "-D", "XTHREADS" }, "compiler words as written")
    local cocoa = platform_flags(SOURCES.platforms.cocoa, [[-isystem /opt/s\ p -pthread]],
       [[-framework Metal -Xlinker -rpath -Xlinker '/opt/r p' -Wl,-z,now -lm]], "self-test")
-   same(cocoa.cflags, { "--cflag=-isystem", "--cflag=/opt/s p", "--cflag=-pthread" }, "other compiler operands")
+   same(cocoa.raw_cflags, { "-isystem", "/opt/s p", "-pthread" }, "other compiler operands")
    same(cocoa.libs, { "--ldflag=-framework", "--ldflag=Metal", "--ldflag=-Xlinker", "--ldflag=-rpath",
       "--ldflag=-Xlinker", "--ldflag=/opt/r p", "--ldflag=-Wl,-z,now", "-l", "m",
       "--ldflag=-framework", "--ldflag=Cocoa", "--ldflag=-framework", "--ldflag=QuartzCore",

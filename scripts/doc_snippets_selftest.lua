@@ -66,7 +66,7 @@ local repo, native, parent, decoys = tmp .. "/repo", tmp .. "/native", tmp .. "/
 must(("mkdir -p %s/scripts %s/tools %s/doc %s %s %s"):format(q(repo), q(repo), q(repo), q(native), q(parent), q(decoys)))
 must(("cp %s %s/scripts/doc_snippets.lua"):format(q(opts.script), q(repo)))
 must(("cp %s %s/tools/api_surface.lua"):format(q(opts.api_surface), q(repo)))
-must(("cp %s %s %s/tools/"):format(q(ROOT .. "/tools/json.lua"), q(ROOT .. "/tools/titan_sdk.lua"), q(repo)))
+must(("cp %s %s %s %s/tools/"):format(q(ROOT .. "/tools/json.lua"), q(ROOT .. "/tools/titan_sdk.lua"), q(ROOT .. "/tools/parse_ast.titan"), q(repo)))
 local root_abs = titan_sdk.absolute(ROOT)
 must(("ln -s %s %s/src && ln -s %s %s/gen"):format(q(root_abs .. "/src"), q(repo), q(root_abs .. "/gen"), q(repo)))
 
