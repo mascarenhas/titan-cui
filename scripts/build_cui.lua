@@ -1026,7 +1026,7 @@ local function cmd_libcui(o)
          cflags[#cflags + 1] = "-fPIC"
       end
       if o.profile == "validation" then
-         append(cflags, { "-O0", "-g", "-fdebug-compilation-dir=." })
+         append(cflags, { "-O0", "-g" })
       else
          cflags[#cflags + 1] = "-O2"
       end
