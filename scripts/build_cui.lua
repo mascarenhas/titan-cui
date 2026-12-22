@@ -947,7 +947,7 @@ local function c_compiler(o)
    return compiler_argv(os.getenv("CC") or os.getenv("TITAN_CLANG"), "clang")
 end
 
--- Parses the prerequisites of the first Make rule in a clang -MMD -MP depfile.
+-- Parses the prerequisites of the first Make rule in a clang -MD -MP depfile.
 local function parse_depfile(text)
    local joined = text:gsub("\\\r?\n", " ")
    local first = joined:match("^([^\r\n]+)")
@@ -989,20 +989,20 @@ local function c_object_fresh(lfs, obj, dep, src, flags_ok)
    if not lfs or not flags_ok then return false end
    local obj_m = lfs.attributes(obj, "modification")
    local src_m = lfs.attributes(src, "modification")
-   if not obj_m or not src_m or src_m > obj_m then return false end
+   if not obj_m or not src_m or src_m >= obj_m then return false end
    local text = read_file(dep)
    if not text then return false end
    local deps = parse_depfile(text)
    if not deps then return false end
    for _, path in ipairs(deps) do
       local pm = lfs.attributes(path, "modification")
-      if not pm or pm > obj_m then return false end
+      if not pm or pm >= obj_m then return false end
    end
    return true
 end
 
 -- Compiles vendor/cui directly with clang (Titan 0.7 retired --cflag), caching
--- objects by compiler version, flags, and -MMD header depfiles when lfs is
+-- objects by compiler version, flags, and -MD header depfiles when lfs is
 -- available, and publishes <out>/libcui-<platform>.a; at most once per invocation.
 local function cmd_libcui(o)
    if o.archive then return o.archive end
@@ -1071,7 +1071,7 @@ local function cmd_libcui(o)
          if not c_object_fresh(lfs, obj, dep, src, flags_ok) then
             local argv = append({}, cc)
             append(argv, cflags)
-            append(argv, { "-MMD", "-MP", "-MF", dep, "-c", src, "-o", obj })
+            append(argv, { "-MD", "-MP", "-MF", dep, "-c", src, "-o", obj })
             run(argv)
          end
          objs[#objs + 1] = obj

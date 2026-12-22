@@ -509,6 +509,11 @@ local function check_signatures(blocks, api, work)
    capture("mkdir -p " .. q(dir .. "/tools"))
    capture("cp " .. q(ROOT .. "/tools/api_surface.lua") .. " " .. q(ROOT .. "/tools/json.lua") .. " " ..
       q(ROOT .. "/tools/titan_sdk.lua") .. " " .. q(ROOT .. "/tools/parse_ast.titan") .. " " .. q(dir .. "/tools/"))
+   -- Reuse the already-compiled parse_ast helper from ROOT/build/.parse-ast-cache
+   -- (keeps signatures in its private scratch tree without invoking titanc again).
+   if select(2, run("test -d " .. q(ROOT .. "/build/.parse-ast-cache"))) then
+      capture("mkdir -p " .. q(dir .. "/build") .. " && cp -r " .. q(ROOT .. "/build/.parse-ast-cache") .. " " .. q(dir .. "/build/"))
+   end
    for rel, lines in pairs(files) do
       capture("mkdir -p " .. q(dir .. "/" .. rel:match("^(.*)/")))
       write_file(dir .. "/" .. rel, table.concat(lines, "\n") .. "\n")

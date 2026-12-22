@@ -90,9 +90,10 @@ function sdk.parser(s)
    local helper_src = dir .. "/parse_ast.titan"
    local src_bytes = read_all(helper_src) or error("missing parser helper: " .. helper_src, 0)
    local tpk_bytes = read_all(s.root .. "/lib/titan/0.7/target.tpk") or error("missing target pack in " .. s.root, 0)
-   local tmpbase = os.getenv("TMPDIR") or os.getenv("TEMP") or "/tmp"
-   local cache = tmpbase .. "/titan-cui-ast-" .. hash_hex(s.root .. "\0" .. src_bytes .. "\0" .. tpk_bytes)
-   local lib = cache .. "/parse_ast" .. ext
+   local cache_root = windows and (dir .. "\\..\\build\\.parse-ast-cache")
+      or (sdk.absolute(dir) .. "/../build/.parse-ast-cache")
+   local cache = cache_root .. (windows and "\\" or "/") .. hash_hex(s.root .. "\0" .. src_bytes .. "\0" .. tpk_bytes)
+   local lib = cache .. (windows and "\\parse_ast" or "/parse_ast") .. ext
    if not file_exists(lib) then
       math.randomseed(os.time() + math.floor(os.clock() * 1000000))
       local stage = ("%s.%06x%06x"):format(cache, math.random(0, 0xffffff), math.random(0, 0xffffff))
@@ -100,11 +101,13 @@ function sdk.parser(s)
       if windows then
          cmd = 'mkdir "' .. stage .. '" && "' .. s.titanc .. '" -o "' .. stage .. '" --tree "' .. dir .. '" parse_ast'
       else
-         cmd = "mkdir -p " .. q(stage) .. " && env -u TITAN_PATH -u TITAN_ROOT -u TITAN_TARGET " ..
+         cmd = "mkdir -p " .. q(cache_root) .. " && mkdir -p " .. q(stage) .. " && env -u TITAN_PATH -u TITAN_ROOT -u TITAN_TARGET " ..
             q("TITAN_PATH_0_7=" .. s.root .. "/lib/titan/0.7") .. " " ..
             q(s.titanc) .. " -o " .. q(stage) .. " --tree " .. q(dir) .. " parse_ast"
       end
-      local out, ok = sh(cmd)
+      local p = assert(io.popen(cmd .. " 2>&1", "r"))
+      local out = p:read("a") or ""
+      local ok = p:close() == true
       if not ok then
          if not windows then os.execute("rm -rf " .. q(stage)) end
          error("failed to compile " .. helper_src .. " with " .. s.titanc .. ":\n" .. out, 0)

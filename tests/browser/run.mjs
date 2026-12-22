@@ -1052,6 +1052,9 @@ await run("BW-15:mobile-touch-and-viewport", async open => {
   await page.waitOutput(/pad_down=0,pk=2/);
 
   // Close interception attaches/detaches window beforeunload listener; close_requested() stays false.
+  // Move the pointer onto the button and let a frame draw after the pen stroke before clicking.
+  await page.mouse("mouseMoved", ibtn.cx, ibtn.cy, "none", 0, 0);
+  await sleep(100);
   await page.click(ibtn.cx, ibtn.cy);
   await page.waitOutput(/intercept=1,req=0/);
   const buOn = (await page.listenersOf("window")).filter(l => l === "beforeunload").length;

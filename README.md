@@ -169,7 +169,7 @@ make browser-test    # the example pages and test apps in headless Chromium (CAS
 
 `lint`, `test`, `examples` and `screenshot` first bring `libcui` and the
 provider up to date with the current sources, so an edited C file or header is
-always what they use. The C objects are cached via `clang -MMD` header
+always what they use. The C objects are cached via `clang -MD` header
 depfiles and compiler/flag stamps (when `lfs` is available), and the Titan
 modules go through `titanc --incremental`: when nothing changed it compiles
 nothing and leaves the archive untouched. Builds that share an output
